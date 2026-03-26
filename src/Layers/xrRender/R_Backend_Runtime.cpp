@@ -41,6 +41,9 @@ void CBackend::OnFrameBegin()
 {
 	//#ifndef DEDICATED_SERVER
 #ifndef _EDITOR
+	// Reset element cache at frame boundary
+	m_last_element = nullptr;
+
 	if (!g_dedicated_server)
 #endif
 	{
