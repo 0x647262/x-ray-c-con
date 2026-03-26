@@ -173,6 +173,11 @@ IC void CBackend::set_Matrices			(SMatrixList*	_M)
 
 IC void CBackend::set_Element(ShaderElement* S, u32 pass)
 {
+	// Element cache optimization: skip if same element unchanged
+	if (!HasElementChanged(S)) {
+		return;  // Element unchanged, skip all state binding
+	}
+
 	SPass& P = *(S->passes[pass]);
 	set_States(P.state);
 	set_PS(P.ps);
@@ -190,6 +195,8 @@ IC void CBackend::set_Element(ShaderElement* S, u32 pass)
 #ifdef _EDITOR
 	set_Matrices	(P.M);
 #endif
+	// Update cache after binding new element
+	UpdateElementCache(S);
 }
 
 ICF void CBackend::set_Shader(Shader* S, u32 pass)
