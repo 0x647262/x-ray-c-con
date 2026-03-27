@@ -1,21 +1,18 @@
-#include "stdafx.h"
 #include "weaponpistol.h"
+
 #include "ParticlesObject.h"
 #include "actor.h"
+#include "stdafx.h"
 
-CWeaponPistol::CWeaponPistol()
-{
-	m_eSoundClose = ESoundTypes(SOUND_TYPE_WEAPON_RECHARGING);
-	SetPending(FALSE);
+CWeaponPistol::CWeaponPistol() {
+  m_eSoundClose = ESoundTypes(SOUND_TYPE_WEAPON_RECHARGING);
+  SetPending(FALSE);
 }
 
-CWeaponPistol::~CWeaponPistol(void)
-{
-}
+CWeaponPistol::~CWeaponPistol(void) {}
 
-void CWeaponPistol::Load(LPCSTR section)
-{
-	inherited::Load(section);
+void CWeaponPistol::Load(LPCSTR section) {
+  inherited::Load(section);
 
-	m_sounds.LoadSound(section, "snd_close", "sndClose", false, m_eSoundClose);
+  m_sounds.LoadSound(section, "snd_close", "sndClose", false, m_eSoundClose);
 }

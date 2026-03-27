@@ -2,160 +2,158 @@
 #define _CRT_SECURE_NO_WARNINGS
 #endif
 
-#include "stdafx.h"
 #include "store_manager.h"
-
-#include "core.h"
 
 #include <cstring>
 #include <memory>
 
+#include "core.h"
+#include "stdafx.h"
+
 namespace discord {
 
 class StoreEvents final {
-public:
-    static void OnEntitlementCreate(void* callbackData, DiscordEntitlement* entitlement)
-    {
-        auto* core = reinterpret_cast<Core*>(callbackData);
-        if (!core) {
-            return;
-        }
-
-        auto& module = core->StoreManager();
-        module.OnEntitlementCreate(*reinterpret_cast<Entitlement const*>(entitlement));
+ public:
+  static void OnEntitlementCreate(void* callbackData,
+                                  DiscordEntitlement* entitlement) {
+    auto* core = reinterpret_cast<Core*>(callbackData);
+    if (!core) {
+      return;
     }
 
-    static void OnEntitlementDelete(void* callbackData, DiscordEntitlement* entitlement)
-    {
-        auto* core = reinterpret_cast<Core*>(callbackData);
-        if (!core) {
-            return;
-        }
+    auto& module = core->StoreManager();
+    module.OnEntitlementCreate(
+        *reinterpret_cast<Entitlement const*>(entitlement));
+  }
 
-        auto& module = core->StoreManager();
-        module.OnEntitlementDelete(*reinterpret_cast<Entitlement const*>(entitlement));
+  static void OnEntitlementDelete(void* callbackData,
+                                  DiscordEntitlement* entitlement) {
+    auto* core = reinterpret_cast<Core*>(callbackData);
+    if (!core) {
+      return;
     }
+
+    auto& module = core->StoreManager();
+    module.OnEntitlementDelete(
+        *reinterpret_cast<Entitlement const*>(entitlement));
+  }
 };
 
 IDiscordStoreEvents StoreManager::events_{
-  &StoreEvents::OnEntitlementCreate,
-  &StoreEvents::OnEntitlementDelete,
+    &StoreEvents::OnEntitlementCreate,
+    &StoreEvents::OnEntitlementDelete,
 };
 
-void StoreManager::FetchSkus(std::function<void(Result)> callback)
-{
-    static auto wrapper = [](void* callbackData, EDiscordResult result) -> void {
-        std::unique_ptr<std::function<void(Result)>> cb(
-          reinterpret_cast<std::function<void(Result)>*>(callbackData));
-        if (!cb || !(*cb)) {
-            return;
-        }
-        (*cb)(static_cast<Result>(result));
-    };
-    std::unique_ptr<std::function<void(Result)>> cb{};
-    cb.reset(new std::function<void(Result)>(std::move(callback)));
-    internal_->fetch_skus(internal_, cb.release(), wrapper);
-}
-
-void StoreManager::CountSkus(std::int32_t* count)
-{
-    if (!count) {
-        return;
+void StoreManager::FetchSkus(std::function<void(Result)> callback) {
+  static auto wrapper = [](void* callbackData, EDiscordResult result) -> void {
+    std::unique_ptr<std::function<void(Result)>> cb(
+        reinterpret_cast<std::function<void(Result)>*>(callbackData));
+    if (!cb || !(*cb)) {
+      return;
     }
-
-    internal_->count_skus(internal_, reinterpret_cast<int32_t*>(count));
+    (*cb)(static_cast<Result>(result));
+  };
+  std::unique_ptr<std::function<void(Result)>> cb{};
+  cb.reset(new std::function<void(Result)>(std::move(callback)));
+  internal_->fetch_skus(internal_, cb.release(), wrapper);
 }
 
-Result StoreManager::GetSku(Snowflake skuId, Sku* sku)
-{
-    if (!sku) {
-        return Result::InternalError;
+void StoreManager::CountSkus(std::int32_t* count) {
+  if (!count) {
+    return;
+  }
+
+  internal_->count_skus(internal_, reinterpret_cast<int32_t*>(count));
+}
+
+Result StoreManager::GetSku(Snowflake skuId, Sku* sku) {
+  if (!sku) {
+    return Result::InternalError;
+  }
+
+  auto result =
+      internal_->get_sku(internal_, skuId, reinterpret_cast<DiscordSku*>(sku));
+  return static_cast<Result>(result);
+}
+
+Result StoreManager::GetSkuAt(std::int32_t index, Sku* sku) {
+  if (!sku) {
+    return Result::InternalError;
+  }
+
+  auto result = internal_->get_sku_at(internal_, index,
+                                      reinterpret_cast<DiscordSku*>(sku));
+  return static_cast<Result>(result);
+}
+
+void StoreManager::FetchEntitlements(std::function<void(Result)> callback) {
+  static auto wrapper = [](void* callbackData, EDiscordResult result) -> void {
+    std::unique_ptr<std::function<void(Result)>> cb(
+        reinterpret_cast<std::function<void(Result)>*>(callbackData));
+    if (!cb || !(*cb)) {
+      return;
     }
-
-    auto result = internal_->get_sku(internal_, skuId, reinterpret_cast<DiscordSku*>(sku));
-    return static_cast<Result>(result);
+    (*cb)(static_cast<Result>(result));
+  };
+  std::unique_ptr<std::function<void(Result)>> cb{};
+  cb.reset(new std::function<void(Result)>(std::move(callback)));
+  internal_->fetch_entitlements(internal_, cb.release(), wrapper);
 }
 
-Result StoreManager::GetSkuAt(std::int32_t index, Sku* sku)
-{
-    if (!sku) {
-        return Result::InternalError;
-    }
+void StoreManager::CountEntitlements(std::int32_t* count) {
+  if (!count) {
+    return;
+  }
 
-    auto result = internal_->get_sku_at(internal_, index, reinterpret_cast<DiscordSku*>(sku));
-    return static_cast<Result>(result);
+  internal_->count_entitlements(internal_, reinterpret_cast<int32_t*>(count));
 }
 
-void StoreManager::FetchEntitlements(std::function<void(Result)> callback)
-{
-    static auto wrapper = [](void* callbackData, EDiscordResult result) -> void {
-        std::unique_ptr<std::function<void(Result)>> cb(
-          reinterpret_cast<std::function<void(Result)>*>(callbackData));
-        if (!cb || !(*cb)) {
-            return;
-        }
-        (*cb)(static_cast<Result>(result));
-    };
-    std::unique_ptr<std::function<void(Result)>> cb{};
-    cb.reset(new std::function<void(Result)>(std::move(callback)));
-    internal_->fetch_entitlements(internal_, cb.release(), wrapper);
+Result StoreManager::GetEntitlement(Snowflake entitlementId,
+                                    Entitlement* entitlement) {
+  if (!entitlement) {
+    return Result::InternalError;
+  }
+
+  auto result = internal_->get_entitlement(
+      internal_, entitlementId,
+      reinterpret_cast<DiscordEntitlement*>(entitlement));
+  return static_cast<Result>(result);
 }
 
-void StoreManager::CountEntitlements(std::int32_t* count)
-{
-    if (!count) {
-        return;
-    }
+Result StoreManager::GetEntitlementAt(std::int32_t index,
+                                      Entitlement* entitlement) {
+  if (!entitlement) {
+    return Result::InternalError;
+  }
 
-    internal_->count_entitlements(internal_, reinterpret_cast<int32_t*>(count));
-}
-
-Result StoreManager::GetEntitlement(Snowflake entitlementId, Entitlement* entitlement)
-{
-    if (!entitlement) {
-        return Result::InternalError;
-    }
-
-    auto result = internal_->get_entitlement(
-      internal_, entitlementId, reinterpret_cast<DiscordEntitlement*>(entitlement));
-    return static_cast<Result>(result);
-}
-
-Result StoreManager::GetEntitlementAt(std::int32_t index, Entitlement* entitlement)
-{
-    if (!entitlement) {
-        return Result::InternalError;
-    }
-
-    auto result = internal_->get_entitlement_at(
+  auto result = internal_->get_entitlement_at(
       internal_, index, reinterpret_cast<DiscordEntitlement*>(entitlement));
-    return static_cast<Result>(result);
+  return static_cast<Result>(result);
 }
 
-Result StoreManager::HasSkuEntitlement(Snowflake skuId, bool* hasEntitlement)
-{
-    if (!hasEntitlement) {
-        return Result::InternalError;
+Result StoreManager::HasSkuEntitlement(Snowflake skuId, bool* hasEntitlement) {
+  if (!hasEntitlement) {
+    return Result::InternalError;
+  }
+
+  auto result = internal_->has_sku_entitlement(
+      internal_, skuId, reinterpret_cast<bool*>(hasEntitlement));
+  return static_cast<Result>(result);
+}
+
+void StoreManager::StartPurchase(Snowflake skuId,
+                                 std::function<void(Result)> callback) {
+  static auto wrapper = [](void* callbackData, EDiscordResult result) -> void {
+    std::unique_ptr<std::function<void(Result)>> cb(
+        reinterpret_cast<std::function<void(Result)>*>(callbackData));
+    if (!cb || !(*cb)) {
+      return;
     }
-
-    auto result =
-      internal_->has_sku_entitlement(internal_, skuId, reinterpret_cast<bool*>(hasEntitlement));
-    return static_cast<Result>(result);
+    (*cb)(static_cast<Result>(result));
+  };
+  std::unique_ptr<std::function<void(Result)>> cb{};
+  cb.reset(new std::function<void(Result)>(std::move(callback)));
+  internal_->start_purchase(internal_, skuId, cb.release(), wrapper);
 }
 
-void StoreManager::StartPurchase(Snowflake skuId, std::function<void(Result)> callback)
-{
-    static auto wrapper = [](void* callbackData, EDiscordResult result) -> void {
-        std::unique_ptr<std::function<void(Result)>> cb(
-          reinterpret_cast<std::function<void(Result)>*>(callbackData));
-        if (!cb || !(*cb)) {
-            return;
-        }
-        (*cb)(static_cast<Result>(result));
-    };
-    std::unique_ptr<std::function<void(Result)>> cb{};
-    cb.reset(new std::function<void(Result)>(std::move(callback)));
-    internal_->start_purchase(internal_, skuId, cb.release(), wrapper);
-}
-
-} // namespace discord
+}  // namespace discord

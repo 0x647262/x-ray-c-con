@@ -6,11 +6,11 @@
 //	Description : Danger cover location
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
 #include "danger_cover_location.h"
-#include "cover_point.h"
 
-const Fvector& CDangerCoverLocation::position() const
-{
-	return (m_cover->position());
+#include "cover_point.h"
+#include "stdafx.h"
+
+const Fvector& CDangerCoverLocation::position() const {
+  return (m_cover->position());
 }

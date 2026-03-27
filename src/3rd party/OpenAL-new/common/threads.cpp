@@ -18,13 +18,12 @@
  * Or go to http://www.gnu.org/copyleft/lgpl.html
  */
 
-#include "config.h"
-
-#include "opthelpers.h"
 #include "threads.h"
 
 #include <system_error>
 
+#include "config.h"
+#include "opthelpers.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -32,64 +31,64 @@
 
 #include <limits>
 
-void althrd_setname(const char *name)
-{
+void althrd_setname(const char* name) {
 #if defined(_MSC_VER) && !defined(_M_ARM)
 
 #define MS_VC_EXCEPTION 0x406D1388
-#pragma pack(push,8)
-    struct {
-        DWORD dwType;     // Must be 0x1000.
-        LPCSTR szName;    // Pointer to name (in user addr space).
-        DWORD dwThreadID; // Thread ID (-1=caller thread).
-        DWORD dwFlags;    // Reserved for future use, must be zero.
-    } info;
+#pragma pack(push, 8)
+  struct {
+    DWORD dwType;      // Must be 0x1000.
+    LPCSTR szName;     // Pointer to name (in user addr space).
+    DWORD dwThreadID;  // Thread ID (-1=caller thread).
+    DWORD dwFlags;     // Reserved for future use, must be zero.
+  } info;
 #pragma pack(pop)
-    info.dwType = 0x1000;
-    info.szName = name;
-    info.dwThreadID = ~DWORD{0};
-    info.dwFlags = 0;
+  info.dwType = 0x1000;
+  info.szName = name;
+  info.dwThreadID = ~DWORD{0};
+  info.dwFlags = 0;
 
-    __try {
-        RaiseException(MS_VC_EXCEPTION, 0, sizeof(info)/sizeof(ULONG_PTR), (ULONG_PTR*)&info);
-    }
-    __except(EXCEPTION_CONTINUE_EXECUTION) {
-    }
+  __try {
+    RaiseException(MS_VC_EXCEPTION, 0, sizeof(info) / sizeof(ULONG_PTR),
+                   (ULONG_PTR*)&info);
+  } __except (EXCEPTION_CONTINUE_EXECUTION) {
+  }
 #undef MS_VC_EXCEPTION
 
 #else
 
-    (void)name;
+  (void)name;
 #endif
 }
 
 namespace al {
 
-semaphore::semaphore(unsigned int initial)
-{
-    if(initial > static_cast<unsigned int>(std::numeric_limits<int>::max()))
-        throw std::system_error(std::make_error_code(std::errc::value_too_large));
-    mSem = CreateSemaphore(nullptr, initial, std::numeric_limits<int>::max(), nullptr);
-    if(mSem == nullptr)
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+semaphore::semaphore(unsigned int initial) {
+  if (initial > static_cast<unsigned int>(std::numeric_limits<int>::max()))
+    throw std::system_error(std::make_error_code(std::errc::value_too_large));
+  mSem = CreateSemaphore(nullptr, initial, std::numeric_limits<int>::max(),
+                         nullptr);
+  if (mSem == nullptr)
+    throw std::system_error(
+        std::make_error_code(std::errc::resource_unavailable_try_again));
 }
 
-semaphore::~semaphore()
-{ CloseHandle(mSem); }
+semaphore::~semaphore() { CloseHandle(mSem); }
 
-void semaphore::post()
-{
-    if(!ReleaseSemaphore(static_cast<HANDLE>(mSem), 1, nullptr))
-        throw std::system_error(std::make_error_code(std::errc::value_too_large));
+void semaphore::post() {
+  if (!ReleaseSemaphore(static_cast<HANDLE>(mSem), 1, nullptr))
+    throw std::system_error(std::make_error_code(std::errc::value_too_large));
 }
 
-void semaphore::wait() noexcept
-{ WaitForSingleObject(static_cast<HANDLE>(mSem), INFINITE); }
+void semaphore::wait() noexcept {
+  WaitForSingleObject(static_cast<HANDLE>(mSem), INFINITE);
+}
 
-bool semaphore::try_wait() noexcept
-{ return WaitForSingleObject(static_cast<HANDLE>(mSem), 0) == WAIT_OBJECT_0; }
+bool semaphore::try_wait() noexcept {
+  return WaitForSingleObject(static_cast<HANDLE>(mSem), 0) == WAIT_OBJECT_0;
+}
 
-} // namespace al
+}  // namespace al
 
 #else
 
@@ -101,64 +100,65 @@ bool semaphore::try_wait() noexcept
 
 namespace {
 
-using setname_t1 = int(*)(const char*);
-using setname_t2 = int(*)(pthread_t, const char*);
-using setname_t3 = void(*)(pthread_t, const char*);
-using setname_t4 = int(*)(pthread_t, const char*, void*);
+using setname_t1 = int (*)(const char*);
+using setname_t2 = int (*)(pthread_t, const char*);
+using setname_t3 = void (*)(pthread_t, const char*);
+using setname_t4 = int (*)(pthread_t, const char*, void*);
 
-void setname_caller(setname_t1 func, const char *name)
-{ func(name); }
+void setname_caller(setname_t1 func, const char* name) { func(name); }
 
-void setname_caller(setname_t2 func, const char *name)
-{ func(pthread_self(), name); }
+void setname_caller(setname_t2 func, const char* name) {
+  func(pthread_self(), name);
+}
 
-void setname_caller(setname_t3 func, const char *name)
-{ func(pthread_self(), name); }
+void setname_caller(setname_t3 func, const char* name) {
+  func(pthread_self(), name);
+}
 
-void setname_caller(setname_t4 func, const char *name)
-{ func(pthread_self(), "%s", static_cast<void*>(const_cast<char*>(name))); }
+void setname_caller(setname_t4 func, const char* name) {
+  func(pthread_self(), "%s", static_cast<void*>(const_cast<char*>(name)));
+}
 
-} // namespace
+}  // namespace
 
-void althrd_setname(const char *name)
-{
+void althrd_setname(const char* name) {
 #if defined(HAVE_PTHREAD_SET_NAME_NP)
-    setname_caller(pthread_set_name_np, name);
+  setname_caller(pthread_set_name_np, name);
 #elif defined(HAVE_PTHREAD_SETNAME_NP)
-    setname_caller(pthread_setname_np, name);
+  setname_caller(pthread_setname_np, name);
 #endif
-    /* Avoid unused function/parameter warnings. */
-    std::ignore = name;
-    std::ignore = static_cast<void(*)(setname_t1,const char*)>(&setname_caller);
-    std::ignore = static_cast<void(*)(setname_t2,const char*)>(&setname_caller);
-    std::ignore = static_cast<void(*)(setname_t3,const char*)>(&setname_caller);
-    std::ignore = static_cast<void(*)(setname_t4,const char*)>(&setname_caller);
+  /* Avoid unused function/parameter warnings. */
+  std::ignore = name;
+  std::ignore = static_cast<void (*)(setname_t1, const char*)>(&setname_caller);
+  std::ignore = static_cast<void (*)(setname_t2, const char*)>(&setname_caller);
+  std::ignore = static_cast<void (*)(setname_t3, const char*)>(&setname_caller);
+  std::ignore = static_cast<void (*)(setname_t4, const char*)>(&setname_caller);
 }
 
 #ifdef __APPLE__
 
 namespace al {
 
-semaphore::semaphore(unsigned int initial)
-{
-    mSem = dispatch_semaphore_create(initial);
-    if(!mSem)
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+semaphore::semaphore(unsigned int initial) {
+  mSem = dispatch_semaphore_create(initial);
+  if (!mSem)
+    throw std::system_error(
+        std::make_error_code(std::errc::resource_unavailable_try_again));
 }
 
-semaphore::~semaphore()
-{ dispatch_release(mSem); }
+semaphore::~semaphore() { dispatch_release(mSem); }
 
-void semaphore::post()
-{ dispatch_semaphore_signal(mSem); }
+void semaphore::post() { dispatch_semaphore_signal(mSem); }
 
-void semaphore::wait() noexcept
-{ dispatch_semaphore_wait(mSem, DISPATCH_TIME_FOREVER); }
+void semaphore::wait() noexcept {
+  dispatch_semaphore_wait(mSem, DISPATCH_TIME_FOREVER);
+}
 
-bool semaphore::try_wait() noexcept
-{ return dispatch_semaphore_wait(mSem, DISPATCH_TIME_NOW) == 0; }
+bool semaphore::try_wait() noexcept {
+  return dispatch_semaphore_wait(mSem, DISPATCH_TIME_NOW) == 0;
+}
 
-} // namespace al
+}  // namespace al
 
 #else /* !__APPLE__ */
 
@@ -166,31 +166,27 @@ bool semaphore::try_wait() noexcept
 
 namespace al {
 
-semaphore::semaphore(unsigned int initial)
-{
-    if(sem_init(&mSem, 0, initial) != 0)
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+semaphore::semaphore(unsigned int initial) {
+  if (sem_init(&mSem, 0, initial) != 0)
+    throw std::system_error(
+        std::make_error_code(std::errc::resource_unavailable_try_again));
 }
 
-semaphore::~semaphore()
-{ sem_destroy(&mSem); }
+semaphore::~semaphore() { sem_destroy(&mSem); }
 
-void semaphore::post()
-{
-    if(sem_post(&mSem) != 0)
-        throw std::system_error(std::make_error_code(std::errc::value_too_large));
+void semaphore::post() {
+  if (sem_post(&mSem) != 0)
+    throw std::system_error(std::make_error_code(std::errc::value_too_large));
 }
 
-void semaphore::wait() noexcept
-{
-    while(sem_wait(&mSem) == -1 && errno == EINTR) {
-    }
+void semaphore::wait() noexcept {
+  while (sem_wait(&mSem) == -1 && errno == EINTR) {
+  }
 }
 
-bool semaphore::try_wait() noexcept
-{ return sem_trywait(&mSem) == 0; }
+bool semaphore::try_wait() noexcept { return sem_trywait(&mSem) == 0; }
 
-} // namespace al
+}  // namespace al
 
 #endif /* __APPLE__ */
 

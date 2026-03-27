@@ -1,56 +1,54 @@
-#include "stdafx.h"
-#include "../../xrEngine/igame_persistent.h"
 #include "../../xrEngine/environment.h"
-
+#include "../../xrEngine/igame_persistent.h"
 #include "../xrRender/dxEnvironmentRender.h"
+#include "stdafx.h"
 
 #define STENCIL_CULL 0
 
-void CRenderTarget::DoAsyncScreenshot()
-{
-	//	Igor: screenshot will not have postprocess applied.
-	//	TODO: fox that later
-	if (RImplementation.m_bMakeAsyncSS)
-	{
-		HRESULT hr;
+void CRenderTarget::DoAsyncScreenshot() {
+  //	Igor: screenshot will not have postprocess applied.
+  //	TODO: fox that later
+  if (RImplementation.m_bMakeAsyncSS) {
+    HRESULT hr;
 
-		//	HACK: unbind RT. CopyResourcess needs src and targetr to be unbound.
-		//u_setrt				( Device.dwWidth,Device.dwHeight,HW.pBaseRT,NULL,NULL,HW.pBaseZB);
+    //	HACK: unbind RT. CopyResourcess needs src and targetr to be unbound.
+    // u_setrt				(
+    // Device.dwWidth,Device.dwHeight,HW.pBaseRT,NULL,NULL,HW.pBaseZB);
 
-		//ID3DTexture2D *pTex = 0;
-		//if (RImplementation.o.dx10_msaa)
-		//	pTex = rt_Generic->pSurface;
-		//else
-		//	pTex = rt_Color->pSurface;
+    // ID3DTexture2D *pTex = 0;
+    // if (RImplementation.o.dx10_msaa)
+    //	pTex = rt_Generic->pSurface;
+    // else
+    //	pTex = rt_Color->pSurface;
 
+    // HW.pDevice->CopyResource( t_ss_async, pTex );
+    ID3D10Texture2D* pBuffer;
+    hr = HW.m_pSwapChain->GetBuffer(0, __uuidof(ID3D10Texture2D),
+                                    (LPVOID*)&pBuffer);
+    HW.pDevice->CopyResource(t_ss_async, pBuffer);
 
-		//HW.pDevice->CopyResource( t_ss_async, pTex );
-		ID3D10Texture2D* pBuffer;
-		hr = HW.m_pSwapChain->GetBuffer(0, __uuidof( ID3D10Texture2D), (LPVOID*)&pBuffer);
-		HW.pDevice->CopyResource(t_ss_async, pBuffer);
-
-
-		RImplementation.m_bMakeAsyncSS = false;
-	}
+    RImplementation.m_bMakeAsyncSS = false;
+  }
 }
 
 float hclip(float v, float dim) { return 2.f * v / dim - 1.f; }
 
-void CRenderTarget::phase_combine()
-{
-	PIX_EVENT(phase_combine);
+void CRenderTarget::phase_combine() {
+  PIX_EVENT(phase_combine);
 
-	//	TODO: DX10: Remove half poxel offset
-	bool _menu_pp = g_pGamePersistent ? g_pGamePersistent->OnRenderPPUI_query() : false;
+  //	TODO: DX10: Remove half poxel offset
+  bool _menu_pp =
+      g_pGamePersistent ? g_pGamePersistent->OnRenderPPUI_query() : false;
 
-	u32 Offset = 0;
-	Fvector2 p0, p1;
+  u32 Offset = 0;
+  Fvector2 p0, p1;
 
-	//*** exposure-pipeline
-	u32			gpu_id	= Device.dwFrame%HW.Caps.iGPUNum;
-	if (Device.m_SecondViewport.IsSVPActive()) //--#SM+#-- +SecondVP+ Fix for screen flickering
-	{
-		// clang-format off
+  //*** exposure-pipeline
+  u32 gpu_id = Device.dwFrame % HW.Caps.iGPUNum;
+  if (Device.m_SecondViewport
+          .IsSVPActive())  //--#SM+#-- +SecondVP+ Fix for screen flickering
+  {
+    // clang-format off
 		gpu_id = (Device.dwFrame - 1) % HW.Caps.iGPUNum;	// Фeen "ia?цaнey" tonemapping (HDR) iоnлa вueл?чaнey двойноaо ?aндa?a. 
 															// Iобочнuй эффaeo - i?e ?aбоoa двойноaо ?aндa?a neо?оnoь eзiaнaнey tonemapping (HDR) iaдaao в двa ?aзa
 															// Ia?цaнea nвyзaно n oai, чoо HDR длy nвоaй ?aбоou o?aнeo уiaньoaннea eоiee "i?оoлuo eaд?ов"

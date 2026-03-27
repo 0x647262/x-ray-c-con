@@ -24,7 +24,7 @@ CONDITIONAL COMPILATION :
                            File Scope Defines
 //////////////////////////////////////////////////////////////////////*/
 // The maximum symbol size handled in the module
-#define MAX_SYM_SIZE  256
+#define MAX_SYM_SIZE 256
 #define BUFF_SIZE 1024
 #define SYM_BUFF_SIZE 512
 
@@ -90,7 +90,7 @@ void CleanupSymEng ( void ) ;
 //////////////////////////////////////////////////////////////////////*/
 // See the note in MEMDUMPVALIDATOR.CPP about automatic classes.
 // Turn off warning : initializers put in library initialization area
-#pragma warning (disable : 4073)
+#pragma warning(disable : 4073)
 #pragma init_seg(lib)
 class CleanUpCrashHandler
 {

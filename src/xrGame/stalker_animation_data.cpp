@@ -6,12 +6,13 @@
 //	Description : Stalker animation data
 ////////////////////////////////////////////////////////////////////////////
 
-#include "stdafx.h"
 #include "stalker_animation_data.h"
 
-CStalkerAnimationData::CStalkerAnimationData(IKinematicsAnimated* skeleton_animated)
-{
-	m_part_animations.Load(skeleton_animated, "");
-	m_head_animations.Load(skeleton_animated, "");
-	m_global_animations.Load(skeleton_animated, "item_");
+#include "stdafx.h"
+
+CStalkerAnimationData::CStalkerAnimationData(
+    IKinematicsAnimated* skeleton_animated) {
+  m_part_animations.Load(skeleton_animated, "");
+  m_head_animations.Load(skeleton_animated, "");
+  m_global_animations.Load(skeleton_animated, "item_");
 }

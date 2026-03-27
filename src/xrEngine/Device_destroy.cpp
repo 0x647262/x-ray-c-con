@@ -1,61 +1,58 @@
-#include "stdafx.h"
-
 #include "../Include/xrRender/DrawUtils.h"
-#include "render.h"
 #include "IGame_Persistent.h"
+#include "render.h"
+#include "stdafx.h"
 #include "xr_IOConsole.h"
 
-void CRenderDevice::_Destroy(BOOL bKeepTextures)
-{
-	DU->OnDeviceDestroy();
+void CRenderDevice::_Destroy(BOOL bKeepTextures) {
+  DU->OnDeviceDestroy();
 
-	// before destroy
-	b_is_Ready = FALSE;
-	Statistic->OnDeviceDestroy();
-	m_imgui.OnDeviceDestroy();
-	::Render->destroy();
-	m_pRender->OnDeviceDestroy(bKeepTextures);
-	//Resources->OnDeviceDestroy (bKeepTextures);
-	//RCache.OnDeviceDestroy ();
+  // before destroy
+  b_is_Ready = FALSE;
+  Statistic->OnDeviceDestroy();
+  m_imgui.OnDeviceDestroy();
+  ::Render->destroy();
+  m_pRender->OnDeviceDestroy(bKeepTextures);
+  // Resources->OnDeviceDestroy (bKeepTextures);
+  // RCache.OnDeviceDestroy ();
 
-	Memory.mem_compact();
+  Memory.mem_compact();
 }
 
-void CRenderDevice::Destroy(void)
-{
-	if (!b_is_Ready) return;
+void CRenderDevice::Destroy(void) {
+  if (!b_is_Ready) return;
 
-	Log("Destroying Direct3D...");
+  Log("Destroying Direct3D...");
 
-	ShowCursor(TRUE);
-	ClipCursor(NULL);
-	m_pRender->ValidateHW();
+  ShowCursor(TRUE);
+  ClipCursor(NULL);
+  m_pRender->ValidateHW();
 
-	_Destroy(FALSE);
+  _Destroy(FALSE);
 
-	// real destroy
-	m_pRender->DestroyHW();
+  // real destroy
+  m_pRender->DestroyHW();
 
-	//xr_delete (Resources);
-	//HW.DestroyDevice ();
+  // xr_delete (Resources);
+  // HW.DestroyDevice ();
 
-	seqRender.R.clear();
-	seqAppActivate.R.clear();
-	seqAppDeactivate.R.clear();
-	seqAppStart.R.clear();
-	seqAppEnd.R.clear();
-	seqFrame.R.clear();
-	seqFrameMT.R.clear();
-	seqDeviceReset.R.clear();
-	seqParallel.clear();
+  seqRender.R.clear();
+  seqAppActivate.R.clear();
+  seqAppDeactivate.R.clear();
+  seqAppStart.R.clear();
+  seqAppEnd.R.clear();
+  seqFrame.R.clear();
+  seqFrameMT.R.clear();
+  seqDeviceReset.R.clear();
+  seqParallel.clear();
 
-	RenderFactory->DestroyRenderDeviceRender(m_pRender);
-	m_pRender = 0;
-	xr_delete(Statistic);
+  RenderFactory->DestroyRenderDeviceRender(m_pRender);
+  m_pRender = 0;
+  xr_delete(Statistic);
 }
 
-#include "IGame_Level.h"
 #include "CustomHUD.h"
+#include "IGame_Level.h"
 extern bool use_reshade;
 extern bool init_reshade();
 extern void unregister_reshade();
@@ -63,62 +60,57 @@ extern u32 g_screenmode;
 extern void GetMonitorResolution(u32& horizontal, u32& vertical);
 extern void GetMonitorPosition(int& x, int& y);
 
-void CRenderDevice::Reset(bool precache)
-{
-	if (use_reshade)
-		unregister_reshade();
+void CRenderDevice::Reset(bool precache) {
+  if (use_reshade) unregister_reshade();
 
-	use_reshade = false;
+  use_reshade = false;
 
-	m_imgui.OnDeviceResetBegin();
+  m_imgui.OnDeviceResetBegin();
 
-	u32 dwWidth_before = dwWidth;
-	u32 dwHeight_before = dwHeight;
+  u32 dwWidth_before = dwWidth;
+  u32 dwHeight_before = dwHeight;
 
-	ShowCursor(TRUE);
-	u32 tm_start = TimerAsync();
+  ShowCursor(TRUE);
+  u32 tm_start = TimerAsync();
 
-	m_pRender->Reset(m_hWnd, dwWidth, dwHeight, fWidth_2, fHeight_2);
+  m_pRender->Reset(m_hWnd, dwWidth, dwHeight, fWidth_2, fHeight_2);
 
-	if (g_pGamePersistent)
-		g_pGamePersistent->Environment().bNeed_re_create_env = TRUE;
+  if (g_pGamePersistent)
+    g_pGamePersistent->Environment().bNeed_re_create_env = TRUE;
 
-	_SetupStates();
-	if (precache)
-		PreCache(20, true, false);
-	u32 tm_end = TimerAsync();
-	Msg("*** RESET [%d ms]", tm_end - tm_start);
+  _SetupStates();
+  if (precache) PreCache(20, true, false);
+  u32 tm_end = TimerAsync();
+  Msg("*** RESET [%d ms]", tm_end - tm_start);
 
-	// TODO: Remove this! It may hide crash
-	Memory.mem_compact();
+  // TODO: Remove this! It may hide crash
+  Memory.mem_compact();
 
-	seqDeviceReset.Process(rp_DeviceReset);
+  seqDeviceReset.Process(rp_DeviceReset);
 
-	if (dwWidth_before != dwWidth || dwHeight_before != dwHeight)
-	{
-		seqResolutionChanged.Process(rp_ScreenResolutionChanged);
-	}
+  if (dwWidth_before != dwWidth || dwHeight_before != dwHeight) {
+    seqResolutionChanged.Process(rp_ScreenResolutionChanged);
+  }
 
-	if (g_screenmode == 1)
-	{
-		u32 w, h;
-		int monX, monY;
-		GetMonitorResolution(w, h);
-		GetMonitorPosition(monX, monY);
-		SetWindowLongPtr(Device.m_hWnd, GWL_STYLE, WS_VISIBLE | WS_POPUP);
-		SetWindowPos(Device.m_hWnd, HWND_TOP, monX, monY, w, h, SWP_FRAMECHANGED);
-	}
+  if (g_screenmode == 1) {
+    u32 w, h;
+    int monX, monY;
+    GetMonitorResolution(w, h);
+    GetMonitorPosition(monX, monY);
+    SetWindowLongPtr(Device.m_hWnd, GWL_STYLE, WS_VISIBLE | WS_POPUP);
+    SetWindowPos(Device.m_hWnd, HWND_TOP, monX, monY, w, h, SWP_FRAMECHANGED);
+  }
 
 #ifndef DEDICATED_SERVER
-	ShowCursor(FALSE);
-	RECT winRect;
-	GetClientRect(m_hWnd, &winRect);
-	clientWidth = winRect.right;
-	clientHeight = winRect.bottom;
-	MapWindowPoints(m_hWnd, nullptr, reinterpret_cast<LPPOINT>(&winRect), 2);
-	ClipCursor(&winRect);
+  ShowCursor(FALSE);
+  RECT winRect;
+  GetClientRect(m_hWnd, &winRect);
+  clientWidth = winRect.right;
+  clientHeight = winRect.bottom;
+  MapWindowPoints(m_hWnd, nullptr, reinterpret_cast<LPPOINT>(&winRect), 2);
+  ClipCursor(&winRect);
 #endif
 
-	m_imgui.OnDeviceResetEnd();
-	use_reshade = init_reshade();
+  m_imgui.OnDeviceResetEnd();
+  use_reshade = init_reshade();
 }

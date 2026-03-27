@@ -1,48 +1,45 @@
-#include "stdafx.h"
-#include "../../xrEngine/igame_persistent.h"
 #include "../../xrEngine/environment.h"
-
+#include "../../xrEngine/igame_persistent.h"
 #include "../xrRender/dxEnvironmentRender.h"
+#include "stdafx.h"
 
 #define STENCIL_CULL 0
 
-void CRenderTarget::DoAsyncScreenshot()
-{
-	if (RImplementation.m_bMakeAsyncSS)
-	{
-		HRESULT hr;
+void CRenderTarget::DoAsyncScreenshot() {
+  if (RImplementation.m_bMakeAsyncSS) {
+    HRESULT hr;
 
-		IDirect3DSurface9* pFBSrc = HW.pBaseRT;
+    IDirect3DSurface9* pFBSrc = HW.pBaseRT;
 
-		//	Don't addref, no need to release.
-		//	ID3DTexture2D *pTex = rt_Color->pSurface;
+    //	Don't addref, no need to release.
+    //	ID3DTexture2D *pTex = rt_Color->pSurface;
 
-		//	hr = pTex->GetSurfaceLevel(0, &pFBSrc);
+    //	hr = pTex->GetSurfaceLevel(0, &pFBSrc);
 
-		//	SHould be async function
-		hr = HW.pDevice->GetRenderTargetData(pFBSrc, pFB);
+    //	SHould be async function
+    hr = HW.pDevice->GetRenderTargetData(pFBSrc, pFB);
 
-		//	pFBSrc->Release();
+    //	pFBSrc->Release();
 
-		RImplementation.m_bMakeAsyncSS = false;
-	}
+    RImplementation.m_bMakeAsyncSS = false;
+  }
 }
-
 
 float hclip(float v, float dim) { return 2.f * v / dim - 1.f; }
 
-void CRenderTarget::phase_combine()
-{
-	bool _menu_pp = g_pGamePersistent ? g_pGamePersistent->OnRenderPPUI_query() : false;
+void CRenderTarget::phase_combine() {
+  bool _menu_pp =
+      g_pGamePersistent ? g_pGamePersistent->OnRenderPPUI_query() : false;
 
-	u32 Offset = 0;
-	Fvector2 p0, p1;
+  u32 Offset = 0;
+  Fvector2 p0, p1;
 
-	//*** exposure-pipeline
-	u32			gpu_id	= Device.dwFrame%HW.Caps.iGPUNum;
-	if (Device.m_SecondViewport.IsSVPActive())	//--#SM+#-- +SecondVP+ Fix for screen flickering
-	{
-		// clang-format off
+  //*** exposure-pipeline
+  u32 gpu_id = Device.dwFrame % HW.Caps.iGPUNum;
+  if (Device.m_SecondViewport
+          .IsSVPActive())  //--#SM+#-- +SecondVP+ Fix for screen flickering
+  {
+    // clang-format off
 		gpu_id = (Device.dwFrame - 1) % HW.Caps.iGPUNum;	// Фeen "ia?цaнey" tonemapping (HDR) iоnлa вueл?чaнey двойноaо ?aндa?a. 
 															// Iобочнuй эффaeo - i?e ?aбоoa двойноaо ?aндa?a neо?оnoь eзiaнaнey tonemapping (HDR) iaдaao в двa ?aзa
 															// Ia?цaнea nвyзaно n oai, чoо HDR длy nвоaй ?aбоou o?aнeo уiaньoaннea eоiee "i?оoлuo eaд?ов"
