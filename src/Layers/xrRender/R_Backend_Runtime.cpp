@@ -195,6 +195,7 @@ void CBackend::Invalidate()
 		m_numBoundCB[s] = 0;
 		m_dirtyCBMask[s] = 0;
 	}
+	m_bScissorRectsSet = false;
 	StateManager.Reset();
 	//	Redundant call. Just no note that we need to unmap const
 	//	if we create dedicated class.

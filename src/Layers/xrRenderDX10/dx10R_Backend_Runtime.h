@@ -387,12 +387,17 @@ IC void CBackend::set_Scissor(Irect* R)
 		StateManager.EnableScissoring();
 		RECT* clip = (RECT *)R;
 		HW.pContext->RSSetScissorRects(1, clip);
+		m_bScissorRectsSet = true;
 	}
 	else
 	{
 		//CHK_DX		(HW.pDevice->SetRenderState(D3DRS_SCISSORTESTENABLE,FALSE));
 		StateManager.EnableScissoring(FALSE);
-		HW.pContext->RSSetScissorRects(0, 0);
+		if (m_bScissorRectsSet)
+		{
+			HW.pContext->RSSetScissorRects(0, 0);
+			m_bScissorRectsSet = false;
+		}
 	}
 }
 

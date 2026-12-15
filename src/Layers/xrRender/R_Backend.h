@@ -156,6 +156,11 @@ public:
 	u32 m_numBoundCB[CBS_Count];
 	u16 m_dirtyCBMask[CBS_Count];
 
+	//	True while the context holds an explicit scissor rect (set_Scissor(R));
+	//	false after ClearState, so set_Scissor(NULL) can skip the redundant
+	//	RSSetScissorRects(0, 0). Cleared by Invalidate().
+	bool m_bScissorRectsSet;
+
 	D3D_PRIMITIVE_TOPOLOGY m_PrimitiveTopology;
 	ID3DInputLayout* m_pInputLayout;
 	DWORD dummy0; //	Padding to avoid warning	
