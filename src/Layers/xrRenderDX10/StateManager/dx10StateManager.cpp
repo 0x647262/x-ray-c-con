@@ -59,10 +59,25 @@ void dx10StateManager::UnmapConstants()
 	m_cAlphaRef = 0;
 }
 
-void dx10StateManager::SetRasterizerState(ID3DRasterizerState* pRState)
+void dx10StateManager::SetRasterizerState(ID3DRasterizerState* pRState, const D3D_RASTERIZER_DESC* pDesc)
 {
+	//	Same object and no pending modification: m_RDesc / m_bRDInvalid already
+	//	describe pRState, so there is nothing to discard or re-fetch.
+	if (pRState == m_pRState && !m_bRSChanged)
+	{
+		if (m_bOverrideScissoring)
+			EnableScissoring(m_bOverrideScissoringValue);
+		return;
+	}
+
 	m_bRSChanged = false;
-	m_bRDInvalid = true;
+	if (pDesc)
+	{
+		m_RDesc = *pDesc;
+		m_bRDInvalid = false;
+	}
+	else
+		m_bRDInvalid = true;
 
 	if (pRState != m_pRState)
 	{
@@ -74,10 +89,19 @@ void dx10StateManager::SetRasterizerState(ID3DRasterizerState* pRState)
 		EnableScissoring(m_bOverrideScissoringValue);
 }
 
-void dx10StateManager::SetDepthStencilState(ID3DDepthStencilState* pDSState)
+void dx10StateManager::SetDepthStencilState(ID3DDepthStencilState* pDSState, const D3D_DEPTH_STENCIL_DESC* pDesc)
 {
+	if (pDSState == m_pDepthStencilState && !m_bDSSChanged)
+		return;
+
 	m_bDSSChanged = false;
-	m_bDSDInvalid = true;
+	if (pDesc)
+	{
+		m_DSDesc = *pDesc;
+		m_bDSDInvalid = false;
+	}
+	else
+		m_bDSDInvalid = true;
 
 	if (pDSState != m_pDepthStencilState)
 	{
@@ -86,10 +110,19 @@ void dx10StateManager::SetDepthStencilState(ID3DDepthStencilState* pDSState)
 	}
 }
 
-void dx10StateManager::SetBlendState(ID3DBlendState* pBlendState)
+void dx10StateManager::SetBlendState(ID3DBlendState* pBlendState, const D3D_BLEND_DESC* pDesc)
 {
+	if (pBlendState == m_pBlendState && !m_bBSChanged)
+		return;
+
 	m_bBSChanged = false;
-	m_bBDInvalid = true;
+	if (pDesc)
+	{
+		m_BDesc = *pDesc;
+		m_bBDInvalid = false;
+	}
+	else
+		m_bBDInvalid = true;
 
 	if (pBlendState != m_pBlendState)
 	{

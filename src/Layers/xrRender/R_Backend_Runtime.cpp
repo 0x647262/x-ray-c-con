@@ -187,6 +187,15 @@ void CBackend::Invalidate()
 		m_aComputeConstants[i] = 0;
 #endif
 	}
+	//	ClearState / a fresh context leaves every constant-buffer slot empty
+	for (u32 s = 0; s < CBS_Count; ++s)
+	{
+		for (u32 i = 0; i < MaxCBuffers; ++i)
+			m_BoundCB[s][i] = NULL;
+		m_numBoundCB[s] = 0;
+		m_dirtyCBMask[s] = 0;
+	}
+	m_bScissorRectsSet = false;
 	StateManager.Reset();
 	//	Redundant call. Just no note that we need to unmap const
 	//	if we create dedicated class.

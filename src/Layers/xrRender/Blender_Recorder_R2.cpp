@@ -53,7 +53,13 @@ void CBlender_Compile::r_Constant(LPCSTR name, R_constant_setup* s)
 {
 	R_ASSERT(s);
 	R_constant* C = ctable.get(name);
-	if (C) C->handler = s;
+	if (C)
+	{
+		C->handler = s;
+#if defined(USE_DX10) || defined(USE_DX11)
+		++g_handler_gen;
+#endif	//	USE_DX10
+	}
 }
 
 void CBlender_Compile::r_ColorWriteEnable(bool cR, bool cG, bool cB, bool cA)

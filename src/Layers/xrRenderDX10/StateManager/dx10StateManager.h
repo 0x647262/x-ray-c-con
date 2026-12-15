@@ -17,9 +17,12 @@ public:
 	void UnmapConstants();
 
 	//	Set appropriate state. The fastest method. Prefer this code.
-	void SetRasterizerState(ID3DRasterizerState* pRState);
-	void SetDepthStencilState(ID3DDepthStencilState* pDSState);
-	void SetBlendState(ID3DBlendState* pBlendState);
+	//	pDesc, when given, is the validated description pRState was created from
+	//	(dx10State keeps it); it saves the GetDesc() round trip the next
+	//	Set*/Enable* modifier would otherwise make.
+	void SetRasterizerState(ID3DRasterizerState* pRState, const D3D_RASTERIZER_DESC* pDesc = nullptr);
+	void SetDepthStencilState(ID3DDepthStencilState* pDSState, const D3D_DEPTH_STENCIL_DESC* pDesc = nullptr);
+	void SetBlendState(ID3DBlendState* pBlendState, const D3D_BLEND_DESC* pDesc = nullptr);
 	void SetStencilRef(UINT uiStencilRef);
 	void SetAlphaRef(UINT uiAlphaRef);
 

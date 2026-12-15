@@ -291,6 +291,13 @@ void CResourceManager::_DeleteVS(const SVS* vs)
 			iLayout = (*iDecl)->vs_to_layout.find(vs->signature->signature);
 			if (iLayout != (*iDecl)->vs_to_layout.end())
 			{
+				//	The declaration's 1-entry layout cache (CBackend::ApplyVertexLayout)
+				//	aliases this layout and its signature key.
+				if ((*iDecl)->m_lastSig == iLayout->first)
+				{
+					(*iDecl)->m_lastSig = nullptr;
+					(*iDecl)->m_lastLayout = nullptr;
+				}
 				//	Release vertex layout
 				_RELEASE(iLayout->second);
 				(*iDecl)->vs_to_layout.erase(iLayout);

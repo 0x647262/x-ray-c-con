@@ -119,6 +119,9 @@ struct ECORE_API SDeclaration : public xr_resource_flagged
 	//	Maps input signature to input layout
 	xr_map<ID3DBlob*, ID3DInputLayout*>		vs_to_layout;
 	xr_vector<D3D_INPUT_ELEMENT_DESC>		dx10_dcl_code;
+	//	One-entry cache in front of vs_to_layout (CBackend::ApplyVertexLayout).
+	ID3DBlob*								m_lastSig = nullptr;
+	ID3DInputLayout*						m_lastLayout = nullptr;
 #else	//	USE_DX10	//	Don't need it: use ID3DInputLayout instead
 	//	which is per ( declaration, VS input layout) pair
 	IDirect3DVertexDeclaration9* dcl;
