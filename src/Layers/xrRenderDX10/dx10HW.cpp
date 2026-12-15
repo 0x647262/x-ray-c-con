@@ -973,6 +973,7 @@ void CHW::DestroyDevice()
     if (RenderDebug::ValidationEnabled()) {
         RenderDebug::ReleaseInfoQueue();
         RenderDebug::Census().Report(true);
+        Debug.RemoveCrashHandler(&RenderDebug::OnCrash); // added in CreateDevice; must not outlive the device
     }
     _RELEASE(pContext);
 #endif

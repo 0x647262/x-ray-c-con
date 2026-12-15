@@ -23,6 +23,10 @@ R_constant_table::~R_constant_table()
 {
 	//dxRenderDeviceRender::Instance().Resources->_DeleteConstantTable(this);	
 	DEV->_DeleteConstantTable(this);
+#if defined(USE_DX10) || defined(USE_DX11)
+	// Lets address-keyed table stamps (FTreeVisual) detect a recycled address.
+	++g_handler_gen;
+#endif	//	USE_DX10
 }
 
 

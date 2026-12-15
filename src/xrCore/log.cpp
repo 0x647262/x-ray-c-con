@@ -422,8 +422,14 @@ void xrLogger::InternalCloseLog()
 	// CloseLog and ~xrLogger may both reach this path.
 	InternalCloseRendererSink();
 
-	IWriter* tempCopy = (IWriter*)logFile;
-	logFile = nullptr;
+	// Detach under logFlushGuard so a concurrent FlushLogSync drain cannot be
+	// mid-write into the writer; close it after the guard is released.
+	IWriter* tempCopy = nullptr;
+	{
+		xrCriticalSectionGuard fileGuard(&logFlushGuard);
+		tempCopy = (IWriter*)logFile;
+		logFile = nullptr;
+	}
 
 	if (tempCopy != nullptr)
 		FS.w_close(tempCopy);
@@ -1070,15 +1076,25 @@ bool xrLogger::RendererSinkEnable(LPCSTR producer, LPCSTR rendererDisplayName)
 		return false;
 	}
 
-	xrCriticalSectionGuard guard(&theLogger->logDataGuard);
-	if (!theLogger->bIsAlive)
-		return false;
+	bool admitted = false;
+	{
+		xrCriticalSectionGuard guard(&theLogger->logDataGuard);
+		if (theLogger->bIsAlive)
+		{
+			theLogger->InternalEnqueueForcedRendererRecord_NoLock(
+				"enabled", ELogCategory::Control, ELogSeverity::Info, ELogTarget::Renderer);
+			theLogger->bRendererAdmission.store(true, std::memory_order_release);
+			theLogger->UnpauseLogging();
+			admitted = true;
+		}
+	}
 
-	theLogger->InternalEnqueueForcedRendererRecord_NoLock(
-		"enabled", ELogCategory::Control, ELogSeverity::Info, ELogTarget::Renderer);
-	theLogger->bRendererAdmission.store(true, std::memory_order_release);
-	theLogger->UnpauseLogging();
-	return true;
+	// Logger shut down while the sink was opening: InternalCloseLog may already
+	// have run its renderer-sink close, so nothing else would release the writer.
+	// Closed outside logDataGuard (lock order is logDataGuard -> sink guard).
+	if (!admitted)
+		theLogger->InternalCloseRendererSink();
+	return admitted;
 }
 
 bool xrLogger::RendererSinkEnabled()

@@ -235,7 +235,7 @@ public:
 
 #if defined(USE_VK) || defined(USE_DX10) || defined(USE_DX11)
 // Bumped by every change that can add, drop or re-point a constant's handler
-// (CBlender_Compile::r_Constant, R_constant_table::clear/_copy/merge). Each
+// (CBlender_Compile::r_Constant, R_constant_table::clear/_copy/merge, ~R_constant_table). Each
 // table's m_HandlerConstants is only trusted while its m_HandlerGen matches.
 ECORE_API extern std::atomic<u32> g_handler_gen;
 #endif	//	USE_VK || USE_DX10 || USE_DX11

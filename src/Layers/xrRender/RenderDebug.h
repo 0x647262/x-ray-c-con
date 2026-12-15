@@ -120,10 +120,26 @@ namespace RenderDebug
 		u32   m_reported_total = 0;	//	sum of m_total at the last Report()
 		std::atomic<bool> m_lock{ false };
 
+		static constexpr u32 kNoisiest = 3;
+		//	What one Report() prints, copied under the lock so no I/O runs inside it.
+		struct Snapshot
+		{
+			bool due = false;		//	false: nothing new since the last report
+			bool final = false;
+			u32 total[kBuckets] = {};
+			u32 used = 0;
+			u32 overflow = 0;
+			u32 suppressed = 0;
+			First first[kBuckets] = {};		//	final only
+			Slot noisiest[kNoisiest] = {};	//	final only, worst first
+			u32 noisiest_count = 0;
+		};
+
 		void Lock();
 		bool TryLockBounded();
 		void Unlock() { m_lock.store(false, std::memory_order_release); }
-		void ReportLocked(bool final);
+		Snapshot TakeSnapshotLocked(bool final);
+		static void Emit(const Snapshot& snapshot);
 	};
 
 	ValidationCensus& Census();

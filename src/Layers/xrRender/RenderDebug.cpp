@@ -167,60 +167,61 @@ namespace RenderDebug
 
 	void ValidationCensus::Report(bool final)
 	{
+		//	Logging may do synchronous I/O and re-enter Note() through the info queue,
+		//	so the lock only covers the copy; the log lines are written after it.
+		Snapshot snapshot;
 		if (final)
 		{
 			//	Crash handlers cannot wait on a lock the crashing thread may hold:
 			//	try for a bounded while, then read unlocked. A torn read of a text
 			//	buffer is better than no report.
 			const bool locked = TryLockBounded();
-			ReportLocked(true);
+			snapshot = TakeSnapshotLocked(true);
 			if (locked)
 				Unlock();
-			return;
 		}
-		Lock();
-		ReportLocked(false);
-		Unlock();
+		else
+		{
+			Lock();
+			snapshot = TakeSnapshotLocked(false);
+			Unlock();
+		}
+		Emit(snapshot);
 	}
 
-	void ValidationCensus::ReportLocked(bool final)
+	ValidationCensus::Snapshot ValidationCensus::TakeSnapshotLocked(bool final)
 	{
+		Snapshot snapshot;
+		snapshot.final = final;
+
 		u32 total = 0;
 		for (u32 b = 0; b < kBuckets; ++b)
+		{
+			snapshot.total[b] = m_total[b];
 			total += m_total[b];
+		}
 		if (total == m_reported_total && !(final && total))
-			return;
+			return snapshot;
 		m_reported_total = total;
+		snapshot.due = true;
 
-		u32 suppressed = 0;
+		snapshot.used = m_used;
+		snapshot.overflow = m_overflow;
 		for (u32 i = 0; i < m_used; ++i)
 			if (m_slots[i].count > kCopyCap)
-				suppressed += m_slots[i].count - kCopyCap;
+				snapshot.suppressed += m_slots[i].count - kCopyCap;
 		if (m_overflow > kCopyCap)
-			suppressed += m_overflow - kCopyCap;
-
-		Log(ELogCategory::Validation, ELogSeverity::Info, ERendererLogVisibility::PreferDedicated,
-			"validation census%s: corruption %u error %u warning %u info %u message %u | unique %u/%u"
-			" | suppressed %u | table_overflow %u",
-			final ? " (final)" : "",
-			m_total[Corruption], m_total[Error], m_total[Warning], m_total[Info], m_total[Message],
-			m_used, kSlots, suppressed, m_overflow);
+			snapshot.suppressed += m_overflow - kCopyCap;
 
 		if (!final)
-			return;
+			return snapshot;
 
 		for (u32 b = 0; b < kBuckets; ++b)
-		{
-			if (!m_total[b])
-				continue;
-			const First& f = m_first[b];
-			Log(ELogCategory::Validation, BucketSeverity(b), ERendererLogVisibility::PreferDedicated,
-				"validation first %s: id=%u scope=\"%s\": %s", BucketName(b), f.id, f.scope, f.text);
-		}
+			snapshot.first[b] = m_first[b];
 
 		//	The noisiest keys, worst first; three is enough to name the culprit.
-		const Slot* ranked[3] = {};
-		for (u32 rank = 0; rank < 3; ++rank)
+		const Slot* ranked[kNoisiest] = {};
+		for (u32 rank = 0; rank < kNoisiest; ++rank)
 		{
 			const Slot* worst = nullptr;
 			for (u32 i = 0; i < m_used; ++i)
@@ -237,9 +238,42 @@ namespace RenderDebug
 			if (!worst)
 				break;
 			ranked[rank] = worst;
+			snapshot.noisiest[rank] = *worst;
+			++snapshot.noisiest_count;
+		}
+		return snapshot;
+	}
+
+	void ValidationCensus::Emit(const Snapshot& snapshot)
+	{
+		if (!snapshot.due)
+			return;
+
+		Log(ELogCategory::Validation, ELogSeverity::Info, ERendererLogVisibility::PreferDedicated,
+			"validation census%s: corruption %u error %u warning %u info %u message %u | unique %u/%u"
+			" | suppressed %u | table_overflow %u",
+			snapshot.final ? " (final)" : "",
+			snapshot.total[Corruption], snapshot.total[Error], snapshot.total[Warning], snapshot.total[Info],
+			snapshot.total[Message], snapshot.used, kSlots, snapshot.suppressed, snapshot.overflow);
+
+		if (!snapshot.final)
+			return;
+
+		for (u32 b = 0; b < kBuckets; ++b)
+		{
+			if (!snapshot.total[b])
+				continue;
+			const First& f = snapshot.first[b];
+			Log(ELogCategory::Validation, BucketSeverity(b), ERendererLogVisibility::PreferDedicated,
+				"validation first %s: id=%u scope=\"%s\": %s", BucketName(b), f.id, f.scope, f.text);
+		}
+
+		for (u32 rank = 0; rank < snapshot.noisiest_count; ++rank)
+		{
+			const Slot& worst = snapshot.noisiest[rank];
 			Log(ELogCategory::Validation, ELogSeverity::Info, ERendererLogVisibility::PreferDedicated,
 				"validation noisiest #%u: %s id=%u scope=\"%s\" x%u",
-				rank + 1, BucketName(worst->bucket), worst->id, worst->scope, worst->count);
+				rank + 1, BucketName(worst.bucket), worst.id, worst.scope, worst.count);
 		}
 	}
 
