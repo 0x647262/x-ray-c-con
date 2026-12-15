@@ -378,6 +378,13 @@ ID3DBaseTexture* CTexture::surface_get_for_bind_impl(VK_TexturePayload* payload)
 			if (s_ram_evicted.empty() || 0 == s_ram_evicted.count(this) ||
 				flags.bLoading || !r5_texture_retry_due(this))
 				return nullptr;
+			//	The reload holds m_ram_materializing until it has admitted the
+			//	load, like every other path that consumes this texture's parked
+			//	state: Unload() claims the same flag, so it either sees this
+			//	request's pending task or runs wholly before it - never
+			//	dismantles the texture under a loader this bind just started.
+			if (_InterlockedCompareExchange(&m_ram_materializing, 1, 0) != 0)
+				return nullptr;
 			s_ram_evicted.erase(this);
 			reload_evicted = true;
 		}
@@ -411,6 +418,7 @@ ID3DBaseTexture* CTexture::surface_get_for_bind_impl(VK_TexturePayload* payload)
 			if (!pSurface && !m_ram_payload)
 				s_ram_evicted.insert(this);
 		}
+		_InterlockedExchange(&m_ram_materializing, 0);
 		return nullptr;
 	}
 	if (!payload)
@@ -1656,6 +1664,13 @@ void CTexture::Unload()
 	//	is what makes them cooperate with a concurrent bind. Released at the
 	//	tail; nothing below re-enters the materialisation path.
 	while (_InterlockedCompareExchange(&m_ram_materializing, 1, 0) != 0)
+		SwitchToThread();
+	//	A bind's evicted-texture reload holds this claim while it admits a load
+	//	task, and that admission can land after the wait above passed. The claim
+	//	now excludes any further one, so this second wait drains the last task
+	//	before teardown starts. Load() never takes the claim, so waiting on it
+	//	here cannot deadlock.
+	while (flags.bLoading || r5_texture_task_pending(this))
 		SwitchToThread();
 	VK_TexturePayload* payload = nullptr;
 	{
