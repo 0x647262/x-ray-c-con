@@ -171,8 +171,21 @@ struct ECORE_API R_constant : public xr_resource
 
 	IC BOOL equal(R_constant& C)
 	{
-		return (0 == xr_strcmp(name, C.name)) && (type == C.type) && (destination == C.destination) && ps.equal(C.ps) &&
-			vs.equal(C.vs) && samp.equal(C.samp) && handler == C.handler;
+		//	Every stage's load is compared, not just ps/vs: tables are deduped
+		//	by content, and two constants that differ only in their gs/hs/ds/cs
+		//	slot would otherwise collapse onto whichever loaded first.
+		if (!((0 == xr_strcmp(name, C.name)) && (type == C.type) && (destination == C.destination) && ps.equal(C.ps) &&
+			vs.equal(C.vs) && samp.equal(C.samp) && handler == C.handler))
+			return FALSE;
+#if defined(USE_DX10) || defined(USE_DX11)
+		if (!gs.equal(C.gs))
+			return FALSE;
+#	ifdef USE_DX11
+		if (!hs.equal(C.hs) || !ds.equal(C.ds) || !cs.equal(C.cs))
+			return FALSE;
+#	endif
+#endif
+		return TRUE;
 	}
 
 	IC BOOL equal(R_constant* C)

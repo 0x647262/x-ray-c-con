@@ -73,6 +73,34 @@ std::chrono::high_resolution_clock::time_point tlastf = std::chrono::high_resolu
 	                                               chrono::high_resolution_clock::now();
 std::chrono::duration<float> time_span;
 ENGINE_API float refresh_rate = 0;
+
+//	Sleeps most of the remaining frame-limiter interval so the render thread does
+//	not pin a core. Prefers a high-resolution waitable timer (independent of the
+//	global timeBeginPeriod state); falls back to Sleep(). Always stops short of the
+//	deadline so the caller's short spin finishes the last ~1-2 ms accurately.
+static void eco_sleep_until_tail(double remaining_ms)
+{
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#	define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+	static HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+	if (timer)
+	{
+		const double wait_ms = remaining_ms - 1.0;
+		if (wait_ms <= 0.0)
+			return;
+		LARGE_INTEGER due;
+		due.QuadPart = -static_cast<LONGLONG>(wait_ms * 10000.0); // relative, 100 ns units
+		if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+		{
+			WaitForSingleObject(timer, INFINITE);
+			return;
+		}
+	}
+	// Plain Sleep() can overshoot by up to a tick even with timeBeginPeriod(1).
+	if (remaining_ms >= 3.0)
+		Sleep(static_cast<DWORD>(remaining_ms - 2.0));
+}
 #endif // ECO_RENDER
 
 
@@ -568,6 +596,9 @@ void CRenderDevice::on_idle()
 		{
 			tcurrentf = std::chrono::high_resolution_clock::now();
 			time_span = std::chrono::duration_cast<std::chrono::duration<float>>(tcurrentf - tlastf);
+			const double remaining_ms = (double(rr) - double(time_span.count())) * 1000.0;
+			if (remaining_ms > 1.0)
+				eco_sleep_until_tail(remaining_ms);
 		}
 		tlastf = std::chrono::high_resolution_clock::now();
 	}
