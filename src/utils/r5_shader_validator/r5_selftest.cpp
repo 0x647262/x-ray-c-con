@@ -396,6 +396,15 @@ const LiveCase kLiveCases[] =
      "static const int N[2] = {2,3};\n"
      "float4 main(float4 pos : SV_Position) : SV_Target { float4 r = 0;"
      " [unroll (N[1])] for (int i = 0; i < 3; ++i) r += t.Load(int3(pos.xy,0)); return r; }\n"},
+    {"live bus: uint4 / float4[] / float4x4 cbuffer lanes and Buffer<uint4> compile", "bus_lanes.ps", "ps_5_0",
+     "uniform uint4 bus_u;\n"
+     "uniform float4 bus_arr[8];\n"
+     "uniform float4x4 bus_m;\n"
+     "Buffer<uint4> bus_buf : register(t2);\n"
+     "float4 main(float4 pos : SV_Position) : SV_Target\n"
+     "{ return float4(bus_u) + bus_arr[(uint)pos.x & 7u] + mul(bus_m, pos) + float4(bus_buf[0]); }\n"},
+    {"live bus: SV_Depth-only pixel shader (no colour output) compiles", "bus_hidden_resolve.ps", "ps_5_0",
+     "float main(float4 pos : SV_Position) : SV_Depth { return pos.z; }\n"},
     {"live R3: [partitioning(\"pow2\")] hull shader compiles", "x.hs", "hs_5_0",
      "struct VS_OUT { float4 p : POSITION; };\n"
      "struct HS_CONST { float edges[3] : SV_TessFactor; float inside : SV_InsideTessFactor; };\n"
