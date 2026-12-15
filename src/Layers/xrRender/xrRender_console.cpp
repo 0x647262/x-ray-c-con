@@ -854,6 +854,241 @@ public:
 	}
 };
 
+#if RENDER == R_R4
+//	Forward declarations: both defined in xrRenderDX10/dx10Texture.cpp, with no shared header to hang them on.
+void fix_texture_name(LPSTR fn);
+BOOL renderer_texture_source_info(LPCSTR name, u32& out_width, u32& out_height, u32& out_mips,
+                                  u32& out_format, BOOL& out_format_known);
+//	Paired texture mip/LOD evidence, R4 DX11 (paired with the R5 Vulkan backend):
+//
+//	  r__tex_lod <texture_name>
+//
+//	Emits exactly ONE structured record per invocation into the dedicated
+//	renderer log (RendererLog, Resource / Info / MainAndDedicated - the
+//	"explicit console-requested report" class vkLog.h documents). Operator-only:
+//	nothing here runs from a frame, a draw or a tick, so the two filesystem
+//	header reads and the guarded residency read it does are irrelevant to
+//	per-frame cost. No allocation beyond the fixed stack buffers below.
+//
+//	Every field is spelled identically on both backends so two logs diff line
+//	to line. A field a backend has no API for prints the literal "n/a" and is
+//	never substituted with a derived or defaulted value:
+//
+//	  * src fmt   - n/a on R5 only. R4's loader already reads the source format
+//	                out of D3DX*GetImageInfoFromMemory; R5 has no header-only
+//	                format query, and adding one means duplicating
+//	                CreateFromDDS's pixel-format/DX10 decode - the second DDS
+//	                parser VK_TextureRegistry::PeekDDSMips exists to avoid.
+//	  * src w/h   - n/a for a PNG payload behind a logical .dds name on R5
+//	                (no DDS header to read an extent from), and for any name
+//	                that resolves to no readable file on either backend.
+//	  * img *     - n/a while the texture holds no surface (never loaded, a
+//	                load still in flight, or evicted) or while the held
+//	                surface is not a Texture2D: desc_update()
+//	                (dx10SH_Texture.cpp) fills CTexture::desc only for a
+//	                Texture2D surface and leaves it untouched
+//	                (uninitialised) for any other dimension, e.g. a 3D
+//	                $user$material volume - so a non-2D surface is reported
+//	                the same as no surface at all. Both backends probe the
+//	                surface handle raw - the record never promotes,
+//	                references or otherwise mutates the texture it reports
+//	                on; only the DX desc accessors it then calls keep their
+//	                own loading wait.
+//	  * skip *,
+//	    residency - n/a on R4/R3 by construction. Load-time mip skip there is
+//	                a one-way decision inside texture_load with no recorded
+//	                state and no runtime demote/promote pipeline; RES-01's
+//	                SVkResidency bookkeeping is USE_VK-only (SH_Texture.h).
+//
+//	The record carries NO per-texture sampler field, and does not pretend to.
+//	A pass binds textures by an RC_dx10texture constant's slot and samplers by
+//	an RC_sampler constant's slot - two separate reflection namespaces
+//	(Blender_Recorder_R3.cpp's r_dx10Texture / r_dx10Sampler) - so no existing
+//	API maps a texture name to the sampler slot that reads it, and a texture is
+//	routinely bound behind different samplers in different passes anyway. Any
+//	pick would be an inference, so none is offered.
+//
+//	What IS reported is `tf global(aniso=... bias=...)`: the two texture-filter
+//	values the sampler cache folds into EVERY sampler it creates, read live off
+//	the cache (dx10SamplerStateCache::GetMaxAnisotropy/GetMipLODBias,
+//	VK_SamplerCache::GetMaxAnisotropy/GetMipLodBias) rather than re-read from
+//	ps_r__tf_Anisotropic/ps_r__tf_Mipbias, which would only assume the cache
+//	agrees. Same source and same meaning on both backends, no scan. Anisotropy
+//	reaches only those slots whose blender asked for an anisotropic filter -
+//	both backends reset it to 1 for any other filter
+//	(dx10StateUtils::ValidateState / VK_SamplerCache::GetOrCreate) - so read it
+//	as a ceiling, not as every sampler's effective value.
+//
+//	dxRainRender.cpp's rain_report_pass_state is the pattern for the other
+//	question ("what does THIS pass resolve for THIS named sampler"), which
+//	starts from a known shader rather than a texture name.
+class CCC_TexLod : public IConsole_Command
+{
+	//	One numeric field, or "n/a" - never a substitute value. Each call site
+	//	gets its own scratch buffer because several results coexist in one
+	//	format call.
+	static LPCSTR field_u32(u32 value, BOOL known, string32& scratch)
+	{
+		if (!known)
+			return "n/a";
+		xr_sprintf(scratch, sizeof(scratch), "%u", value);
+		return scratch;
+	}
+
+	//	Same, for a format id. Namespaced on purpose: a DXGI_FORMAT and a
+	//	VkFormat are different enumerations, so the two logs must not present
+	//	bare numbers that look comparable.
+	static LPCSTR field_format(u32 value, BOOL known, LPCSTR space, string32& scratch)
+	{
+		if (!known)
+			return "n/a";
+		xr_sprintf(scratch, sizeof(scratch), "%s:%u", space, value);
+		return scratch;
+	}
+
+public:
+	//	bEmptyArgsHandled so a bare `r__tex_lod` reaches Execute and lands on
+	//	the InvalidSyntax() path below. Left FALSE, the console would print this
+	//	command's (empty) Status line instead, which tells an operator nothing.
+	CCC_TexLod(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; };
+
+	virtual void Execute(LPCSTR args)
+	{
+		string_path requested;
+		requested[0] = 0;
+		if (1 != sscanf(args, "%259s", requested) || 0 == requested[0])
+		{
+			//	One actionable error, the only output an invalid invocation
+			//	produces - InvalidSyntax() prints this command's own Info().
+			InvalidSyntax();
+			return;
+		}
+
+		string_path name;
+		xr_strcpy(name, requested);
+		fix_texture_name(name);
+
+		CTexture* t = DEV->FindTexture(name);
+		if (!t)
+		{
+			//	Deliberately not _CreateTexture: a diagnostic must never make
+			//	the thing it reports on exist. "not registered" is the answer,
+			//	and it distinguishes a typo from a texture the level genuinely
+			//	never referenced.
+			Msg("! r__tex_lod: '%s' is not a registered texture (resolved from \"%s\") - "
+			    "check the name against a texture the current level actually binds", name, requested);
+			return;
+		}
+
+		//	--- on-disk source ------------------------------------------------
+		u32 src_w = 0, src_h = 0, src_mips = 0, src_fmt = 0;
+		BOOL src_fmt_known = FALSE;
+		const BOOL has_src = renderer_texture_source_info(name, src_w, src_h, src_mips, src_fmt, src_fmt_known);
+
+		//	--- resident image ------------------------------------------------
+		//	A DXGI_FORMAT and a VkFormat are different enumerations; the record
+		//	namespaces every format it prints so the two logs cannot be misread
+		//	as sharing one numbering.
+		const LPCSTR fmt_space = "dxgi";
+		u32 img_w = 0, img_h = 0, img_mips = 0, img_fmt = 0;
+		BOOL has_img = FALSE;
+		BOOL img_fmt_known = FALSE;
+		{
+			//	surface_get_raw() (SH_Texture.h) so this diagnostic cannot
+			//	mutate what it reports: the balanced surface_get() would
+			//	promote a staging-loaded surface (CopyResource plus a fresh
+			//	SRV) merely because an operator asked for a record. The
+			//	borrowed handle answers the resource-dimension question on
+			//	its own and is not released. The desc accessors below keep
+			//	their own loading wait, and are only safe once a surface
+			//	exists AND is a Texture2D - desc_update()
+			//	(dx10SH_Texture.cpp) fills CTexture::desc only for a
+			//	Texture2D surface and leaves it untouched (uninitialised)
+			//	for any other dimension, so a 3D $user$material volume must
+			//	never reach get_Width()/get_Height()/get_MipLevels()/get_Format().
+			//	A staging surface reports the same dimension, extent, mip
+			//	count and format as the surface it promotes into, so the
+			//	record's img fields do not depend on that promotion.
+			ID3DBaseTexture* surface = t->surface_get_raw();
+			has_img = FALSE;
+			if (nullptr != surface)
+			{
+				D3D_RESOURCE_DIMENSION surface_type = D3D_RESOURCE_DIMENSION_UNKNOWN;
+				surface->GetType(&surface_type);
+				has_img = (D3D_RESOURCE_DIMENSION_TEXTURE2D == surface_type);
+			}
+			if (has_img)
+			{
+				img_w = t->get_Width();
+				img_h = t->get_Height();
+				img_mips = t->get_MipLevels();
+				img_fmt = t->get_Format();
+				img_fmt_known = TRUE;
+			}
+		}
+
+		//	--- texture-filter globals the sampler cache folds in --------------
+		//	No per-texture sampler is resolvable from a texture name (see this
+		//	class's own comment), and a compile-time seed description would say
+		//	nothing about the running process - so these two live values are
+		//	the whole sampler story this record tells.
+		u32 tf_aniso = 0;
+		float tf_bias = 0.f;
+		tf_aniso = SSManager.GetMaxAnisotropy();
+		tf_bias = SSManager.GetMipLODBias();
+
+		string32 b_srcw, b_srch, b_srcm, b_srcf;
+		string32 b_imgw, b_imgh, b_imgm, b_imgf;
+		string32 b_orig, b_req, b_want, b_res, b_pend, b_gen;
+
+		//	--- mip-skip / residency bookkeeping ------------------------------
+		//	No load-time skip record and no demote/promote pipeline on this
+		//	generation - see this class's own comment.
+		const LPCSTR f_orig = field_u32(0, FALSE, b_orig);
+		const LPCSTR f_req = field_u32(0, FALSE, b_req);
+		const LPCSTR f_want = field_u32(0, FALSE, b_want);
+		const LPCSTR f_res = field_u32(0, FALSE, b_res);
+		const LPCSTR f_pend = field_u32(0, FALSE, b_pend);
+		const LPCSTR f_gen = field_u32(0, FALSE, b_gen);
+		const LPCSTR f_state = "n/a";
+
+		//	src w/h are reported independently of src mips: on R5 a PNG payload
+		//	yields a real mip count (one) and no extent at all.
+		const BOOL has_src_wh = has_src && (0 != src_w) && (0 != src_h);
+
+		//	`tf global(...)` names exactly what it is: the live texture-filter
+		//	globals, not this texture's sampler. See this class's own comment.
+		LPCSTR record =
+			"%s tex lod: req=\"%s\" name=\"%s\" loaded=%s"
+			" | src %sx%s mips %s fmt %s"
+			" | img %sx%s mips %s fmt %s"
+			" | tf global(aniso=%u bias=%.3f)"
+			" | skip orig=%s req=%s want=%s resident=%s pending=%s"
+			" | residency state=%s gen=%s";
+
+		LPCSTR generation = "R4";
+
+		RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
+		    record,
+		    generation, requested, name, t->flags.bLoaded ? "yes" : "no",
+		    field_u32(src_w, has_src_wh, b_srcw), field_u32(src_h, has_src_wh, b_srch),
+		    field_u32(src_mips, has_src, b_srcm),
+		    field_format(src_fmt, src_fmt_known, fmt_space, b_srcf),
+		    field_u32(img_w, has_img, b_imgw), field_u32(img_h, has_img, b_imgh),
+		    field_u32(img_mips, has_img, b_imgm),
+		    field_format(img_fmt, img_fmt_known, fmt_space, b_imgf),
+		    tf_aniso, tf_bias,
+		    f_orig, f_req, f_want, f_res, f_pend,
+		    f_state, f_gen);
+	}
+
+	virtual void Info(TInfo& I)
+	{
+		xr_strcpy(I, "'<texture_name>' - one texture mip/LOD record into the dedicated renderer log");
+	}
+};
+#endif
+
 class CCC_SSAO_Mode : public CCC_Token
 {
 public:
@@ -1752,6 +1987,14 @@ void xrRender_initconsole()
 	CMD3(CCC_Mask, "r__hom_dynamic", &ps_r__common_flags, RFLAG_HOM_DYNAMIC);
 	CMD2(CCC_tf_Aniso, "r__tf_aniso", &ps_r__tf_Anisotropic); //	{1..16}
 	CMD2(CCC_tf_MipBias, "r__tf_mipbias", &ps_r__tf_Mipbias); // {-3 +3}
+#if RENDER == R_R4
+	//	Paired texture mip/LOD evidence - see CCC_TexLod for the field contract.
+	//	Operator-invoked and read-only: it prints one record and returns, mutates no
+	//	render state and runs on no draw path. Not -dxdebug gated, so it is a console
+	//	command on shipping DX11 builds; kept deliberately while the texture-LOD
+	//	investigation is live, and this whole registration goes when it closes.
+	CMD1(CCC_TexLod, "r__tex_lod");
+#endif
 
 	CMD4(CCC_Integer, "r__blood_decals_on_objects", &r_blood_decals_on_objects, 0, 1);
 

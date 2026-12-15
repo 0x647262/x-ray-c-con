@@ -127,6 +127,31 @@ public:
 	CTexture* _FindTexture(LPCSTR Name);
 	void _DeleteTexture(const CTexture* T);
 
+	//	Find-only name lookup: no create, no disk load. The VK draw path uses
+	//	it to mirror DX11's name-driven SRV resolution for slots a shader
+	//	declares but the blender's texture list never bound - registered
+	//	$user$ targets (sky2's s_tonemap -> "$user$luminance_cur" was the
+	//	black-sky-dome case) resolve exactly as they do on DX11, and a
+	//	draw-time miss stays a miss.
+	CTexture* FindTexture(LPCSTR Name)
+	{
+		//	creationGuard: _CreateTexture inserts and _DeleteTexture erases under it, so
+		//	an unguarded find raced them (std::map find during an insert/erase). The
+		//	guard is a Win32 CRITICAL_SECTION - recursive - and every caller runs on the
+		//	render/console thread, never on a loader worker that a creationGuard holder
+		//	waits for (Unload spins only on tasks that never take creationGuard).
+		xrCriticalSectionGuard guard(creationGuard);
+		//	Do NOT fold case here. The registry key comes straight from
+		//	CTexture::cName, and dx10SH_Texture.cpp's GetMaterial/
+		//	GetBumpName/GetDetailTexture key that same cName through a
+		//	case-sensitive map_TD::find against on-disk THM filenames.
+		//	1,205 THM files in a real install carry uppercase in their
+		//	names, so lowercasing either side of this lookup silently
+		//	defaults their material to 1.0f. Matches HEAD (ff2f98643514).
+		map_TextureIt I = m_textures.find(Name);
+		return (I == m_textures.end()) ? nullptr : I->second;
+	}
+
 	//	RES-01 automatic controller (vkResidency.cpp, USE_VK): a bounded,
 	//	cursor-resumed batch of STRONG refs into `out`, snapshotted under
 	//	creationGuard exactly like EvictStalledTextures' own cursor/batch
