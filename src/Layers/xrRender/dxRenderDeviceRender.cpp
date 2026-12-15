@@ -102,6 +102,16 @@ void bus_frame_begin();
 void bus_readback_poll();
 #endif
 
+// -dxdebug R4 frame-time lane: implemented in r4.cpp (the R4-only
+// translation unit) since it reads Device.Statistic's phase timers and
+// the engine's raw frame-time ring directly; only forward-declared here
+// because dxRenderDeviceRender::End() - the single per-frame call site
+// every DX generation shares - is where R5's own equivalent hook
+// (CRenderDeviceRenderR5::End() calling r5_vk_stats_end_frame) lives too.
+#if RENDER == R_R4
+extern void r4_dxdebug_frame_stats();
+#endif
+
 dxRenderDeviceRender::dxRenderDeviceRender()
 	: Resources(0)
 {
@@ -617,6 +627,19 @@ void dxRenderDeviceRender::End()
 #endif
 	//HRESULT _hr		= HW.pDevice->Present( NULL, NULL, NULL, NULL );
 	//if				(D3DERR_DEVICELOST==_hr)	return;			// we will handle this later
+	// -dxdebug R4 frame-time lane, paired field-for-field with R5's own
+	// "VK stats [frames ...]" record (vkDraw.cpp) - see r4.cpp for the window
+	// accounting and every field's rationale. R4/R1/R2/R3 all reach this
+	// translation unit, but only R4 is meant to run the frame-time lane
+	// (R1/R2/R3 have no VK counterpart to pair against and the -dxdebug flag
+	// is scoped to this generation's own telemetry effort), so the whole
+	// block - forward declaration included - is compiled out for every other
+	// generation, not merely skipped at runtime.
+#if RENDER == R_R4
+	if (Core.ParamsData.test(ECoreParams::dxdebug))
+		r4_dxdebug_frame_stats();
+#endif
+
 }
 
 void dxRenderDeviceRender::ResourcesDestroyNecessaryTextures()
