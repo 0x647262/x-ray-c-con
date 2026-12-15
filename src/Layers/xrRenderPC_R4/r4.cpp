@@ -996,6 +996,175 @@ void CRender::flush() { RImplementation.GMBase.r_dsgraph_render_graph(0); }
 BOOL CRender::occ_visible(vis_data& P) { return HOM.visible(P); }
 BOOL CRender::occ_visible(sPoly& P) { return HOM.visible(P); }
 BOOL CRender::occ_visible(Fbox& P) { return HOM.visible(P); }
+//	-dxdebug R4 frame-time lane (skill://xray-measurement-discipline,
+//	skill://xray-cpp-style telemetry conventions): pairs field-for-field
+//	with R5's own "VK stats [frames A-B, N / M ms]: X ms/frame, ..."
+//	record (vkDraw.cpp VkStatsFormat, fed by r5_vk_stats_end_frame) so the
+//	two dedicated logs diff line-for-line. R4 previously emitted no
+//	frame-time telemetry at all - the on-screen panel was the only signal
+//	and it is never written to the log.
+namespace
+{
+	//	Window bookkeeping mirrors VK_StatsWindow (vkDraw.cpp) exactly:
+	//	first/last frame ordinal, frame count, and elapsed wall time read
+	//	from the SAME clock VK's own window closes against
+	//	(Device.dwTimeContinual - r5_vk_stats_end_frame reads it as
+	//	`now_ms`), so both windows close on the same ~1s cadence against
+	//	the same time source and "ms/frame" is the identical
+	//	elapsed/frames ratio on both sides, not two different statistics
+	//	sharing a label.
+	//
+	//	window_start_ts additionally pins Device.fTimeGlobal at window
+	//	open, used only to slice the engine's OWN pre-existing raw
+	//	frame-time ring (g_stats_lows_ts/g_stats_lows_ms, device.cpp) to
+	//	this same window for the percentile tail below - no new per-frame
+	//	timer is added here, this only reads what device.cpp already
+	//	writes every frame regardless of -dxdebug. fTimeGlobal and
+	//	dwTimeContinual are normally the same wall clock, but diverge
+	//	under rsConstantFPS or a paused engine tick, where fTimeGlobal
+	//	stops advancing in real time - the paired line and the tail line
+	//	can then cover very slightly different spans; ordinary gameplay
+	//	does not hit this.
+	//
+	//	Render-thread-only: dxRenderDeviceRender::End() is the sole
+	//	caller, once per frame, matching r5_vk_stats_end_frame's own
+	//	single-caller contract - no lock needed, same reason VK's window
+	//	accumulation phase does not need one.
+	struct SR4StatsWindow
+	{
+		u32 first_frame = 0, last_frame = 0, frames = 0;
+		u32 window_start_ms = 0;
+		float window_start_ts = 0.f;
+	};
+	SR4StatsWindow s_r4_stats_window;
+	bool s_r4_stats_have_window = false;
+
+	//	Nearest-rank percentile over an ascending-sorted ms buffer - the
+	//	same formula device.cpp's stats_lows_compute uses for its own
+	//	p50/p95/p99/p100, kept identical rather than reinvented so a
+	//	percentile means the same thing everywhere in this engine.
+	float r4_stats_percentile(const xr_vector<float>& sorted, u32 p)
+	{
+		const u32 n = u32(sorted.size());
+		const u32 rank = _max(1u, (p * n + 99u) / 100u);
+		return sorted[_min(rank - 1u, n - 1u)];
+	}
+}
+
+//	Called once per frame from dxRenderDeviceRender::End(), gated at that
+//	call site on Core.ParamsData.test(ECoreParams::dxdebug) - the flag is
+//	never cached here, matching xray-cpp-style's runtime-gating rule: the
+//	console can flip it any frame and the next call must see the change.
+void r4_dxdebug_frame_stats()
+{
+	const u32 frame_id = Device.dwFrame;
+	const u32 now_ms = Device.dwTimeContinual;
+
+	if (!s_r4_stats_have_window)
+	{
+		//	First observed frame only primes the window, same as
+		//	VkStatsPrimeWindow: primes with frame_id + 1 so first_frame
+		//	names the ordinal of the first frame that WILL be counted,
+		//	not this uncounted priming frame - otherwise the published
+		//	[first_frame, last_frame] range spans one more frame ID than
+		//	`frames` actually counts.
+		s_r4_stats_window = SR4StatsWindow{};
+		s_r4_stats_window.first_frame = frame_id + 1;
+		s_r4_stats_window.last_frame = frame_id + 1;
+		s_r4_stats_window.window_start_ms = now_ms;
+		s_r4_stats_window.window_start_ts = Device.fTimeGlobal;
+		s_r4_stats_have_window = true;
+		return;
+	}
+
+	s_r4_stats_window.last_frame = frame_id;
+	++s_r4_stats_window.frames;
+
+	if (now_ms - s_r4_stats_window.window_start_ms < 1000) // unsigned, wraparound-safe
+		return;
+
+	const SR4StatsWindow w = s_r4_stats_window;
+	const u32 elapsed_ms = now_ms - w.window_start_ms;
+	//	Mean frame time computed exactly as VK computes its own: window
+	//	wall-clock span over frame count - never an FPS average
+	//	(xray-measurement-discipline's "frame time, never FPS" rule), and
+	//	never an average of raw per-frame samples either, so this line and
+	//	R5's "VK stats" line share the identical arithmetic, not just the
+	//	identical label.
+	const double ms_per_frame = w.frames ? double(elapsed_ms) / double(w.frames) : 0.0;
+
+	DxLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+	    "R4 stats [frames %u-%u, %u / %u ms]: %.2f ms/frame, gpu work n/a (no D3D11 timestamp-query "
+	    "instrumentation), n/a submitted, n/a failed (D3D11's immediate-context Present() has no separate "
+	    "queue-submit step to report the way vkQueueSubmit2 does, so it cannot be counted under this field "
+	    "without overstating what DX can detect)",
+	    w.first_frame, w.last_frame, w.frames, elapsed_ms, ms_per_frame);
+
+	//	DX-specific tail, no VK counterpart: VK's own "VK stats" line has
+	//	no whole-frame percentile field at all (its only p50/p95 fields
+	//	cover the wait/acquire/submit/present EDGES, a different
+	//	population). Built from the SAME window as the paired line above -
+	//	g_stats_lows_ts/g_stats_lows_ms (device.cpp) are the engine's
+	//	existing raw, pre-smoothing per-frame ring, sliced to this
+	//	window's [window_start_ts, now) span, summed and averaged as TIMES
+	//	per xray-measurement-discipline, never converted through an FPS
+	//	average. No new timer: this only reads what device.cpp already
+	//	writes every frame unconditionally.
+	static xr_vector<float> s_window_samples; // reused, allocation-free after the first window
+	s_window_samples.clear();
+	for (u32 i = 0; i < g_stats_lows_count; ++i)
+		if (g_stats_lows_ts[i] >= w.window_start_ts)
+			s_window_samples.push_back(g_stats_lows_ms[i]);
+
+	if (s_window_samples.empty())
+		DxLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+		    "R4 frame time (DX-specific tail, no VK counterpart, same window as R4 stats above): "
+		    "n/a (no raw samples this window)");
+	else
+	{
+		std::sort(s_window_samples.begin(), s_window_samples.end());
+		const u32 n = u32(s_window_samples.size());
+		double sum = 0.0;
+		for (float v : s_window_samples)
+			sum += v;
+		const float mean_ms = float(sum / double(n));
+
+		DxLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+		    "R4 frame time (DX-specific tail, no VK counterpart, same window as R4 stats above, %u raw "
+		    "samples): mean %.2f ms/frame, p50 %.2f, p95 %.2f, p99 %.2f, p100(worst) %.2f, min %.2f",
+		    n, mean_ms, r4_stats_percentile(s_window_samples, 50), r4_stats_percentile(s_window_samples, 95),
+		    r4_stats_percentile(s_window_samples, 99), r4_stats_percentile(s_window_samples, 100),
+		    s_window_samples.front());
+	}
+
+	//	Component breakdown: emits R4's OWN pre-existing panel timers
+	//	(Device.Statistic, Stats.h/Stats.cpp) rather than building new
+	//	per-phase instrumentation. CStatTimer::FrameEnd (FTimer.cpp) is a
+	//	0.99/0.01 IIR over roughly 100 frames, per
+	//	xray-measurement-discipline's "rs_stats panel is not a measurement
+	//	device" rule - labelled EMA-smoothed rather than presented as a
+	//	per-window delta like VK's "VK smap"/"VK submit split" lanes,
+	//	which this is NOT paired with.
+	DxLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+	    "R4 phase (panel timers, EMA-smoothed ~100-frame time constant, DX-specific tail, no VK per-window "
+	    "counterpart): RENDER %.2f ms | R_CALC %.2f ms | DT_VIS %.2f ms DT_RENDER %.2f ms DT_CACHE %.2f ms "
+	    "(%u elements) | LIGHTS %.2f ms | SHADOW build %.2f ms render %.2f ms",
+	    Device.Statistic->RenderTOTAL.result, Device.Statistic->RenderCALC.result,
+	    Device.Statistic->RenderDUMP_DT_VIS.result, Device.Statistic->RenderDUMP_DT_Render.result,
+	    Device.Statistic->RenderDUMP_DT_Cache.result, Device.Statistic->RenderDUMP_DT_Count,
+	    Device.Statistic->RenderDUMP_Lights.result,
+	    Device.Statistic->RenderDUMP_Scalc.result, Device.Statistic->RenderDUMP_Srender.result);
+
+	//	Reset for the next window - frame_id + 1 mirrors VkStatsPrimeWindow's
+	//	own "next frame starts the new window" semantics.
+	s_r4_stats_window = SR4StatsWindow{};
+	s_r4_stats_window.first_frame = frame_id + 1;
+	s_r4_stats_window.last_frame = frame_id + 1;
+	s_r4_stats_window.window_start_ms = now_ms;
+	s_r4_stats_window.window_start_ts = Device.fTimeGlobal;
+}
+
+
 
 // demonized: add user defined rotation to wallmark
 void CRender::add_StaticWallmark(ref_shader& S, const Fvector& P, float s, CDB::TRI* T, Fvector* verts, float ttl, bool ignore_opt, bool random_rotation)
