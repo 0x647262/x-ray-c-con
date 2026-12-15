@@ -152,19 +152,61 @@ namespace
 		}
 	}
 
-	u64 dx10_dxdebug_mip_chain_bytes(u32 width, u32 height, u32 mip_levels, u32 array_size, const SDxFormatInfo& shape)
+	//	Dimensions of one sampled surface as the byte formulas need them. depth is
+	//	the D3D11 volume depth (1 for 1D/2D); array_size is 1 for volumes.
+	struct SDxSurfaceShape
 	{
-		const u32 mips = mip_levels ? mip_levels : 1;
+		u32 width, height, depth, mips, array_size;
+		DXGI_FORMAT fmt;
+	};
+
+	//	false for BUFFER/UNKNOWN: not a sampled-texture shape, no formula applies.
+	bool dx10_dxdebug_surface_shape(ID3DBaseTexture* surf, SDxSurfaceShape& out)
+	{
+		D3D_RESOURCE_DIMENSION dim;
+		surf->GetType(&dim);
+
+		out = { 0, 1, 1, 0, 1, DXGI_FORMAT_UNKNOWN };
+		if (D3D_RESOURCE_DIMENSION_TEXTURE1D == dim)
+		{
+			D3D_TEXTURE1D_DESC d;
+			((ID3DTexture1D*)surf)->GetDesc(&d);
+			out.width = d.Width; out.mips = d.MipLevels; out.array_size = d.ArraySize; out.fmt = d.Format;
+		}
+		else if (D3D_RESOURCE_DIMENSION_TEXTURE2D == dim)
+		{
+			D3D_TEXTURE2D_DESC d;
+			((ID3DTexture2D*)surf)->GetDesc(&d);
+			out.width = d.Width; out.height = d.Height; out.mips = d.MipLevels; out.array_size = d.ArraySize;
+			out.fmt = d.Format;
+		}
+		else if (D3D_RESOURCE_DIMENSION_TEXTURE3D == dim)
+		{
+			D3D_TEXTURE3D_DESC d;
+			((ID3DTexture3D*)surf)->GetDesc(&d);
+			out.width = d.Width; out.height = d.Height; out.depth = d.Depth; out.mips = d.MipLevels;
+			out.fmt = d.Format;	//	volumes have no array slices
+		}
+		else
+			return false;
+		return true;
+	}
+
+	u64 dx10_dxdebug_mip_chain_bytes(const SDxSurfaceShape& surface, const SDxFormatInfo& shape)
+	{
+		const u32 mips = surface.mips ? surface.mips : 1;
 		u64 total = 0;
 		for (u32 mip = 0; mip < mips; ++mip)
 		{
-			const u32 w = _max(1u, width >> mip);
-			const u32 h = _max(1u, height >> mip);
-			total += (4 == shape.block_dim)
+			const u32 w = _max(1u, surface.width >> mip);
+			const u32 h = _max(1u, surface.height >> mip);
+			const u32 d = _max(1u, surface.depth >> mip);
+			const u64 slice_bytes = (4 == shape.block_dim)
 				? u64((w + 3) / 4) * ((h + 3) / 4) * shape.block_bytes
 				: u64(w) * h * shape.block_bytes;
+			total += slice_bytes * d;
 		}
-		return total * _max(1u, array_size);
+		return total * _max(1u, surface.array_size);
 	}
 
 	struct SDxTexCensus
@@ -232,32 +274,8 @@ namespace
 					continue;
 				}
 
-				D3D_RESOURCE_DIMENSION dim;
-				surf->GetType(&dim);
-
-				u32 width = 0, height = 1, mips = 0, array_size = 1;
-				DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
-				if (D3D_RESOURCE_DIMENSION_TEXTURE1D == dim)
-				{
-					D3D_TEXTURE1D_DESC d;
-					((ID3DTexture1D*)surf)->GetDesc(&d);
-					width = d.Width; mips = d.MipLevels; array_size = d.ArraySize; fmt = d.Format;
-				}
-				else if (D3D_RESOURCE_DIMENSION_TEXTURE2D == dim)
-				{
-					D3D_TEXTURE2D_DESC d;
-					((ID3DTexture2D*)surf)->GetDesc(&d);
-					width = d.Width; height = d.Height; mips = d.MipLevels; array_size = d.ArraySize; fmt = d.Format;
-				}
-				else if (D3D_RESOURCE_DIMENSION_TEXTURE3D == dim)
-				{
-					D3D_TEXTURE3D_DESC d;
-					((ID3DTexture3D*)surf)->GetDesc(&d);
-					width = d.Width; height = d.Height; mips = d.MipLevels;
-					array_size = 1;	//	volumes have no array slices
-					fmt = d.Format;
-				}
-				else
+				SDxSurfaceShape surface;
+				if (!dx10_dxdebug_surface_shape(surf, surface))
 				{
 					//	BUFFER/UNKNOWN: not a sampled-texture shape - no
 					//	width/height/mip formula applies. Counted as
@@ -267,13 +285,13 @@ namespace
 				}
 
 				SDxFormatInfo shape;
-				if (!dx10_dxdebug_format_info(fmt, shape))
+				if (!dx10_dxdebug_format_info(surface.fmt, shape))
 				{
 					out.unclassified_count++;
 					continue;
 				}
 
-				const u64 bytes = dx10_dxdebug_mip_chain_bytes(width, height, mips, array_size, shape);
+				const u64 bytes = dx10_dxdebug_mip_chain_bytes(surface, shape);
 				out.count[shape.bucket]++;
 				out.bytes[shape.bucket] += bytes;
 				out.live_total++;
@@ -318,7 +336,7 @@ namespace
 		//	which entry in dx10_dxdebug_format_info priced this row. Same
 		//	"fmt dxgi:%u" convention the paired texture mip/LOD diagnostic
 		//	(R_Backend_Runtime.cpp's "tex lod auto" lines) already uses.
-		struct SDxDumpRow { EDxTexFormatBucket bucket; shared_str name; u32 width, height, mips, array_size; u64 bytes; DXGI_FORMAT fmt; };
+		struct SDxDumpRow { EDxTexFormatBucket bucket; shared_str name; SDxSurfaceShape surface; u64 bytes; };
 		xr_vector<SDxDumpRow> rows;
 
 		const u32 k_batch_size = 1024;
@@ -339,44 +357,19 @@ namespace
 				if (!surf)
 					continue;
 
-				D3D_RESOURCE_DIMENSION dim;
-				surf->GetType(&dim);
-
-				u32 width = 0, height = 1, mips = 0, array_size = 1;
-				DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
-				if (D3D_RESOURCE_DIMENSION_TEXTURE1D == dim)
-				{
-					D3D_TEXTURE1D_DESC d;
-					((ID3DTexture1D*)surf)->GetDesc(&d);
-					width = d.Width; mips = d.MipLevels; array_size = d.ArraySize; fmt = d.Format;
-				}
-				else if (D3D_RESOURCE_DIMENSION_TEXTURE2D == dim)
-				{
-					D3D_TEXTURE2D_DESC d;
-					((ID3DTexture2D*)surf)->GetDesc(&d);
-					width = d.Width; height = d.Height; mips = d.MipLevels; array_size = d.ArraySize; fmt = d.Format;
-				}
-				else if (D3D_RESOURCE_DIMENSION_TEXTURE3D == dim)
-				{
-					D3D_TEXTURE3D_DESC d;
-					((ID3DTexture3D*)surf)->GetDesc(&d);
-					width = d.Width; height = d.Height; mips = d.MipLevels;
-					array_size = 1;	//	volumes have no array slices
-					fmt = d.Format;
-				}
-				else
+				SDxSurfaceShape surface;
+				if (!dx10_dxdebug_surface_shape(surf, surface))
 					continue;	//	BUFFER/UNKNOWN: matches the census walk's own exclusion
 
 				SDxFormatInfo shape;
-				if (!dx10_dxdebug_format_info(fmt, shape))
+				if (!dx10_dxdebug_format_info(surface.fmt, shape))
 					continue;
 
 				SDxDumpRow row;
 				row.bucket = shape.bucket;
 				row.name = t->cName;
-				row.width = width; row.height = height; row.mips = mips; row.array_size = array_size;
-				row.bytes = dx10_dxdebug_mip_chain_bytes(width, height, mips, array_size, shape);
-				row.fmt = fmt;
+				row.surface = surface;
+				row.bytes = dx10_dxdebug_mip_chain_bytes(surface, shape);
 				rows.push_back(row);
 			}
 
@@ -401,7 +394,7 @@ namespace
 			    "%s texture census #%u/%u: %s | '%s' | %ux%u | %u mips | %u layers | fmt dxgi:%u | %llu B | "
 			    "tier n/a (no DX priority tiers) | alloc n/a (no dedicated/shared split)",
 			    generation, i + 1, n, k_dx_tex_bucket_names[row.bucket], row.name.c_str(),
-			    row.width, row.height, row.mips, row.array_size, u32(row.fmt), (unsigned long long)row.bytes);
+			    row.surface.width, row.surface.height, row.surface.mips, row.surface.array_size, u32(row.surface.fmt), (unsigned long long)row.bytes);
 		}
 	}
 
