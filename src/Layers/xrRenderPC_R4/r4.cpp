@@ -10,6 +10,7 @@
 #include "../xrRender/dxRenderDeviceRender.h"
 #include "../xrRender/dxWallMarkArray.h"
 #include "../xrRender/dxUIShader.h"
+#include "../xrRender/RenderDebug.h"
 
 #include "../xrRenderDX10/3DFluid/dx103DFluidManager.h"
 #include "../xrRenderDX10/dx10GpuTimeline.h"
@@ -2174,6 +2175,14 @@ HRESULT CRender::shader_compile(
 
 		if (SUCCEEDED(_result))
 		{
+			//	A successful compile can still carry warnings in the error blob.
+			//	Surface them only when renderer diagnostics are on; the blob is
+			//	released below on both outcomes either way.
+			if (pErrorBuf && pErrorBuf->GetBufferSize() && RenderDebug::Enabled())
+				RenderDebug::Log(ELogCategory::Pipeline, ELogSeverity::Warning,
+					ERendererLogVisibility::PreferDedicated,
+					"D3DCompile warnings for %s: %s", file_name, (LPCSTR)pErrorBuf->GetBufferPointer());
+
 			IWriter* file = FS.w_open(file_name);
 
 			u32 const crc = crc32(pShaderBuf->GetBufferPointer(), pShaderBuf->GetBufferSize());
@@ -2197,6 +2206,7 @@ HRESULT CRender::shader_compile(
 			else
 				Msg("Can't compile shader hr=0x%08x", _result);
 		}
+		_RELEASE(pErrorBuf);
 	}
 
 	return _result;
