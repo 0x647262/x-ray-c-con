@@ -7,8 +7,16 @@ typedef void on_dialog(bool before);
 
 class XRCORE_API xrDebug
 {
+public:
+	// Crash handlers run (in slot order) on every fatal path: asserts, FATAL,
+	// and the unhandled-exception filter. Slot 0 is the legacy single slot
+	// owned by set_crashhandler(); slots 1..kMaxCrashHandlers-1 belong to
+	// AddCrashHandler(). Fixed array: registration never allocates.
+	static constexpr unsigned int kMaxCrashHandlers = 4;
+
 private:
-	crashhandler* handler;
+	crashhandler* handlers[kMaxCrashHandlers];
+	volatile long handler_busy[kMaxCrashHandlers];
 	on_dialog* m_on_dialog;
 
 public:
@@ -16,15 +24,27 @@ public:
 	void _destroy();
 
 public:
+	// Legacy slot 0 only.
 	crashhandler* get_crashhandler()
 	{
-		return handler;
+		return handlers[0];
 	};
 
+	// Replaces (or with nullptr clears) slot 0 only; slots added through
+	// AddCrashHandler are never touched.
 	void set_crashhandler(crashhandler* _handler)
 	{
-		handler = _handler;
+		handlers[0] = _handler;
 	};
+
+	// Registers an additional handler in the first free slot 1..N-1.
+	// Duplicate registration is a no-op (returns true); false when full.
+	bool AddCrashHandler(crashhandler* _handler);
+	void RemoveCrashHandler(crashhandler* _handler);
+
+	// Runs every registered handler. A handler that faults is skipped when
+	// the filter re-enters, so the remaining handlers still run.
+	void invoke_crashhandlers();
 
 	on_dialog* get_on_dialog()
 	{

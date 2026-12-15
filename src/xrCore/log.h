@@ -29,7 +29,14 @@ public:
 	static const string_path& GetLogPath();
 	static void EnableFastDebugLog();
 	static void InitLog();
+	// Asynchronous: requests a flush and returns immediately.
 	static void FlushLog();
+	// Synchronous: on return every record enqueued before the call has been
+	// printed and the log files flushed (true), or the bounded wait expired
+	// (false; files are still flushed best-effort). Never waits on the logger
+	// thread from the logger thread itself and never holds a logger lock while
+	// waiting, so it is safe on fatal/device-lost paths.
+	static bool FlushLogSync(u32 timeoutMs = 2000);
 	static void CloseLog();
 	static void SetImmediateMode(bool enable);
 
@@ -55,6 +62,7 @@ private:
 	void InternalPrintAllRecords();
 
 	void InternalFlushLog();
+	bool InternalFlushLogSync(u32 timeoutMs);
 
 	string_path logFileName;
 	volatile IWriter* logFile;
@@ -74,6 +82,14 @@ private:
 
 	std::atomic_bool bFlushRequested;
 	bool bImmediateMode;
+
+	// FlushLogSync handshake: the logger thread publishes the request count it
+	// observed before draining; a waiter's ticket is satisfied once that
+	// published value reaches it (signed-difference compare, wrap safe).
+	std::atomic_bool bLogThreadRunning;
+	std::atomic<u32> logThreadId;
+	std::atomic<u32> flushSyncRequested;
+	std::atomic<u32> flushSyncCompleted;
 
 	//LogCallback onLogMsg;
 	xr_list<LogCallback> logCallbackList;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../3rd party/magic_enum/magic_enum.hpp"
+
 enum class ECoreParams : u8
 {
 	// Core
@@ -101,7 +103,33 @@ enum class ECoreParams : u8
     volumetric1,
     volumetric2,
     volumetric4,
+
+	// Appended after the upstream values so existing slots keep their bit indices.
+	// Renderer API validation layers (D3D debug layer, etc.). -dxgi-dbg and
+	// its spellings also set this; see xrParams::LoadParams.
+	dxvalidate,
+	// GPU timeline markers/object names without loading a capture tool. Kept
+	// apart from `renderdoc`, which makes renderdoc_integration load renderdoc.dll.
+	gpu_markers,
 };
+
+// magic_enum reflects only [-128, 127] by default, which for this u8 enum means
+// slots 0..127: past that xr_bitsetflags<ECoreParams> would be sized too small
+// and set() on a later enumerator would index out of range. The whole u8 range
+// is reflected instead. This specialization must stay visible before the first
+// use of magic_enum on ECoreParams (xrCore.h includes this header first).
+namespace magic_enum::customize {
+	template <>
+	struct enum_range<ECoreParams> {
+		static constexpr int min = 0;
+		static constexpr int max = 255;
+	};
+}
+
+static_assert(std::is_same_v<std::underlying_type_t<ECoreParams>, u8>,
+	"ECoreParams must stay a u8 enum: slots are bit indices capped at 255");
+static_assert(magic_enum::enum_count<ECoreParams>() < 256,
+	"ECoreParams is out of slots: the u8 underlying type cannot index more");
 
 namespace xrParams {
 	void LoadParams();
