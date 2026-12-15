@@ -508,6 +508,10 @@ public:
 
 	// Multi-threading
 	xr_task_group secondary_tasks;
+	// Thread id of the message-loop thread (set once at the top of Run()), 0
+	// before that. Diagnostics use it to tell main-thread lock acquisitions
+	// from loader-thread ones.
+	std::atomic<u32> main_thread_id{0};
 
 	ICF void remove_from_seq_parallel(const xr_delegate<void()>& delegate)
 	{

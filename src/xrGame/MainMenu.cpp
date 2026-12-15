@@ -301,6 +301,10 @@ bool CMainMenu::ReloadUI()
 	DLL_Pure* dlg = NEW_INSTANCE(TEXT2CLSID("MAIN_MNU"));
 	if (!dlg)
 	{
+		//	Silent until now, and it is not a harmless failure: Activate()
+		//	returns early on it, so the menu never reaches seqRender and the
+		//	screen stays empty with no other symptom.
+		Msg("! MainMenu: MAIN_MNU could not be instanced - menu will not render");
 		m_Flags.set(flActive | flNeedChangeCapture,FALSE);
 		return false;
 	}
@@ -308,9 +312,11 @@ bool CMainMenu::ReloadUI()
 	m_startDialog = smart_cast<CUIDialogWnd*>(dlg);
 	if (!m_startDialog)
 	{
+		Msg("! MainMenu: MAIN_MNU is not a CUIDialogWnd - menu will not render");
 		m_Flags.set(flActive | flNeedChangeCapture, FALSE);
 		return false;
 	}
+	Msg("* MainMenu: start dialog created");
 	m_startDialog->m_bWorkInPause = true;
 	m_startDialog->ShowDialog(true);
 
@@ -436,6 +442,15 @@ extern void render_reshade_effects();
 
 void CMainMenu::OnRender()
 {
+	//	Reaching this at all means the menu made it into seqRender; pairs with
+	//	the ReloadUI lines above to say which half of the activation failed.
+	static bool render_logged = false;
+	if (!render_logged)
+	{
+		render_logged = true;
+		Msg("* MainMenu: OnRender reached (PPUI query %d)", OnRenderPPUI_query() ? 1 : 0);
+	}
+
 	if (m_Flags.test(flGameSaveScreenshot))
 		return;
 

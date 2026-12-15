@@ -834,7 +834,13 @@ public:
 		isR2 |= strcmp("renderer_r2.5", renderer_name) == 0;
 		psDeviceFlags.set(rsR2, isR2);
 		psDeviceFlags.set(rsR3, strcmp("renderer_r3", renderer_name) == 0);
-		psDeviceFlags.set(rsR4, strcmp("renderer_r4", renderer_name) == 0);
+		//	renderer_r5 counts as R4-class here: game code gates dynamic light
+		//	emitters on rsR2|rsR3|rsR4 (CustomZone constructs m_pIdleLight only
+		//	when one of them is set - the campfire-emits-no-light defect), no
+		//	free flag bit exists for an rsR5, and the renderer itself never
+		//	reads these bits.
+		psDeviceFlags.set(rsR4, strcmp("renderer_r4", renderer_name) == 0 ||
+		                        strcmp("renderer_r5", renderer_name) == 0);
 
 		r2_sun_static = strcmp("renderer_r1", renderer_name) == 0;
 		r2_sun_static |= strcmp("renderer_r2a", renderer_name) == 0;
@@ -842,6 +848,7 @@ public:
 		r2_advanced_pp = strcmp("renderer_r2.5", renderer_name) == 0;
 		r2_advanced_pp |= strcmp("renderer_r3", renderer_name) == 0;
 		r2_advanced_pp |= strcmp("renderer_r4", renderer_name) == 0;
+		r2_advanced_pp |= strcmp("renderer_r5", renderer_name) == 0;
 	}
 
 	virtual void Status(TStatus& S)

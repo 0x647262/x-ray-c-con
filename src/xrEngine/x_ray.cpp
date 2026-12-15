@@ -1119,7 +1119,17 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 #elif defined(STATIC_RENDERER_R4)
 	if (Core.ParamsData.test(ECoreParams::dxdebug))
 		xrLogger::RendererSinkEnable("r4", "R4 DirectX 11");
+#elif defined(STATIC_RENDERER_R5)
+	// Same producer/display name the Vulkan backend used when it opened the
+	// sink itself (VK_HW::SelectPhysicalDevice), now opened this early so the
+	// boot-time DedicatedOnly records are no longer dropped.
+	if (Core.ParamsData.test(ECoreParams::dxdebug))
+		xrLogger::RendererSinkEnable("r5", "R5 Vulkan");
 #endif
+
+	if (g_vkdebug_deprecated_used)
+		RendererLog(ELogCategory::Control, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+			"-vkdebug is deprecated; aliased to -dxdebug");
 
 	//	No gate-only marker here. Every DirectX generation now opens its own
 	//	device-context record instead - "R1 context:"/"R2 context:" from

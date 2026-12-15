@@ -4,6 +4,8 @@
 #include <magic_enum/magic_enum.hpp>
 #include <cctype>
 
+XRCORE_API bool g_vkdebug_deprecated_used = false;
+
 void xrParams::LoadParams()
 {
 	xr_string CommandLine = Core.Params;
@@ -31,6 +33,20 @@ void xrParams::LoadParams()
 		{
 			// One switch, historically spelled several ways: the D3D debug
 			// layer is requested through either slot, so set both.
+			Core.ParamsData.set(ECoreParams::dxvalidate, true);
+			Core.ParamsData.set(ECoreParams::dxgi_dbg, true);
+			continue;
+		}
+		// Deprecated Vulkan spellings: aliases of the unified renderer flags.
+		// ECoreParams::vkdebug / vkvalidate have no readers any more.
+		else if (Command == "vkdebug")
+		{
+			g_vkdebug_deprecated_used = true;
+			Core.ParamsData.set(ECoreParams::dxdebug, true);
+			continue;
+		}
+		else if (Command == "vkvalidate")
+		{
 			Core.ParamsData.set(ECoreParams::dxvalidate, true);
 			Core.ParamsData.set(ECoreParams::dxgi_dbg, true);
 			continue;
