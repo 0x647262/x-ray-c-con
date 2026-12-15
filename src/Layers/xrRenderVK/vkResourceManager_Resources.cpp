@@ -995,6 +995,28 @@ void CResourceManager::_DeleteTexture(const CTexture* T)
 		"ERROR: Failed to find texture surface '%s'", *T->cName);
 }
 
+//	Lookup only: unlike _CreateTexture it never registers or loads anything.
+//	Same semantics as the DX twins (ResourceManager_Resources.cpp,
+//	dx10ResourceManager_Resources.cpp): null/empty/"null" -> nullptr, the name
+//	is normalised exactly as _CreateTexture normalises its key, and the lookup
+//	runs under creationGuard (_CreateTexture inserts and _DeleteTexture erases
+//	under it). The returned pointer is borrowed and unreferenced; callers
+//	(dxUIRender::GetTextureResolution, dxRenderDeviceRender bus code) use it
+//	immediately on the render/UI thread.
+CTexture* CResourceManager::_FindTexture(LPCSTR _Name)
+{
+	if (!_Name || !_Name[0]) return nullptr;
+	if (0 == xr_strcmp(_Name, "null")) return nullptr;
+
+	string_path Name;
+	xr_strcpy(Name, _Name);
+	fix_texture_name(Name);
+
+	xrCriticalSectionGuard guard(creationGuard);
+	map_TextureIt I = m_textures.find(LPSTR(Name));
+	return I != m_textures.end() ? I->second : nullptr;
+}
+
 #ifdef DEBUG
 void CResourceManager::DBG_VerifyTextures()
 {

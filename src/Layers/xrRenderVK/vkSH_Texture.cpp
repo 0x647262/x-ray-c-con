@@ -24,6 +24,25 @@
 #include "../xrRender/gifPlayer.h"
 #include "../../xrEngine/defines.h" // psTextureLOD
 
+// Spin until no load is running or queued for this texture (members of
+// CTexture; used inside CTexture methods only). Same zone and guard as
+// dx10SH_Texture.cpp's PROF_WAIT_LOADING; the zone opens only when the thread
+// actually has to block, so the unblocked path costs one branch. Diagnostic
+// only: both arms wait on the identical condition.
+#if XRCORE_PROFILER == PROFILER_OPTICK
+#define PROF_WAIT_LOADING() \
+	if (flags.bLoading || r5_texture_task_pending(this)) \
+	{ \
+		PROF_EVENT("CTexture wait for load", PROF_CAT(Wait)); \
+		while (flags.bLoading || r5_texture_task_pending(this)) \
+			SwitchToThread(); \
+	}
+#else
+#define PROF_WAIT_LOADING() \
+	while (flags.bLoading || r5_texture_task_pending(this)) \
+		SwitchToThread();
+#endif
+
 // Failed-DDS-load retry backoff (CTexture::Load's plain-DDS tail, below).
 // Keyed by CTexture* - a dedicated small map/lock rather than new CTexture
 // fields, for the same reason vkSH_Texture.h's admission API is free
@@ -280,8 +299,7 @@ CTexture::~CTexture()
 
 void CTexture::surface_set(ID3DBaseTexture* surf)
 {
-	while (flags.bLoading || r5_texture_task_pending(this))
-		SwitchToThread();
+	PROF_WAIT_LOADING()
 	while (_InterlockedCompareExchange(&m_ram_materializing, 0, 0))
 		SwitchToThread();
 
@@ -457,8 +475,7 @@ ID3DBaseTexture* CTexture::surface_get()
 	//	load-then-fetch_add would hand it a second, dangling reference.
 	ref_texture pin(vk_try_add_ref() ? this : nullptr, false);
 
-	while (flags.bLoading || r5_texture_task_pending(this))
-		SwitchToThread();
+	PROF_WAIT_LOADING()
 
 	//	This caller needs the image now, so an evicted payload is re-read here
 	//	rather than through the asynchronous reload a draw-time bind queues.
@@ -1630,7 +1647,15 @@ void CTexture::Unload()
 	// worker, and by the same argument cannot race what follows below.
 	while (flags.bLoading || r5_texture_task_pending(this) || r5_vk_residency_task_pending(this))
 		SwitchToThread();
-	while (_InterlockedCompareExchange(&m_ram_materializing, 0, 0))
+	//	CLAIM m_ram_materializing rather than only wait for it to read 0: a
+	//	bind-time materialisation (surface_get_for_bind_impl) starting between a
+	//	plain wait and the payload/pSurface teardown below would otherwise
+	//	publish a fresh pSurface into a texture this Unload is dismantling.
+	//	Both evictors reach this body (CResourceManager::EvictStalledTextures
+	//	and the residency controller's emergency cold-eviction), so the claim
+	//	is what makes them cooperate with a concurrent bind. Released at the
+	//	tail; nothing below re-enters the materialisation path.
+	while (_InterlockedCompareExchange(&m_ram_materializing, 1, 0) != 0)
 		SwitchToThread();
 	VK_TexturePayload* payload = nullptr;
 	{
@@ -1678,6 +1703,8 @@ void CTexture::Unload()
 	//	its own backoff clean rather than inheriting whatever attempt count
 	//	an unrelated earlier failure left behind.
 	r5_texture_retry_clear(this);
+
+	_InterlockedExchange(&m_ram_materializing, 0);
 
 	//	Clear the Unloading marker set at the top - a request landing
 	//	after this point re-validates flags.bLoaded/pSurface fresh, same as
