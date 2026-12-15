@@ -7,8 +7,16 @@
 #include "profiler.h"
 #include "string_concatenations.h"
 
+#include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")
+
 static xrLogger* theLogger = nullptr;
 XRCORE_API xr_queue <xrLogger::LogRecord>* xrLogger::logData;
+
+// Engine build metadata, defined in xrEngine/x_ray.cpp; same extern pattern
+// already used by xrCore.cpp for the startup banner.
+extern XRCORE_API u32 build_id;
+extern XRCORE_API LPCSTR build_date;
 
 xr_string FormatString(LPCSTR fmt, ...)
 {
@@ -41,6 +49,39 @@ void Msg(const char *format, ...)
 	va_start	(mark, format );
 	theLogger->Msg(format, mark);
     va_end		(mark);
+}
+
+void RendererLogV(ELogCategory category, ELogSeverity severity,
+	ERendererLogVisibility visibility, LPCSTR format, va_list args)
+{
+	if (format == nullptr)
+		return;
+	if (visibility == ERendererLogVisibility::DedicatedOnly &&
+		!xrLogger::RendererSinkEnabled())
+		return;
+
+	string4096 body;
+	_vsnprintf(body, sizeof(body) - 1, format, args);
+	body[sizeof(body) - 1] = 0;
+	xrLogger::EnqueueRenderer(category, severity, visibility, body);
+}
+
+void RendererLog(ELogCategory category, ELogSeverity severity,
+	ERendererLogVisibility visibility, LPCSTR format, ...)
+{
+	va_list args;
+	va_start(args, format);
+	RendererLogV(category, severity, visibility, format, args);
+	va_end(args);
+}
+
+void DxLog(ELogCategory category, ELogSeverity severity,
+	ERendererLogVisibility visibility, LPCSTR format, ...)
+{
+	va_list args;
+	va_start(args, format);
+	RendererLogV(category, severity, visibility, format, args);
+	va_end(args);
 }
 
 void Log(const char* msg, const char* dop)
@@ -240,18 +281,32 @@ void xrLogger::InitLog()
 	{
 		theLogger = new xrLogger;
 		xrLogger::logData = new xr_queue <xrLogger::LogRecord>;
+		theLogger->InternalCaptureLaunchIdentity();
 		thread_spawn(LogThreadEntryStartup, "X-Ray Log Thread", 0, nullptr);
 	}	
 }
 
 void xrLogger::InternalFlushLog()
 {
-	xrCriticalSectionGuard g(logFlushGuard);
-	PROF_EVENT("Log Flush", PROF_CAT(IO))
-	if (logFile != nullptr)
 	{
-		IWriter* mutableWritter = (IWriter*)logFile;
-		mutableWritter->flush();
+		xrCriticalSectionGuard g(logFlushGuard);
+		PROF_EVENT("Log Flush", PROF_CAT(IO))
+		if (logFile != nullptr)
+		{
+			IWriter* mutableWritter = (IWriter*)logFile;
+			mutableWritter->flush();
+		}
+	}
+
+	// Flush the renderer writer after releasing logFlushGuard; the sink
+	// guard remains the logger's innermost lock.
+	{
+		xrCriticalSectionGuard sinkGuard(&rendererSinkGuard);
+		if (rendererLogFile != nullptr)
+		{
+			IWriter* rendererWriter = (IWriter*)rendererLogFile;
+			rendererWriter->flush();
+		}
 	}
 }
 
@@ -363,6 +418,10 @@ void xrLogger::InternalCloseLog()
 	InternalPrintAllRecords();
 	InternalFlushLog();
 
+	// Drain and flush both writers before filesystem teardown. Idempotent:
+	// CloseLog and ~xrLogger may both reach this path.
+	InternalCloseRendererSink();
+
 	IWriter* tempCopy = (IWriter*)logFile;
 	logFile = nullptr;
 
@@ -380,9 +439,21 @@ xrLogger::xrLogger()
 	bLogThreadRunning(false),
 	logThreadId(0),
 	flushSyncRequested(0),
-	flushSyncCompleted(0)
+	flushSyncCompleted(0),
+	bRendererAdmission(false),
+	rendererLogFile(nullptr),
+	rendererSequenceCounter(0),
+	launchUtcFileTime(0),
+	launchQpcTicks(0),
+	qpcFrequency(1)
 {
 	hLogThread = CreateEvent(nullptr, TRUE, FALSE, nullptr);
+	rendererLogFileName[0] = 0;
+	launchTimestampCompact[0] = 0;
+	executableHash[0] = 0;
+	executableHashShort[0] = 0;
+	rendererProducer[0] = 0;
+	rendererName[0] = 0;
 }
 
 xrLogger::~xrLogger()
@@ -392,28 +463,21 @@ xrLogger::~xrLogger()
 
 void xrLogger::InternalOpenLogFile()
 {
-	// IXRay format
-	/*string256 CurrentDate;
-	string256 CurrentTime;
-	Time time;
-	xr_strconcat(CurrentDate, time.GetYearString().c_str(), ".", time.GetMonthString().c_str(), ".", time.GetDayString().c_str());
-	xr_strconcat(CurrentTime, time.GetHoursString().c_str(), ".", time.GetMinutesString().c_str(), ".", time.GetSecondsString().c_str());
-	xr_strconcat(logFileName, Core.ApplicationName, "-", CurrentDate, "-", CurrentTime, "-", Core.UserName, ".log");*/
+    InternalCaptureLaunchIdentity();
 
-	// Vanilla
-	xr_strconcat(logFileName, Core.ApplicationName, "_", Core.UserName, ".log");
+    CHECK_OR_EXIT(FS.path_exist("$logs$"), "Logger: '$logs$' path is not registered");
+    CHECK_OR_EXIT(InternalResolveUniqueLogPath("xray", logFileName),
+        "Logger: failed to resolve a unique engine log path");
 
-	//Alun: Backup existing log
-	xr_string backup_logFName = EFS.ChangeFileExt(logFileName, ".bkp");
-	FS.file_rename(logFileName, backup_logFName.c_str(), true);
-	//-Alun
+    logFile = FS.w_open(logFileName);
+    CHECK_OR_EXIT(logFile, make_string("Cannot create log file %s.", logFileName));
 
-	if (FS.path_exist("$logs$"))
-	{
-		FS.update_path(logFileName, "$logs$", logFileName);
-	}
-	logFile = FS.w_open(logFileName);
-	CHECK_OR_EXIT(logFile, "Can't create log file");
+    string256 header;
+    xr_sprintf(header, "# executable_sha256=%s", executableHash);
+    ((IWriter*)logFile)->w_string(header);
+    ((IWriter*)logFile)->w_string("# producer=xray");
+    xr_sprintf(header, "# launch_utc=%s", launchTimestampCompact);
+    ((IWriter*)logFile)->w_string(header);
 }
 
 void xrLogger::InternalPrintRecord()
@@ -430,56 +494,70 @@ void xrLogger::InternalPrintRecord()
 		logData->pop();
 	}
 
-	xr_vector<xr_string> LogLines = theRecord.Message.Split('\n');
+	const bool wantsMain = HasTarget(theRecord.Targets, ELogTarget::Main);
+	const bool wantsRenderer = HasTarget(theRecord.Targets, ELogTarget::Renderer);
 
-	PROF_EVENT("Log: Apply Messages", PROF_CAT(IO))
-	for (const xr_string& line : LogLines)
+	if (wantsMain)
 	{
-		// Lines are used as-is: a fixed-size staging buffer made any
-		// line >= 4096 bytes a Debug.fatal on this thread.
-		const char* finalLine = line.c_str();
+		xr_vector<xr_string> LogLines = theRecord.Message.Split('\n');
 
-		// Output to MSVC debug output
-		if (IsDebuggerPresent() && !bFastDebugLog)
+		PROF_EVENT("Log: Apply Messages", PROF_CAT(IO))
+		for (const xr_string& line : LogLines)
 		{
-			OutputDebugStringA(finalLine);
-			OutputDebugStringA("\n");
-		}
+			// Lines are used as-is: a fixed-size staging buffer made any
+			// line >= 4096 bytes a Debug.fatal on this thread.
+			const char* finalLine = line.c_str();
 
-		// demonized: add tempLogData in case the logFile initialization takes time.
-		// logFlushGuard (recursive) serializes the writer and tempLogData between
-		// the logger thread and a FlushLogSync drain on a crashing thread.
-		{
-			xrCriticalSectionGuard fileGuard(&logFlushGuard);
-			if (logFile != nullptr)
+			// Output to MSVC debug output
+			if (IsDebuggerPresent() && !bFastDebugLog)
 			{
-				IWriter* mutableWritter = (IWriter*)logFile;
+				OutputDebugStringA(finalLine);
+				OutputDebugStringA("\n");
+			}
 
-				while (!tempLogData.empty())
+			// demonized: add tempLogData in case the logFile initialization takes time.
+			// logFlushGuard (recursive) serializes the writer and tempLogData between
+			// the logger thread and a FlushLogSync drain on a crashing thread.
+			{
+				xrCriticalSectionGuard fileGuard(&logFlushGuard);
+				if (logFile != nullptr)
 				{
-					auto pending = tempLogData.front();
-					tempLogData.pop();
-					mutableWritter->w(pending.c_str(), pending.size());
+					IWriter* mutableWritter = (IWriter*)logFile;
+
+					while (!tempLogData.empty())
+					{
+						auto pending = tempLogData.front();
+						tempLogData.pop();
+						mutableWritter->w(pending.c_str(), pending.size());
+						mutableWritter->w("\r\n", 2);
+					}
+
+					// write to file
+					mutableWritter->w(finalLine, (u32)line.size());
 					mutableWritter->w("\r\n", 2);
+					if (bImmediateMode)
+						InternalFlushLog();
 				}
-
-				// write to file
-				mutableWritter->w(finalLine, (u32)line.size());
-				mutableWritter->w("\r\n", 2);
-				if (bImmediateMode)
-					InternalFlushLog();
+				else
+				{
+					tempLogData.push(line);
+				}
 			}
-			else
+
+			xrCriticalSectionGuard guard(&logCallbackGuard);
+			for (const LogCallback& FnCallback : logCallbackList)
 			{
-				tempLogData.push(line);
+				FnCallback(finalLine);
 			}
 		}
+	}
 
-		xrCriticalSectionGuard guard(&logCallbackGuard);
-		for (const LogCallback& FnCallback : logCallbackList)
-		{
-			FnCallback(finalLine);
-		}
+	// Renderer-only records bypass the main file, debugger, and callbacks.
+	if (wantsRenderer)
+	{
+		InternalWriteRendererRecord(theRecord);
+		if (bImmediateMode)
+			InternalFlushLog();
 	}
 }
 
@@ -535,3 +613,588 @@ void xrLogger::LogThreadEntry()
 xrLogger::LogRecord::LogRecord(LPCSTR Msg, u32 sizeMsg)
 	: Message(Msg, sizeMsg)
 {}
+
+// =====================================================================
+// Shared engine/renderer log identity and dedicated renderer sink
+// =====================================================================
+
+namespace
+{
+	u64 CurrentUtcFileTimeU64()
+	{
+		FILETIME ft;
+		GetSystemTimeAsFileTime(&ft);
+		ULARGE_INTEGER uli;
+		uli.LowPart = ft.dwLowDateTime;
+		uli.HighPart = ft.dwHighDateTime;
+		return uli.QuadPart;
+	}
+
+	SYSTEMTIME FileTimeU64ToSystemTimeUtc(u64 fileTimeValue)
+	{
+		FILETIME ft;
+		ft.dwLowDateTime = static_cast<DWORD>(fileTimeValue & 0xFFFFFFFFu);
+		ft.dwHighDateTime = static_cast<DWORD>(fileTimeValue >> 32);
+		SYSTEMTIME st = {};
+		FileTimeToSystemTime(&ft, &st);
+		return st;
+	}
+
+	// "2026-08-18T18:42:03.417Z" - used for the header and every record.
+	void FormatIso8601Utc(const SYSTEMTIME& st, char* outBuf, size_t bufSize)
+	{
+		xr_sprintf(outBuf, bufSize, "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ",
+			st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+	}
+
+	// "20260818T184203.417Z" - filesystem-safe, used for the file name only.
+	void FormatCompactUtc(const SYSTEMTIME& st, char* outBuf, size_t bufSize)
+	{
+		xr_sprintf(outBuf, bufSize, "%04u%02u%02uT%02u%02u%02u.%03uZ",
+			st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+	}
+
+    bool HashExecutable(char* fullHash, size_t fullSize, char* shortHash, size_t shortSize)
+    {
+        if (fullSize < 65 || shortSize < 17)
+            return false;
+
+        wchar_t executablePath[MAX_PATH] = {};
+        const DWORD pathLength = GetModuleFileNameW(nullptr, executablePath, MAX_PATH);
+        if (pathLength == 0 || pathLength >= MAX_PATH)
+            return false;
+
+        HANDLE file = CreateFileW(executablePath, GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (file == INVALID_HANDLE_VALUE)
+            return false;
+
+        BCRYPT_ALG_HANDLE algorithm = nullptr;
+        BCRYPT_HASH_HANDLE hash = nullptr;
+        xr_vector<UCHAR> hashObject;
+        UCHAR digest[32] = {};
+        bool success = false;
+
+        do
+        {
+            if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0)
+                break;
+
+            DWORD objectSize = 0;
+            DWORD resultSize = 0;
+            if (BCryptGetProperty(algorithm, BCRYPT_OBJECT_LENGTH,
+                    reinterpret_cast<PUCHAR>(&objectSize), sizeof(objectSize), &resultSize, 0) < 0)
+                break;
+
+            hashObject.resize(objectSize);
+            if (BCryptCreateHash(algorithm, &hash, hashObject.data(), objectSize, nullptr, 0, 0) < 0)
+                break;
+
+            UCHAR buffer[64 * 1024];
+            for (;;)
+            {
+                DWORD bytesRead = 0;
+                if (!ReadFile(file, buffer, sizeof(buffer), &bytesRead, nullptr))
+                    break;
+                if (bytesRead == 0)
+                {
+                    success = BCryptFinishHash(hash, digest, sizeof(digest), 0) >= 0;
+                    break;
+                }
+                if (BCryptHashData(hash, buffer, bytesRead, 0) < 0)
+                    break;
+            }
+        } while (false);
+
+        if (hash != nullptr)
+            BCryptDestroyHash(hash);
+        if (algorithm != nullptr)
+            BCryptCloseAlgorithmProvider(algorithm, 0);
+        CloseHandle(file);
+
+        if (!success)
+            return false;
+
+        for (u32 i = 0; i < sizeof(digest); ++i)
+            xr_sprintf(fullHash + i * 2, fullSize - i * 2, "%02x", digest[i]);
+        fullHash[64] = 0;
+        CopyMemory(shortHash, fullHash, 16);
+        shortHash[16] = 0;
+        return true;
+    }
+
+	bool LogPathFileExists(LPCSTR fullPath)
+	{
+		return GetFileAttributesA(fullPath) != INVALID_FILE_ATTRIBUTES;
+	}
+
+	LPCSTR LogCategoryToken(ELogCategory category)
+	{
+		switch (category)
+		{
+		case ELogCategory::General:         return "GENERAL";
+		case ELogCategory::Control:         return "CONTROL";
+		case ELogCategory::Debug:           return "DEBUG";
+		case ELogCategory::Stats:           return "STATS";
+		case ELogCategory::Validation:      return "VALIDATION";
+		case ELogCategory::Device:          return "DEVICE";
+		case ELogCategory::Memory:          return "MEMORY";
+		case ELogCategory::Resource:        return "RESOURCE";
+		case ELogCategory::Pipeline:        return "PIPELINE";
+		case ELogCategory::Descriptor:      return "DESCRIPTOR";
+		case ELogCategory::Synchronization: return "SYNCHRONIZATION";
+		case ELogCategory::Presentation:    return "PRESENTATION";
+		case ELogCategory::Gap:             return "GAP";
+		}
+		return "GENERAL";
+	}
+
+	LPCSTR LogSeverityToken(ELogSeverity severity)
+	{
+		switch (severity)
+		{
+		case ELogSeverity::Trace:   return "TRACE";
+		case ELogSeverity::Info:    return "INFO";
+		case ELogSeverity::Warning: return "WARNING";
+		case ELogSeverity::Error:   return "ERROR";
+		case ELogSeverity::Fatal:   return "FATAL";
+		}
+		return "INFO";
+	}
+
+	// Splits on '\n', trims a paired '\r', and always yields at least one
+	// (possibly empty) line so a record is never silently dropped.
+	xr_vector<xr_string> SplitLogMessageLines(const xr_string& message)
+	{
+		xr_vector<xr_string> lines = message.Split('\n');
+		for (xr_string& line : lines)
+		{
+			if (!line.empty() && line.back() == '\r')
+				line.pop_back();
+		}
+		if (lines.empty())
+			lines.emplace_back(xr_string());
+		return lines;
+	}
+
+	// Escapes NUL and other record-breaking control bytes; '\r'/'\n' are
+	// already handled by SplitLogMessageLines and never reach here.
+	void AppendEscapedLogText(xr_string& out, const xr_string& text)
+	{
+		char hex[8];
+		for (char c : text)
+		{
+			unsigned char uc = static_cast<unsigned char>(c);
+			if (uc == 0)
+			{
+				out += "\\0";
+			}
+			else if (uc < 0x20)
+			{
+				xr_sprintf(hex, "\\x%02X", uc);
+				out += hex;
+			}
+			else
+			{
+				out += c;
+			}
+		}
+	}
+}
+
+void xrLogger::InternalCaptureLaunchIdentity()
+{
+    if (launchUtcFileTime != 0)
+        return;
+
+    launchUtcFileTime = CurrentUtcFileTimeU64();
+
+    LARGE_INTEGER qpc = {};
+    QueryPerformanceCounter(&qpc);
+    launchQpcTicks = static_cast<s64>(qpc.QuadPart);
+
+    LARGE_INTEGER frequency = {};
+    QueryPerformanceFrequency(&frequency);
+    qpcFrequency = frequency.QuadPart > 0 ? static_cast<s64>(frequency.QuadPart) : 1;
+
+    const SYSTEMTIME launchTime = FileTimeU64ToSystemTimeUtc(launchUtcFileTime);
+    FormatCompactUtc(launchTime, launchTimestampCompact, sizeof(launchTimestampCompact));
+
+    if (!HashExecutable(executableHash, sizeof(executableHash),
+            executableHashShort, sizeof(executableHashShort)))
+    {
+        xr_strcpy(executableHash, "unavailable");
+        xr_sprintf(executableHashShort, "build%u", build_id);
+    }
+}
+
+bool xrLogger::InternalResolveUniqueLogPath(LPCSTR producer, string_path& outResolved)
+{
+    if (producer == nullptr || producer[0] == 0)
+        return false;
+
+    string_path candidate;
+    string_path resolved;
+    xr_sprintf(candidate, "%s-%s-%s.log",
+        executableHashShort, producer, launchTimestampCompact);
+    FS.update_path(resolved, "$logs$", candidate);
+    if (!LogPathFileExists(resolved))
+    {
+        xr_strcpy(outResolved, resolved);
+        return true;
+    }
+
+    const u32 processId = static_cast<u32>(GetCurrentProcessId());
+    xr_sprintf(candidate, "%s-%s-%s-pid%u.log",
+        executableHashShort, producer, launchTimestampCompact, processId);
+    FS.update_path(resolved, "$logs$", candidate);
+    if (!LogPathFileExists(resolved))
+    {
+        xr_strcpy(outResolved, resolved);
+        return true;
+    }
+
+    for (u32 suffix = 2; suffix < 1000; ++suffix)
+    {
+        xr_sprintf(candidate, "%s-%s-%s-pid%u-%u.log",
+            executableHashShort, producer, launchTimestampCompact, processId, suffix);
+        FS.update_path(resolved, "$logs$", candidate);
+        if (!LogPathFileExists(resolved))
+        {
+            xr_strcpy(outResolved, resolved);
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void xrLogger::InternalWriteRendererHeader(IWriter* writer, LPCSTR resolvedPath)
+{
+	// Runs on a writer that is not yet published, so it needs no sink guard;
+	// rendererProducer/rendererName are stable under rendererInitGuard.
+    string128 launchUtc;
+    const SYSTEMTIME launchTime = FileTimeU64ToSystemTimeUtc(launchUtcFileTime);
+    FormatIso8601Utc(launchTime, launchUtc, sizeof(launchUtc));
+
+    string1024 line;
+    writer->w_string("# renderer-log v1");
+    writer->w_string("# schema=utc|elapsed|sequence|thread|category|severity|text");
+    xr_sprintf(line, "# launch_utc=%s", launchUtc);
+    writer->w_string(line);
+    xr_sprintf(line, "# pid=%u", static_cast<u32>(GetCurrentProcessId()));
+    writer->w_string(line);
+    xr_sprintf(line, "# executable_sha256=%s", executableHash);
+    writer->w_string(line);
+    xr_sprintf(line, "# build=%u, %s", build_id, build_date ? build_date : "");
+    writer->w_string(line);
+    xr_sprintf(line, "# producer=%s", rendererProducer);
+    writer->w_string(line);
+    xr_sprintf(line, "# renderer=%s", rendererName);
+    writer->w_string(line);
+    xr_sprintf(line, "# file=%s", resolvedPath);
+    writer->w_string(line);
+}
+
+bool xrLogger::InternalOpenRendererLogFile()
+{
+    if (Core.ParamsData.test(ECoreParams::nolog))
+    {
+        SimpleMessage("[xrLogger] renderer log disabled by -nolog");
+        return false;
+    }
+    if (!FS.path_exist("$logs$"))
+    {
+        SimpleMessage("[xrLogger] '$logs$' path is not registered");
+        return false;
+    }
+
+    string_path resolvedPath = {};
+    if (!InternalResolveUniqueLogPath(rendererProducer, resolvedPath))
+    {
+        SimpleMessage("[xrLogger] failed to resolve a unique renderer log path");
+        return false;
+    }
+
+    // Open and write the header BEFORE taking the sink guard: FS.w_open and
+    // the writer assert/Msg on failure, which takes logDataGuard, and that
+    // must never nest inside rendererSinkGuard (logDataGuard -> sink guard is
+    // the order used by immediate-mode printing). The sink guard only
+    // publishes the finished writer.
+    bool opened = false;
+    IWriter* newWriter = FS.w_open(resolvedPath);
+    if (newWriter != nullptr && newWriter->valid())
+    {
+        InternalWriteRendererHeader(newWriter, resolvedPath);
+
+        xrCriticalSectionGuard sinkGuard(&rendererSinkGuard);
+        if (rendererLogFile == nullptr)
+        {
+            rendererLogFile = newWriter;
+            xr_strcpy(rendererLogFileName, resolvedPath);
+            newWriter = nullptr;
+        }
+        opened = true;
+    }
+    if (newWriter != nullptr)
+        FS.w_close(newWriter);
+
+    if (!opened)
+    {
+        string1024 error;
+        xr_sprintf(error, "[xrLogger] failed to open renderer log '%s'", resolvedPath);
+        SimpleMessage(error);
+    }
+    return opened;
+}
+
+void xrLogger::InternalAssignRendererMetadata_NoLock(LogRecord& record)
+{
+	// Called with logDataGuard held, so sequence and monotonic timestamps
+	// preserve queue/file order.
+	record.Sequence = ++rendererSequenceCounter;
+	record.UtcFileTime = CurrentUtcFileTimeU64();
+
+	LARGE_INTEGER qpc = {};
+	QueryPerformanceCounter(&qpc);
+	record.QpcTicks = static_cast<u64>(qpc.QuadPart);
+}
+
+void xrLogger::InternalEnqueueForcedRendererRecord_NoLock(LPCSTR text, ELogCategory category, ELogSeverity severity, ELogTarget targets)
+{
+	LogRecord record(text, (u32)xr_strlen(text));
+	record.ThreadId = static_cast<u32>(GetCurrentThreadId());
+	record.Targets = targets;
+	record.Severity = severity;
+	record.Category = category;
+	InternalAssignRendererMetadata_NoLock(record);
+	logData->emplace(std::move(record));
+}
+
+void xrLogger::InternalWriteRendererRecord(const LogRecord& record)
+{
+	xrCriticalSectionGuard sinkGuard(&rendererSinkGuard);
+	if (rendererLogFile == nullptr)
+		return;
+
+	IWriter* writer = (IWriter*)rendererLogFile;
+
+	string64 utcText;
+	SYSTEMTIME st = FileTimeU64ToSystemTimeUtc(record.UtcFileTime);
+	FormatIso8601Utc(st, utcText, sizeof(utcText));
+
+	const double launchSeconds =
+		static_cast<double>(record.QpcTicks - static_cast<u64>(launchQpcTicks)) /
+		static_cast<double>(qpcFrequency);
+
+	xr_vector<xr_string> lines = SplitLogMessageLines(record.Message);
+	const u32 partCount = (u32)lines.size();
+
+	for (u32 i = 0; i < partCount; ++i)
+	{
+		xr_string escaped;
+		AppendEscapedLogText(escaped, lines[i]);
+
+		xr_string line;
+		line.reserve(96 + escaped.size());
+
+		char numeric[128];
+
+		line += utcText;
+
+		xr_sprintf(numeric, "|+%.6f|seq=%llu|tid=%u|", launchSeconds,
+			(unsigned long long)record.Sequence, record.ThreadId);
+		line += numeric;
+
+		line += LogCategoryToken(record.Category);
+		line += "|";
+		line += LogSeverityToken(record.Severity);
+		line += "|";
+
+		if (partCount > 1)
+		{
+			xr_sprintf(numeric, "part=%u/%u|", i + 1, partCount);
+			line += numeric;
+		}
+
+		line += escaped;
+
+		writer->w_string(line.c_str());
+	}
+}
+
+void xrLogger::InternalCloseRendererSink()
+{
+	// Idempotent: detach the writer under the sink guard, then close it.
+	IWriter* tempCopy = nullptr;
+	{
+		xrCriticalSectionGuard sinkGuard(&rendererSinkGuard);
+		tempCopy = (IWriter*)rendererLogFile;
+		rendererLogFile = nullptr;
+	}
+
+	if (tempCopy != nullptr)
+		FS.w_close(tempCopy);
+}
+
+bool xrLogger::RendererSinkEnable(LPCSTR producer, LPCSTR rendererDisplayName)
+{
+	if (theLogger == nullptr || producer == nullptr || producer[0] == 0 ||
+		rendererDisplayName == nullptr || rendererDisplayName[0] == 0)
+		return false;
+
+	// Fast path: producer/name are published before admission (release/acquire).
+	if (theLogger->bRendererAdmission.load(std::memory_order_acquire))
+		return xr_strcmp(theLogger->rendererProducer, producer) == 0;
+
+	// Serialize concurrent first callers. Lock order: rendererInitGuard ->
+	// logDataGuard / rendererSinkGuard; nothing takes the init guard while
+	// holding either of those.
+	xrCriticalSectionGuard initGuard(&theLogger->rendererInitGuard);
+
+	if (theLogger->bRendererAdmission.load(std::memory_order_acquire))
+		return xr_strcmp(theLogger->rendererProducer, producer) == 0;
+
+	// Opened by an earlier call that then lost the race with logger shutdown.
+	if (theLogger->rendererLogFile != nullptr)
+		return false;
+
+	theLogger->InternalCaptureLaunchIdentity();
+	xr_strcpy(theLogger->rendererProducer, producer);
+	xr_strcpy(theLogger->rendererName, rendererDisplayName);
+	if (!theLogger->InternalOpenRendererLogFile())
+	{
+		theLogger->rendererProducer[0] = 0;
+		theLogger->rendererName[0] = 0;
+		return false;
+	}
+
+	xrCriticalSectionGuard guard(&theLogger->logDataGuard);
+	if (!theLogger->bIsAlive)
+		return false;
+
+	theLogger->InternalEnqueueForcedRendererRecord_NoLock(
+		"enabled", ELogCategory::Control, ELogSeverity::Info, ELogTarget::Renderer);
+	theLogger->bRendererAdmission.store(true, std::memory_order_release);
+	theLogger->UnpauseLogging();
+	return true;
+}
+
+bool xrLogger::RendererSinkEnabled()
+{
+	if (theLogger == nullptr)
+		return false;
+
+	return theLogger->bRendererAdmission.load(std::memory_order_acquire);
+}
+
+const string_path& xrLogger::RendererSinkPath()
+{
+	static string_path emptyPath = {};
+	if (theLogger == nullptr)
+		return emptyPath;
+
+	return theLogger->rendererLogFileName;
+}
+
+void xrLogger::EnqueueRenderer(ELogCategory category, ELogSeverity severity,
+	ERendererLogVisibility visibility, LPCSTR text)
+{
+	if (text == nullptr)
+		return;
+
+	ELogTarget targets = ELogTarget::Renderer;
+	bool mirrorToMain = false;
+	switch (visibility)
+	{
+	case ERendererLogVisibility::DedicatedOnly:
+		if (!RendererSinkEnabled())
+			return;
+		break;
+	case ERendererLogVisibility::MainAndDedicated:
+		targets = ELogTarget::Main | ELogTarget::Renderer;
+		mirrorToMain = true;
+		break;
+	case ERendererLogVisibility::PreferDedicated:
+		if (!RendererSinkEnabled())
+		{
+			targets = ELogTarget::Main;
+			mirrorToMain = true;
+		}
+		break;
+	default:
+		return;
+	}
+
+	if (!mirrorToMain)
+	{
+		EnqueueTargeted(targets, severity, category, text);
+		return;
+	}
+
+	LPCSTR marker = "*";
+	if (severity == ELogSeverity::Warning)
+		marker = "~";
+	else if (severity == ELogSeverity::Error || severity == ELogSeverity::Fatal)
+		marker = "!";
+
+	// "<marker> <text>": the body can be up to 4095 bytes (RendererLogV), so
+	// the buffer holds marker + space + 4096 bytes + NUL. Anything longer is
+	// built on the heap rather than truncated.
+	const size_t textLen = xr_strlen(text);
+	if (textLen <= 4096)
+	{
+		char mirrored[4096 + 4];
+		mirrored[0] = *marker;
+		mirrored[1] = ' ';
+		memcpy(mirrored + 2, text, textLen + 1);
+		EnqueueTargeted(targets, severity, category, mirrored);
+	}
+	else
+	{
+		xr_string mirrored;
+		mirrored.reserve(textLen + 3);
+		mirrored += marker;
+		mirrored += ' ';
+		mirrored += text;
+		EnqueueTargeted(targets, severity, category, mirrored.c_str());
+	}
+}
+
+void xrLogger::EnqueueTargeted(ELogTarget targets, ELogSeverity severity, ELogCategory category, LPCSTR text)
+{
+	if (theLogger == nullptr || text == nullptr)
+		return;
+
+	if (targets == static_cast<ELogTarget>(0))
+		return;
+
+	LogRecord record(text, (u32)xr_strlen(text));
+	record.ThreadId = static_cast<u32>(GetCurrentThreadId());
+	record.Targets = targets;
+	record.Severity = severity;
+	record.Category = category;
+
+	xrCriticalSectionGuard guard(&theLogger->logDataGuard);
+	if (!theLogger->bIsAlive)
+		return;
+
+	// Admission is rechecked while holding the queue lock; adapter-side
+	// checks only avoid formatting work.
+	if (HasTarget(record.Targets, ELogTarget::Renderer) &&
+		!theLogger->bRendererAdmission.load(std::memory_order_acquire))
+	{
+		record.Targets = static_cast<ELogTarget>(
+			static_cast<u8>(record.Targets) & ~static_cast<u8>(ELogTarget::Renderer));
+	}
+
+	if (record.Targets == static_cast<ELogTarget>(0))
+		return;
+
+	if (HasTarget(record.Targets, ELogTarget::Renderer))
+		theLogger->InternalAssignRendererMetadata_NoLock(record);
+
+	theLogger->logData->emplace(std::move(record));
+	theLogger->UnpauseLogging();
+}
