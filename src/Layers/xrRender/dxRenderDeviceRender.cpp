@@ -5,6 +5,63 @@
 #include "../../xrEngine/shader_bus.h"
 #if defined(USE_DX11)
 #include "../xrRenderDX10/dx10GpuTimeline.h"
+#include "RenderDebug.h"
+
+// Device-removed diagnostics. Cold: reached only when Present() or the
+// per-frame Present(DXGI_PRESENT_TEST) probe returns a failure code, so the
+// healthy frame pays one HRESULT compare and nothing else.
+//
+// The removed-reason is latched: once the device is gone every following frame
+// fails the same way, and one record with the cause is worth more than a
+// thousand copies. Reset() re-arms the latch because a recovered device can be
+// lost again for a different reason.
+static bool s_device_removed_logged = false;
+
+static LPCSTR DeviceRemovedReasonName(HRESULT reason)
+{
+	switch (reason)
+	{
+	case DXGI_ERROR_DEVICE_HUNG: return "DEVICE_HUNG (GPU timeout/TDR)";
+	case DXGI_ERROR_DEVICE_REMOVED: return "DEVICE_REMOVED (adapter removed or driver reset)";
+	case DXGI_ERROR_DEVICE_RESET: return "DEVICE_RESET (bad command stream)";
+	case DXGI_ERROR_DRIVER_INTERNAL_ERROR: return "DRIVER_INTERNAL_ERROR";
+	case DXGI_ERROR_INVALID_CALL: return "INVALID_CALL (API misuse)";
+	default: return "unrecognised";
+	}
+}
+
+static void ReportDeviceFailure(LPCSTR where, HRESULT hr)
+{
+	if (s_device_removed_logged)
+		return;
+
+	const HRESULT reason = HW.pDevice ? HW.pDevice->GetDeviceRemovedReason() : S_OK;
+	if (reason == S_OK)
+	{
+		//	A failed present on a device that is still alive (invalid call, a mode
+		//	switch in flight): not a loss, so not latched, but throttled.
+		static u32 last_ms = 0;
+		if (RenderDebug::Throttled(last_ms, 5000))
+			RenderDebug::Log(ELogCategory::Presentation, ELogSeverity::Warning,
+				ERendererLogVisibility::MainAndDedicated,
+				"%s failed: hr=0x%08x, device not removed", where, u32(hr));
+		return;
+	}
+
+	s_device_removed_logged = true;
+
+	//	Whatever the validation layer queued up to the loss usually names the cause.
+	RenderDebug::DrainInfoQueue();
+
+	//	Everything below may be the last thing this process writes: bypass the
+	//	logger's batching so it reaches disk before a fast fatal exit.
+	xrLogger::SetImmediateMode(true);
+	RenderDebug::Log(ELogCategory::Device, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+		"device lost in %s: hr=0x%08x, removed reason=0x%08x %s",
+		where, u32(hr), u32(reason), DeviceRemovedReasonName(reason));
+	RenderDebug::Census().Report(true);
+	xrLogger::FlushLogSync();
+}
 #endif
 
 // the $user$ name of a bus lane's texture or target, or of its float or uint buffer view
@@ -178,6 +235,9 @@ void dxRenderDeviceRender::Reset(HWND hWnd, u32& dwWidth, u32& dwHeight, float& 
 		ResourcesDeferredUnload();
 #endif
 
+#if defined(USE_DX11)
+	s_device_removed_logged = false;
+#endif
 	HW.Reset(hWnd);
 
 #if defined(USE_DX11)
@@ -437,6 +497,9 @@ dxRenderDeviceRender::DeviceState dxRenderDeviceRender::GetDeviceState()
 
 	if (FAILED(_hr))
 	{
+# if defined(USE_DX11)
+		ReportDeviceFailure("GetDeviceState", _hr);
+# endif
 		//LV: Check if it's correct. If so - that should be fix for AMD issues. Thank me later. Yo
 		// If the device was lost, do not render until we get it back
 		if (DXGI_ERROR_DEVICE_REMOVED == _hr)
@@ -561,6 +624,10 @@ void dxRenderDeviceRender::End()
         Device.SetStreamlineMarker(sl::PCLMarker::ePresentStart);
 		const HRESULT hr = HW.m_pSwapChain->Present(present_interval, present_flags);
         Device.SetStreamlineMarker(sl::PCLMarker::ePresentEnd);
+# if defined(USE_DX11)
+		if (FAILED(hr))
+			ReportDeviceFailure("Present", hr);
+# endif
 		// Occluded windows or failed Presents show nothing
 		if (record)
 			record->presented = hr == S_OK;
