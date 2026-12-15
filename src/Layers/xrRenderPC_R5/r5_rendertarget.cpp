@@ -17213,7 +17213,7 @@ BOOL CRenderTarget::ssfxwater_final_init()
 
 static bool r5_ui_icons_variant_usable(const ref_shader& shader)
 {
-	return shader._get() && shader->E[0]._get() && !shader->E[0]->passes.empty();
+	return shader._get() && shader->E[0]._get() && !shader->E[0]->passes.empty() && shader->E[0]->passes[0]._get();
 }
 
 BOOL CRenderTarget::ui_icons_init()

@@ -11595,7 +11595,12 @@ void CRender::queue_ui3d_icon(dxRender_Visual* visual, const Fmatrix& xform, flo
 	ShaderElement* element = rimp_select_sh_dynamic(visual, distSQ);
 	if (!element)
 		return;
-	m_ui3d_queue.push_back({visual, xform, distSQ, element->flags.bStrictB2F ? element : nullptr});
+	//	A strict back-to-front icon draws with this element itself, so it must
+	//	own a first pass for set_Element to bind.
+	ShaderElement* material = element->flags.bStrictB2F ? element : nullptr;
+	if (material && (material->passes.empty() || !material->passes[0]))
+		return;
+	m_ui3d_queue.push_back({visual, xform, distSQ, material});
 }
 
 //	Per-pass state that RenderUI3DDirect borrows from the scene and gives back:
