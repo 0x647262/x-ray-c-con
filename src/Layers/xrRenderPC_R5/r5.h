@@ -1067,6 +1067,12 @@ private:
 	//	accum_volumetric.
 	bool m_is_playerlight = false;
 
+	//	IRender_Light::set_ortho/get_ortho. dev-mt's light::export_ builds the
+	//	spot shadow projection with build_projection_ortho when this is set;
+	//	build_spot_xform reads it directly (CRender is a friend) to do the same.
+	//	Nothing in xrGame calls set_ortho today, so the default stays false.
+	bool m_ortho = false;
+
 	//	Reflected/GI photon-mapped bounce samples. Mirrors shared light.h's
 	//	indirect vector and photon count minus the IRender_Sector* field: R5's
 	//	synthetic reflected draw needs no sector, unlike R4's, because it never
@@ -1463,15 +1469,19 @@ public:
 	//	Accumulation accessors. The shader reads the view-space position whose
 	//	transform R4 does in accum_point/accum_spot via Device.mView; R5 does
 	//	the same transform in phase_accumulate before upload.
-	const Fvector& get_position() const { return stored_position; }
+	virtual const Fvector& get_position() const { return stored_position; }
 	const Fvector& get_direction() const { return stored_direction; }
+	//	IRender_Light::get_rotation: dev-mt's light::get_rotation returns
+	//	direction_internal, the unit direction passed to set_rotation - the same
+	//	value stored_direction holds - NOT the roll vector (that is get_right).
+	virtual const Fvector& get_rotation() const { return stored_direction; }
 	//	Unit, or exactly zero when the owner supplied none - see the field. Pass
 	//	it to any basis builder whose result must carry the light's roll; pass a
 	//	zero vector where the hull is roll-invariant, so the fallback branch is
 	//	selected on purpose rather than by accident.
-	const Fvector& get_right() const { return stored_right; }
+	virtual const Fvector& get_right() const { return stored_right; }
 	float get_range() const { return stored_range; }
-	float get_cone() const { return stored_cone; }
+	virtual const float& get_cone() const { return stored_cone; }
 	const Fcolor& get_color() const { return stored_color; }
 	//	The seed sector for this light's shadow-caster gather - m_smap_sector's
 	//	lazy resolution, out-of-line since it needs RImplementation. Called
@@ -1587,7 +1597,17 @@ public:
 		m_hud_xformed = false;
 	}
 	virtual void set_is_playerlight(bool b) { m_is_playerlight = b; }
-	bool get_is_playerlight() const { return m_is_playerlight; }
+	virtual bool get_is_playerlight() { return m_is_playerlight; }
+	virtual void set_ortho(bool b)
+	{
+		if (m_ortho == b)
+			return;
+		//	The shadow frustum changes shape, so any cached static casters were
+		//	gathered against the old one (same reset set_cone does).
+		for (u8& f : m_static_caster_frames) f = 0;
+		m_ortho = b;
+	}
+	virtual bool get_ortho() { return m_ortho; }
 	virtual vis_data& get_homdata() { return m_hom; }
 	virtual void set_occq_mode(bool b) { m_occq = b; }
 	virtual bool get_occq_mode() { return m_occq; }
@@ -2253,7 +2273,7 @@ public:
 	virtual void models_Prefetch();
 	virtual void models_PrefetchOne(LPCSTR name, bool assert = true);
 	virtual void models_Clear(BOOL b_complete);
-	virtual bool models_Exists(LPCSTR name);
+	virtual bool models_Exists(LPCSTR name, bool no_prefetch = false);
 
 	//	Lua level.take_screenshot. Implemented in r5_stubs.cpp, the same
 	//	out-of-line convention as Screenshot()/ScreenshotImpl() below.

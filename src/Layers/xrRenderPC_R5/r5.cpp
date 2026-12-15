@@ -1582,7 +1582,7 @@ void CRender::models_Prefetch()
 }
 void CRender::models_PrefetchOne(LPCSTR name, bool assert) { Models->Prefetch_One(name, assert); }
 void CRender::models_Clear(BOOL b_complete) { Models->ClearPool(b_complete); }
-bool CRender::models_Exists(LPCSTR name) { return Models->Exists(name); }
+bool CRender::models_Exists(LPCSTR name, bool no_prefetch) { return Models->Exists(name, no_prefetch); }
 
 void CRender::model_Delete(IRenderVisual*& V, BOOL bDiscard)
 {
@@ -4787,7 +4787,13 @@ void CRender::build_spot_xform(CLight_R5* L, Fmatrix& xform, CFrustum& frustum)
 	const float tan_shift = 0.0610865f; // deg2rad(3.5f), R4's non-point value
 	const float far_plane = _max(L->get_range(), 1.f) + EPS_S;
 	const float near_plane = _max(L->get_virtual_size(), 0.01f);
-	P.build_projection(_max(L->get_cone(), deg2rad(1.f)) + tan_shift, 1.f, near_plane, far_plane);
+	const float fov = _max(L->get_cone(), deg2rad(1.f)) + tan_shift;
+	//	dev-mt light::export_: an ortho light gets build_projection_ortho(cone+shift,
+	//	cone+shift, near, far) instead of the perspective frustum.
+	if (L->m_ortho)
+		P.build_projection_ortho(fov, fov, near_plane, far_plane);
+	else
+		P.build_projection(fov, 1.f, near_plane, far_plane);
 	xform.mul(P, V);
 	frustum.CreateFromMatrix(xform, FRUSTUM_P_ALL);
 }
@@ -5358,7 +5364,7 @@ bool CRender::light_occq_visible(const CLight_R5* L, u32 face) const
 		return true;
 	if (light_occq_state_visible(L, face))
 		return true;
-	return L->get_volumetric() || L->m_hud || L->get_is_playerlight() || !L->m_occq;
+	return L->get_volumetric() || L->m_hud || L->m_is_playerlight || !L->m_occq;
 }
 
 
