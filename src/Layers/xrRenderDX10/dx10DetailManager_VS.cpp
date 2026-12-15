@@ -94,6 +94,12 @@ void CDetailManager::hw_Render(light* L)
 	RCache.set_CullMode(CULL_NONE);
 	RCache.set_xform_world(Fidentity);
 	RCache.set_Geometry(hw_Geom);
+	//	DT_CNT semantics fix (P4 attribution, 2026-08-25): reset ONCE per
+	//	hw_Render episode, not per dump. The old placement inside
+	//	hw_Render_dump (below) made each dump wipe the previous one's
+	//	contribution, so a PHASE_SMAP episode displayed Wave1 ONLY instead of
+	//	Wave0+Wave1. Stats-only; no pixel reads it.
+	Device.Statistic->RenderDUMP_DT_Count = 0;
 	float scale = 1.f / float(quant);
 	Fvector4 wave, prev_wave;
 	Fvector4 consts;
@@ -173,7 +179,6 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 	if (ps_ssfx_grass_interactive.x > 0)
 		player_pos.set(Device.vCameraPosition.x, Device.vCameraPosition.y, Device.vCameraPosition.z, -1);
 
-	Device.Statistic->RenderDUMP_DT_Count = 0;
 
 	// Matrices and offsets
 	u32 vOffset = 0;

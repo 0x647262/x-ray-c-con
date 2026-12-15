@@ -683,3 +683,50 @@ public:
 };
 
 extern ENGINE_API CLoadScreenRenderer load_screen_renderer;
+
+//	Tail-latency sampling for the rs_stats 1% / 0.1% low readouts. The average
+//	FPS the overlay already shows is smoothed, so a shader compile, a GC spike
+//	or an asset stream is invisible in it - the player feels a stutter while
+//	the number looks fine. These record the RAW per-frame time so the tail can
+//	be reported separately.
+//
+//	Collected in CRenderDevice::FrameMove rather than in a renderer, because
+//	fPreviousFrameTime is measured there before any renderer runs: one
+//	implementation covers every renderer, present and future. A renderer's own
+//	phase census is a different thing - an internal breakdown of where a
+//	frame goes, not what the player experienced.
+enum
+{
+	//	60 s at 150 fps. Two floats per entry, so 72 KiB static - no allocation,
+	//	no growth, and the frame loop is the only writer so no locking either.
+	STATS_LOWS_CAPACITY = 9000
+};
+
+extern ENGINE_API float psStatsLowsWindow; // seconds, 1..60
+extern ENGINE_API int psStatsLog;          // 1 = emit one line per window to the log
+extern ENGINE_API float g_stats_lows_ts[STATS_LOWS_CAPACITY];
+extern ENGINE_API float g_stats_lows_ms[STATS_LOWS_CAPACITY];
+extern ENGINE_API u32 g_stats_lows_head;  // next write slot, wraps
+extern ENGINE_API u32 g_stats_lows_count; // saturates at capacity
+
+// Dynamic-window frame-time statistics plus the fixed one-second FPS average
+// used beside the live counter. Both derive from the same raw-frame ring.
+struct ENGINE_API SStatsLows
+{
+	float avg_fps = 0.f;
+	float avg_fps_1s = 0.f;
+	float low1_fps = 0.f;
+	float low01_fps = 0.f;
+	float min_ms = 0.f;
+	float max_ms = 0.f; // compatibility alias for p100_ms
+	float p50_ms = 0.f;
+	float p95_ms = 0.f;
+	float p99_ms = 0.f;
+	float p100_ms = 0.f; // worst frame; explicit because XR spikes are evidence, not noise
+	u32 frames = 0;
+	bool low01_valid = false; // false until the window holds 1000 samples
+};
+
+//	Filters the ring to the current window and reduces it. Allocation-free after
+//	the first call; the caller owns the cadence.
+ENGINE_API void stats_lows_compute(SStatsLows& out);

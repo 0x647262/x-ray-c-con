@@ -234,7 +234,70 @@ void CStats::Show()
 		F.SetColor(0xFFFFFFFF);
 
 		F.OutSet(0, 0);
-		F.OutNext("FPS/RFPS:    %3.1f/%3.1f", fFPS, fRFPS);
+
+		// Cached per frame: Show() can run more than once per frame, but the
+		// dynamic-window percentile sort and one-second accumulators must not.
+		{
+			static u32 s_frame = u32(-1);
+			static u32 s_avg_next = 0;
+			static SStatsLows s_win;
+			static double s_render_ms = 0.0;
+			static u32 s_render_frames = 0;
+			static float s_avg_fps = 0.f;
+			static float s_avg_rfps = 0.f;
+			if (s_frame != Device.dwFrame)
+			{
+				s_frame = Device.dwFrame;
+				stats_lows_compute(s_win);
+				if (RenderTOTAL.result > EPS_S)
+				{
+					s_render_ms += RenderTOTAL.result;
+					++s_render_frames;
+				}
+
+				if (!s_avg_next)
+				{
+					s_avg_next = Device.dwTimeGlobal + 1000;
+					s_avg_fps = s_win.avg_fps_1s;
+					s_avg_rfps = fRFPS;
+				}
+				else if (Device.dwTimeGlobal >= s_avg_next)
+				{
+					s_avg_next = Device.dwTimeGlobal + 1000;
+					s_avg_fps = s_win.avg_fps_1s;
+					if (s_render_frames)
+					{
+						const float average_ms = float(s_render_ms / double(s_render_frames));
+						s_avg_rfps = (average_ms > EPS_S) ? (1000.f / average_ms) : 0.f;
+					}
+					s_render_ms = 0.0;
+					s_render_frames = 0;
+				}
+			}
+
+			F.OutNext("FPS: %.1f (avg: %.1f) | RFPS: %.1f (avg: %.1f)",
+			          fFPS, s_avg_fps, fRFPS, s_avg_rfps);
+
+			if (s_win.frames)
+			{
+				auto fps_from_ms = [](float ms) { return (ms > EPS_S) ? (1000.f / ms) : 0.f; };
+				// These are frame-time ranks converted to FPS; inversion makes
+				// them p50/p5/p1/worst in the true FPS distribution.
+				F.OutNext("FPS %.0fs (p50 / p5 / p1 / worst): %.1f / %.1f / %.1f / %.1f",
+				          psStatsLowsWindow, fps_from_ms(s_win.p50_ms),
+				          fps_from_ms(s_win.p95_ms), fps_from_ms(s_win.p99_ms),
+				          fps_from_ms(s_win.p100_ms));
+				F.OutNext("Frame Time %.0fs (p50 / p95 / p99 / p100): %.2f / %.2f / %.2f / %.2f ms",
+				          psStatsLowsWindow, s_win.p50_ms, s_win.p95_ms,
+				          s_win.p99_ms, s_win.p100_ms);
+			}
+			else
+			{
+				F.OutNext("FPS %.0fs (p50 / p5 / p1 / worst): --", psStatsLowsWindow);
+				F.OutNext("Frame Time %.0fs (p50 / p95 / p99 / p100): --", psStatsLowsWindow);
+			}
+		}
+
 		F.OutNext("TPS:         %2.2f M", fTPS);
 		m_pRender->OutData1(F);
 		//F.OutNext ("VERT:        %d/%d", RCache.stat.verts,RCache.stat.calls?RCache.stat.verts/RCache.stat.calls:0);

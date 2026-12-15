@@ -1221,6 +1221,16 @@ void CCC_Register()
 	// CMD3(CCC_Mask, "rs_disable_objects_as_crows",&psDeviceFlags, rsDisableObjectsAsCrows );
 	CMD1(CCC_Screenmode, "rs_screenmode");
 	CMD3(CCC_Mask, "rs_stats", &psDeviceFlags, rsStatistic);
+	//	Seconds of frame history the 1% / 0.1% low readouts average over. The
+	//	ring holds 9000 entries, so at very high framerates the window is
+	//	effectively capped by capacity rather than by this value. 0.1% low
+	//	needs 1000 samples before it will report at all: 17 s at 60 fps, 7 s
+	//	at 144.
+	CMD4(CCC_Float, "rs_stats_lows_window", &psStatsLowsWindow, 1.0f, 60.0f);
+	//	1 = write one "~ PERF" line per window to the log, overlay or not. Gives
+	//	a timeline across a play session instead of whatever instant a
+	//	screenshot happened to catch.
+	CMD4(CCC_Integer, "rs_stats_log", &psStatsLog, 0, 1);
 	CMD4(CCC_Float, "rs_vis_distance", &psVisDistance, 0.4f, 1.5f);
 
 	CMD3(CCC_Mask, "rs_cam_pos", &psDeviceFlags, rsCameraPos);

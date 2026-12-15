@@ -75,6 +75,92 @@ std::chrono::duration<float> time_span;
 ENGINE_API float refresh_rate = 0;
 #endif // ECO_RENDER
 
+//	rs_stats tail-latency ring - see device.h for why it lives at engine level.
+//	15 s default: long enough that the 0.1% low clears its 1000-sample gate at
+//	anything from ~67 fps up, and long enough that the 1% tail is a real average
+//	rather than one or two frames. Short enough to still track a play session.
+ENGINE_API float psStatsLowsWindow = 15.0f;
+ENGINE_API int psStatsLog = 0;
+ENGINE_API float g_stats_lows_ts[STATS_LOWS_CAPACITY] = {};
+ENGINE_API float g_stats_lows_ms[STATS_LOWS_CAPACITY] = {};
+ENGINE_API u32 g_stats_lows_head = 0;
+ENGINE_API u32 g_stats_lows_count = 0;
+
+ENGINE_API void stats_lows_compute(SStatsLows& out)
+{
+	out = SStatsLows();
+	//	Function-scope static, reused across calls: this runs once per frame for
+	//	the overlay and once per window for the log, and a fresh vector each
+	//	time would allocate in the frame loop for no reason.
+	static xr_vector<float> win;
+	win.clear();
+	const float cutoff = Device.fTimeGlobal - psStatsLowsWindow;
+	const float cutoff_1s = Device.fTimeGlobal - 1.f;
+	double one_second_ms = 0.0;
+	u32 one_second_frames = 0;
+	for (u32 i = 0; i < g_stats_lows_count; ++i)
+	{
+		if (g_stats_lows_ts[i] >= cutoff)
+			win.push_back(g_stats_lows_ms[i]);
+		if (g_stats_lows_ts[i] >= cutoff_1s)
+		{
+			one_second_ms += g_stats_lows_ms[i];
+			++one_second_frames;
+		}
+	}
+	if (one_second_frames)
+	{
+		const float average_ms = float(one_second_ms / double(one_second_frames));
+		out.avg_fps_1s = (average_ms > EPS_S) ? (1000.f / average_ms) : 0.f;
+	}
+	const u32 n = u32(win.size());
+	if (!n)
+		return;
+
+	std::sort(win.begin(), win.end()); // ascending, so the slowest are last
+	out.frames = n;
+	out.min_ms = win[0];
+	out.max_ms = win[n - 1];
+
+	// Nearest-rank percentiles over raw frame milliseconds. p100 is the
+	// worst observed frame, kept explicitly: XR shader/streaming/GC spikes
+	// are often the exact event this window exists to expose, not noise to
+	// smooth away. The vector is already sorted for the low-FPS tail math.
+	auto percentile = [&](u32 p) -> float
+	{
+		const u32 rank = _max(1u, (p * n + 99u) / 100u);
+		return win[_min(rank - 1u, n - 1u)];
+	};
+	out.p50_ms = percentile(50);
+	out.p95_ms = percentile(95);
+	out.p99_ms = percentile(99);
+	out.p100_ms = percentile(100);
+
+	double sum = 0.0;
+	for (float v : win)
+		sum += v;
+	const float avg = float(sum / double(n));
+	out.avg_fps = (avg > EPS_S) ? (1000.0f / avg) : 0.f;
+
+	//	TAIL AVERAGE - the mean of the slowest k, which is what "1% low" means
+	//	to DF/CapFrameX/PresentMon. A p99 THRESHOLD reads better under spikes
+	//	and hides the hitching this exists to surface.
+	auto tail = [&](u32 k) -> float
+	{
+		float s = 0.f;
+		for (u32 i = n - k; i < n; ++i)
+			s += win[i];
+		const float a = s / float(k);
+		return (a > EPS_S) ? (1000.0f / a) : 0.f;
+	};
+	//	1% falls back to the single worst frame under 100 samples so something
+	//	is always readable; 0.1% refuses below 1000, where its tail would be one
+	//	frame and the number would flail rather than inform.
+	out.low1_fps = tail(_max(1u, n / 100u));
+	out.low01_valid = (n >= 1000);
+	out.low01_fps = out.low01_valid ? tail(_max(1u, n / 1000u)) : 0.f;
+}
+
 
 BOOL CRenderDevice::Begin()
 {
@@ -779,6 +865,47 @@ void CRenderDevice::FrameMove()
 		// Timer
 		float fPreviousFrameTime = Timer.GetElapsed_sec();
 		Timer.Start(); // previous frame
+
+		//	RAW frame time into the tail-latency ring, BEFORE the smoothing
+		//	below touches it - fTimeDelta is a 0.1/0.9 IIR and would erase the
+		//	very outliers the 1% low readout exists to surface. Two float
+		//	writes and an increment; nothing here scales with scene content.
+		g_stats_lows_ts[g_stats_lows_head] = fTimeGlobal;
+		g_stats_lows_ms[g_stats_lows_head] = fPreviousFrameTime * 1000.0f;
+		g_stats_lows_head = (g_stats_lows_head + 1) % STATS_LOWS_CAPACITY;
+		if (g_stats_lows_count < STATS_LOWS_CAPACITY)
+			++g_stats_lows_count;
+
+		//	Periodic dump, independent of whether the overlay is on: one line per
+		//	window gives a timeline across a whole play session instead of
+		//	whatever moment a screenshot happened to catch. Costs one compare
+		//	per frame when disabled.
+		if (psStatsLog)
+		{
+			static float s_next_dump = 0.f;
+			if (fTimeGlobal >= s_next_dump)
+			{
+				if (s_next_dump > 0.f) // skip the first tick, window is partial
+				{
+					SStatsLows s;
+					stats_lows_compute(s);
+					if (s.frames)
+					{
+						string64 low01;
+						if (s.low01_valid)
+							xr_sprintf(low01, "%.1f", s.low01_fps);
+						else
+							xr_strcpy(low01, "--");
+						Msg("~ PERF %5.1fs | avgFPS %5.1f | tail1%%FPS %5.1f | tail0.1%%FPS %s | "
+						    "frames %u | ms p50 %.2f p95 %.2f p99 %.2f p100(worst) %.2f (min %.2f)",
+						    psStatsLowsWindow, s.avg_fps, s.low1_fps, low01,
+						    s.frames, s.p50_ms, s.p95_ms, s.p99_ms, s.p100_ms, s.min_ms);
+					}
+				}
+				s_next_dump = fTimeGlobal + psStatsLowsWindow;
+			}
+		}
+
 		fTimeDelta = 0.1f * fTimeDelta + 0.9f * fPreviousFrameTime;
 		// smooth random system activity - worst case ~7% error
 		//fTimeDelta = 0.7f * fTimeDelta + 0.3f*fPreviousFrameTime; // smooth random system activity
