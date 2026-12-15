@@ -1,0 +1,563 @@
+// r5_selftest.cpp : --selftest for the offline validator.
+//
+// Four groups:
+//   1. CShaderShimVK::Apply, text in / text out - the five rules, with the
+//      traps each one has to survive (commented-out code, string literals,
+//      Texture2DMS.Load, [unroll(4)], an unused duplicate TEXCOORD0, the
+//      depth-only SV_Target strip). Pure text, needs nothing installed.
+//   2. The VFS (layer precedence, vfs.txt winners, include resolution), the
+//      .s pass parser and the binding-window math.
+//   3. Live, when dxcompiler.dll loads: the sources the shim exists for compile
+//      through the real DXC argument set (every one fails without the shim -
+//      checked offline with dxc.exe), and spirv-reflect sees the stage
+//      interface and binding windows the validator reports on.
+//   4. Cross-stage: a pixel input with no vertex output is the
+//      VUID-...-Input-08743 failure.
+//
+// The expected texts were derived by hand from each rule's contract and the
+// DXC accept/reject results were confirmed offline with dxc.exe and
+// spirv-reflect.exe against the same argument set.
+
+#include "r5_validator.h"
+#include "vkShaderShim.h"
+
+#include <cstdio>
+#include <filesystem>
+
+namespace fs = std::filesystem;
+
+namespace r5v
+{
+namespace
+{
+
+struct Checker
+{
+    int checks = 0;
+    int failed = 0;
+
+    void expect(bool ok, const std::string& what)
+    {
+        ++checks;
+        if (!ok)
+        {
+            ++failed;
+            printf("  FAIL %s\n", what.c_str());
+        }
+    }
+};
+
+// ---------------------------------------------------------------------------
+// 1. shim rules
+// ---------------------------------------------------------------------------
+struct ShimCase
+{
+    const char* name;
+    const char* shader;
+    bool topLevel;
+    const char* in;
+    const char* out;
+    bool applied;
+};
+
+const ShimCase kShimCases[] =
+{
+    // ---- Rule 1: Load(coord, int2(..)) -> Load(coord + int3(.., 0))
+    {"R1 s_smap.Load offset", "x.ps", true,
+     "float4 f(){ return s_smap.Load(uv, int2(col, row)); }",
+     "float4 f(){ return s_smap.Load(uv + int3(col, row, 0)); }", true},
+    {"R1 any texture object, not only s_smap", "x.ps", true,
+     "float4 f(){ return g_tx.Load(c, int2(i, 0)); }",
+     "float4 f(){ return g_tx.Load(c + int3(i, 0, 0)); }", true},
+    {"R1 whitespace inside the call", "x.ps", true,
+     "x = s_smap.Load( uv , int2 ( a , b ) );",
+     "x = s_smap.Load( uv  + int3( a , b , 0));", true},
+    {"R1 weak operator in the coordinate is parenthesised", "x.ps", true,
+     "float4 f(){ return t.Load(a ? b : c, int2(i, 0)); }",
+     "float4 f(){ return t.Load((a ? b : c) + int3(i, 0, 0)); }", true},
+    {"R1 nested load in the coordinate", "x.ps", true,
+     "float4 f(){ return a.Load(b.Load(p, int2(i, 0)), int2(j, 0)); }",
+     "float4 f(){ return a.Load(b.Load(p + int3(i, 0, 0)) + int3(j, 0, 0)); }", true},
+    {"R1 nested load in the offset (second pass)", "x.ps", true,
+     "float4 f(){ return a.Load(p, int2(b.Load(q, int2(i,0)).x, 0)); }",
+     "float4 f(){ return a.Load(p + int3(b.Load(q + int3(i,0, 0)).x, 0, 0)); }", true},
+    {"R1 4-component constructor coordinate (Texture2DArray) takes a 4-component offset", "x.ps", true,
+     "float4 f(){ return t.Load( int4( a, b, s, 0 ), int2(i, 0)); }",
+     "float4 f(){ return t.Load( int4( a, b, s, 0 ) + int4(i, 0, 0, 0)); }", true},
+    {"R1 4-wide declared variable coordinate (Texture2DArray) takes a 4-component offset", "x.ps", true,
+     "float4 f(){ int4 uv = int4(a,b,s,0); return t.Load(uv, int2(i, 0)); }",
+     "float4 f(){ int4 uv = int4(a,b,s,0); return t.Load(uv + int4(i, 0, 0, 0)); }", true},
+    {"R1 4-wide parameter coordinate takes a 4-component offset", "x.ps", true,
+     "float4 f(uint4 c){ return t.Load(c, int2(i, 0)); }",
+     "float4 f(uint4 c){ return t.Load(c + int4(i, 0, 0, 0)); }", true},
+    {"R1 3-wide declared variable coordinate keeps the int3 offset", "x.ps", true,
+     "float4 f(){ int3 uv = int3(a,b,0); return t.Load(uv, int2(i, 0)); }",
+     "float4 f(){ int3 uv = int3(a,b,0); return t.Load(uv + int3(i, 0, 0)); }", true},
+    {"R1 the nearest preceding declaration decides, not an earlier one", "x.ps", true,
+     "float4 g(){ int4 uv = 0; return 0; }\n"
+     "float4 f(){ int3 uv = int3(a,b,0); return t.Load(uv, int2(i, 0)); }",
+     "float4 g(){ int4 uv = 0; return 0; }\n"
+     "float4 f(){ int3 uv = int3(a,b,0); return t.Load(uv + int3(i, 0, 0)); }", true},
+    {"R1 3-component constructor coordinate keeps the int3 offset", "x.ps", true,
+     "float4 f(){ return t.Load(int3(p, 0), int2(i, j)); }",
+     "float4 f(){ return t.Load(int3(p, 0) + int3(i, j, 0)); }", true},
+    {"R1 Texture2DMS.Load, 3-argument, literal-offset and 1-argument forms untouched", "x.ps", true,
+     "float4 f(){ return tms.Load(pos, sampleIdx) + t.Load(int3(p, 0), int2(1, 0)) + t.Load(a, int2(i, 0), st) + t.Load(a); }",
+     "float4 f(){ return tms.Load(pos, sampleIdx) + t.Load(int3(p, 0), int2(1, 0)) + t.Load(a, int2(i, 0), st) + t.Load(a); }",
+     false},
+    {"R1 comment and string traps untouched", "x.ps", true,
+     "// s_smap.Load(uv, int2(col, row))\n"
+     "/* t.Load(a, int2(i, j)) */\n"
+     "float4 f(){ return 0; } // g.Load(b, int2(x, y))\n"
+     "const string s = \"u.Load(a, int2(i, j))\";\n",
+     "// s_smap.Load(uv, int2(col, row))\n"
+     "/* t.Load(a, int2(i, j)) */\n"
+     "float4 f(){ return 0; } // g.Load(b, int2(x, y))\n"
+     "const string s = \"u.Load(a, int2(i, j))\";\n",
+     false},
+
+    // ---- Rule 2: [unroll (expr)] -> [unroll]
+    {"R2 unroll forms, comments untouched", "x.ps", true,
+     "[unroll(4)] a;\n"
+     "[unroll (EXPR)] b;\n"
+     "[unroll (q[IDX])] c;\n"
+     "[ unroll ( 2 ) ] d;\n"
+     "// [unroll (9)] e;\n"
+     "/* [unroll (8)] */ f;\n"
+     "[unroll] g;\n",
+     "[unroll] a;\n"
+     "[unroll] b;\n"
+     "[unroll] c;\n"
+     "[unroll] d;\n"
+     "// [unroll (9)] e;\n"
+     "/* [unroll (8)] */ f;\n"
+     "[unroll] g;\n",
+     true},
+    {"R2 a // inside a string does not start a comment", "x.ps", true,
+     "const string s = \"a//b\"; [unroll (4)] for(;;){}\n",
+     "const string s = \"a//b\"; [unroll] for(;;){}\n", true},
+    {"R2 a commented-out attribute alone is not a match", "x.ps", true,
+     "// [unroll (4)]\nfor(;;){}\n",
+     "// [unroll (4)]\nfor(;;){}\n", false},
+
+    // ---- Rule 3: [partitioning("pow2")] -> [partitioning("integer")]
+    {"R3 every occurrence, any spacing, comments and other schemes untouched", "x.hs", true,
+     "[partitioning(\"pow2\")]\n"
+     "[ partitioning ( \"pow2\" ) ]\n"
+     "// [partitioning(\"pow2\")]\n"
+     "[partitioning(\"fractional_odd\")]\n",
+     "[partitioning(\"integer\")]\n"
+     "[ partitioning ( \"integer\" ) ]\n"
+     "// [partitioning(\"pow2\")]\n"
+     "[partitioning(\"fractional_odd\")]\n",
+     true},
+
+    // ---- Rule 4: duplicate entry-point semantic
+    {"R4 models_lfo_light_dot_weapons: unused tc0 duplicates p_flat::tcdh", "models_lfo_light_dot_weapons.ps", true,
+     "float4 main\t(p_flat I, float4 pos2d: SV_Position, float2 tc0: TEXCOORD0): SV_Target\n{\n\treturn s_base.Load(pos2d.xyz);\n}\n",
+     "float4 main\t(p_flat I, float4 pos2d: SV_Position): SV_Target\n{\n\treturn s_base.Load(pos2d.xyz);\n}\n", true},
+    {"R4 generic: two loose parameters share TEXCOORD0, the unused one goes", "other.ps", true,
+     "float4 main(float2 a: TEXCOORD0, float2 b: TEXCOORD0) : SV_Target { return float4(b, 0, 0); }",
+     "float4 main( float2 b: TEXCOORD0) : SV_Target { return float4(b, 0, 0); }", true},
+    {"R4 a used parameter is never dropped", "other.ps", true,
+     "float4 main(p_flat I, float2 tc0: TEXCOORD0) : SV_Target { return float4(tc0, 0, 0); }",
+     "float4 main(p_flat I, float2 tc0: TEXCOORD0) : SV_Target { return float4(tc0, 0, 0); }", false},
+    {"R4 no collision, no drop", "other.ps", true,
+     "float4 main(p_flat I, float2 tc: TEXCOORD5) : SV_Target { return 0; }",
+     "float4 main(p_flat I, float2 tc: TEXCOORD5) : SV_Target { return 0; }", false},
+    {"R4 a mention only inside a comment does not count as a use", "other.ps", true,
+     "float4 main(p_flat I, float2 tc0: TEXCOORD0) : SV_Target { /* tc0 */ return 0; }",
+     "float4 main(p_flat I) : SV_Target { /* tc0 */ return 0; }", true},
+    {"R4 a commented-out main() is not the entry point", "other.ps", true,
+     "// float4 main(p_flat I, float2 tc0: TEXCOORD0) : SV_Target - old\n"
+     "float4 main(p_flat I) : SV_Target { return 0; }\n",
+     "// float4 main(p_flat I, float2 tc0: TEXCOORD0) : SV_Target - old\n"
+     "float4 main(p_flat I) : SV_Target { return 0; }\n", false},
+    {"R4 alternate mains: the duplicate is dropped from every definition that has it", "other.ps", true,
+     "#ifdef USE_MSAA\n"
+     "float4 main(p_flat I, uint s: SV_SAMPLEINDEX, float2 tc0: TEXCOORD0) : SV_Target { return 0; }\n"
+     "#else\n"
+     "float4 main(p_flat I, float2 tc0: TEXCOORD0) : SV_Target { return 1; }\n"
+     "#endif\n",
+     "#ifdef USE_MSAA\n"
+     "float4 main(p_flat I, uint s: SV_SAMPLEINDEX) : SV_Target { return 0; }\n"
+     "#else\n"
+     "float4 main(p_flat I) : SV_Target { return 1; }\n"
+     "#endif\n",
+     true},
+    {"R4 alternate mains: a parameter used in one definition is kept there only", "other.ps", true,
+     "#if A\n"
+     "float4 main(p_flat I, float2 tc0: TEXCOORD0) : SV_Target { return 0; }\n"
+     "#else\n"
+     "float4 main(p_flat I, float2 tc0: TEXCOORD0) : SV_Target { return float4(tc0, 0, 0); }\n"
+     "#endif\n",
+     "#if A\n"
+     "float4 main(p_flat I) : SV_Target { return 0; }\n"
+     "#else\n"
+     "float4 main(p_flat I, float2 tc0: TEXCOORD0) : SV_Target { return float4(tc0, 0, 0); }\n"
+     "#endif\n",
+     true},
+    {"R4 includes are never edited", "models_lfo_light_dot_weapons.ps", false,
+     "float4 main(p_flat I, float4 pos2d: SV_Position, float2 tc0: TEXCOORD0): SV_Target { return 0; }",
+     "float4 main(p_flat I, float4 pos2d: SV_Position, float2 tc0: TEXCOORD0): SV_Target { return 0; }", false},
+    {"R4 system-value semantics are never deduped", "other.ps", true,
+     "float4 main(p_flat I, float4 p: SV_Position, float4 q: SV_Position) : SV_Target { return 0; }",
+     "float4 main(p_flat I, float4 p: SV_Position, float4 q: SV_Position) : SV_Target { return 0; }", false},
+    {"R4 a vertex parameter goes only as a confirmed duplicate", "other.vs", true,
+     "float4 main(v_static I, float2 junk : TEXCOORD0) : SV_Position { return 0; }",
+     "float4 main(v_static I) : SV_Position { return 0; }", true},
+    {"R4 an out parameter is never dropped", "other.ps", true,
+     "float4 main(p_flat I, out float2 tc0: TEXCOORD0) : SV_Target { return 0; }",
+     "float4 main(p_flat I, out float2 tc0: TEXCOORD0) : SV_Target { return 0; }", false},
+
+    // ---- Rule 5: depth-only alpha-tested shadow caster PS
+    {"R5 shadow_direct_base_aref: SV_Target export stripped, clip kept, comment untouched",
+     "r3/shadow_direct_base_aref.ps", true,
+     "float4 main(p_shadow_direct_aref I): SV_Target\n"
+     "{\n"
+     "    float4 C = s_base.Sample(smp_base, I.tc0);\n"
+     "    clip(C.w - def_aref); // return junk();\n"
+     "    return C;\n"
+     "}\n",
+     "void main(p_shadow_direct_aref I)\n"
+     "{\n"
+     "    float4 C = s_base.Sample(smp_base, I.tc0);\n"
+     "    clip(C.w - def_aref); // return junk();\n"
+     "    return;\n"
+     "}\n",
+     true},
+    {"R5 alternate mains: every definition loses its SV_Target export", "r3/shadow_direct_base_aref.ps", true,
+     "#ifdef A\n"
+     "float4 main(p_shadow_direct_aref I): SV_Target\n{\n    clip(1);\n    return I.tc0.xyxy;\n}\n"
+     "#else\n"
+     "float4 main(p_shadow_direct_aref I, uint s : SV_SAMPLEINDEX): SV_Target\n{\n    clip(2);\n    return I.tc0.xyxy;\n}\n"
+     "#endif\n",
+     "#ifdef A\n"
+     "void main(p_shadow_direct_aref I)\n{\n    clip(1);\n    return;\n}\n"
+     "#else\n"
+     "void main(p_shadow_direct_aref I, uint s : SV_SAMPLEINDEX)\n{\n    clip(2);\n    return;\n}\n"
+     "#endif\n",
+     true},
+    {"R5 a return expression with a call is left in place", "r3/shadow_direct_base_aref.ps", true,
+     "float4 main(p_shadow_direct_aref I): SV_Target\n{\n    clip(1);\n    return s_base.Sample(smp_base, I.tc0);\n}\n",
+     "float4 main(p_shadow_direct_aref I): SV_Target\n{\n    clip(1);\n    return s_base.Sample(smp_base, I.tc0);\n}\n",
+     false},
+    {"R5 any other shader name is not touched", "r3/models_x.ps", true,
+     "float4 main(p_shadow_direct_aref I): SV_Target\n{\n    return I.tc0.xyxy;\n}\n",
+     "float4 main(p_shadow_direct_aref I): SV_Target\n{\n    return I.tc0.xyxy;\n}\n", false},
+    {"R5 the vertex stage of the same name has no SV_Target and is untouched", "r3/shadow_direct_base_aref.vs", true,
+     "float4 main(v_shadow_direct_aref I) : POSITION { return I.P; }",
+     "float4 main(v_shadow_direct_aref I) : POSITION { return I.P; }", false},
+};
+
+void RunShimCases(Checker& c)
+{
+    for (const ShimCase& s : kShimCases)
+    {
+        xr_string out;
+        const bool applied = CShaderShimVK::Apply(s.shader, s.in, UINT(strlen(s.in)), s.topLevel, out);
+        const bool ok = (out == s.out) && applied == s.applied;
+        c.expect(ok, s.name);
+        if (!ok)
+            printf("      applied=%d (want %d)\n      got:  %s\n      want: %s\n", int(applied), int(s.applied),
+                   out.c_str(), s.out);
+
+        // Idempotent: the output of a rewrite is a fixed point of the shim.
+        if (s.applied)
+        {
+            xr_string again;
+            const bool reapplied = CShaderShimVK::Apply(s.shader, s.out, UINT(strlen(s.out)), s.topLevel, again);
+            const bool fixed = !reapplied && again == s.out;
+            c.expect(fixed, std::string(s.name) + " (idempotent)");
+            if (!fixed)
+                printf("      second pass changed it:\n      got: %s\n", again.c_str());
+        }
+    }
+    c.expect(CShaderShimVK::IsDepthOnlyCasterPs("r3/shadow_direct_base_aref.ps"), "IsDepthOnlyCasterPs by name");
+    c.expect(!CShaderShimVK::IsDepthOnlyCasterPs("r3/dumb.ps"), "IsDepthOnlyCasterPs rejects other names");
+}
+
+// ---------------------------------------------------------------------------
+// 2. VFS, scripts, binding math
+// ---------------------------------------------------------------------------
+bool WriteTextFile(const fs::path& path, const char* text)
+{
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+    FILE* f = fopen(path.string().c_str(), "wb");
+    if (!f)
+        return false;
+    fwrite(text, 1, strlen(text), f);
+    fclose(f);
+    return true;
+}
+
+void RunVfsCases(Checker& c)
+{
+    c.expect(ToLowerSlash(".\\.\\R3\\A.PS") == "r3/a.ps", "ToLowerSlash strips ./ and folds case");
+
+    std::error_code ec;
+    const fs::path root = fs::temp_directory_path(ec) / ("r5v_selftest_" + std::to_string(GetCurrentProcessId()));
+    fs::remove_all(root, ec);
+    const bool staged =
+        WriteTextFile(root / "base" / "r3" / "a.ps", "base_a") &&
+        WriteTextFile(root / "base" / "r3" / "common.h", "base_common") &&
+        WriteTextFile(root / "base" / "shared" / "c.h", "base_c") &&
+        WriteTextFile(root / "mods" / "ModA" / "gamedata" / "shaders" / "r3" / "a.ps", "mod_a") &&
+        WriteTextFile(root / "ov" / "gamedata" / "shaders" / "r3" / "common.h", "ov_common") &&
+        WriteTextFile(root / "vfs.txt",
+                      "Data\\gamedata\\shaders\\r3\\a.ps\t(ModA)\r\n"
+                      "Data\\gamedata\\shaders\\r3\\missing.ps\t(ModA)\r\n"
+                      "Data\\tools\\_unpacked\\shaders\\r3\\common.h\t(data)\r\n"
+                      "Data\\gamedata\\scripts\\x.script\t(ModA)\r\n");
+    c.expect(staged, "VFS: staged the temp tree");
+    if (staged)
+    {
+        Vfs vfs;
+        VfsStats st;
+        std::string err, text;
+        c.expect(vfs.AddBase((root / "base").string(), st, err), "VFS: AddBase");
+        c.expect(vfs.Read("r3/a.ps", text) && text == "base_a", "VFS: base file readable");
+        c.expect(vfs.AddVfsTxt((root / "vfs.txt").string(), (root / "mods").string(), st, err), "VFS: AddVfsTxt");
+        c.expect(vfs.Read("r3/a.ps", text) && text == "mod_a", "VFS: vfs.txt winner replaces the base file");
+        c.expect(st.fromMods == 1 && st.missing == 1 && st.vfsEntries == 2,
+                 "VFS: one winner resolved, one missing; lines outside gamedata\\shaders are not shader winners");
+        c.expect(vfs.AddOverlay((root / "ov").string(), st, err), "VFS: AddOverlay");
+        c.expect(vfs.Read("r3/common.h", text) && text == "ov_common", "VFS: overlay (accepts gamedata\\shaders) wins");
+
+        std::string key;
+        c.expect(vfs.ResolveInclude(".\\Common.h", key) && key == "r3/common.h", "VFS: include resolves r3/ first");
+        c.expect(vfs.ResolveInclude(".\\.\\shared\\c.h", key) && key == "shared/c.h",
+                 "VFS: include falls back to the literal path");
+        c.expect(!vfs.ResolveInclude("nothere.h", key), "VFS: unknown include is not found");
+    }
+    fs::remove_all(root, ec);
+
+    std::vector<PassPair> pairs;
+    ParseScriptPairs("r3/t.s",
+                     "function normal(shader, t_base)\n"
+                     "\tshader:begin\t(\"accum_volumetric\", \"accum_volumetric\")\n"
+                     "\t-- shader:begin(\"gone\", \"gone\")\n"
+                     "\tshader:begin ( \"dx11\\\\tess\" , 'ps_name' ,\n \"gs_name\" )\n"
+                     "end\n",
+                     pairs);
+    c.expect(pairs.size() == 2, "script: two begin() calls, the commented one skipped");
+    if (pairs.size() == 2)
+    {
+        c.expect(pairs[0].vs == "accum_volumetric" && pairs[0].ps == "accum_volumetric" && pairs[0].line == 2,
+                 "script: first pair and its line");
+        c.expect(ToLowerSlash(pairs[1].vs) == "dx11/tess" && pairs[1].ps == "ps_name" && pairs[1].gs == "gs_name",
+                 "script: escaped backslash, single quotes, three arguments across lines");
+    }
+
+    // binding windows: 3 classes x 6 stages x 128 slots from 512, b windows of 16 from 256
+    c.expect(r5_vk_resource_binding_base(R5_VK_RESOURCE_TEXTURE, R5_VK_STAGE_VERTEX) == 640, "binding: t vertex");
+    c.expect(r5_vk_resource_binding_base(R5_VK_RESOURCE_SAMPLER, R5_VK_STAGE_PIXEL) == 1280, "binding: s pixel");
+    c.expect(r5_vk_resource_binding_base(R5_VK_RESOURCE_UAV, R5_VK_STAGE_GEOMETRY) == 2304, "binding: u geometry");
+    c.expect(r5_vk_b_binding_base(R5_VK_STAGE_VERTEX) == 256 && r5_vk_b_binding_base(R5_VK_STAGE_HULL) == 304,
+             "binding: b vertex/hull");
+    R5_VK_StageOrdinal stage = R5_VK_STAGE_PIXEL;
+    c.expect(r5_vk_stage_from_profile("hs_5_0", stage) && stage == R5_VK_STAGE_HULL, "binding: profile -> stage");
+    c.expect(!r5_vk_stage_from_profile("xx_5_0", stage) && !r5_vk_stage_from_profile(nullptr, stage),
+             "binding: bad profile refused");
+}
+
+// ---------------------------------------------------------------------------
+// 3 + 4. live DXC
+// ---------------------------------------------------------------------------
+struct LiveCase
+{
+    const char* name;
+    const char* shader;
+    const char* target;
+    const char* source;
+};
+
+const LiveCase kLiveCases[] =
+{
+    {"live R4: unused loose TEXCOORD0 next to p_flat compiles", "models_lfo_light_dot_weapons.ps", "ps_5_0",
+     "struct p_flat { float2 tcdh : TEXCOORD0; float4 position : TEXCOORD1; float3 N : TEXCOORD2; };\n"
+     "float4 main(p_flat I, float4 pos2d: SV_Position, float2 tc0: TEXCOORD0): SV_Target"
+     " { return float4(I.tcdh, pos2d.xy); }\n"},
+    {"live R1: Load(coord, int2(i,0)) in a loop compiles", "x.ps", "ps_5_0",
+     "Texture2D t;\n"
+     "float4 main(float4 pos : SV_Position) : SV_Target { float4 r = 0;"
+     " for (int i = -1; i <= 1; ++i) r += t.Load(int3(pos.xy,0), int2(i, 0)); return r; }\n"},
+    {"live R1: Texture2DArray int4 coordinate with int2 offset in a loop compiles", "x.ps", "ps_5_0",
+     "Texture2DArray t;\n"
+     "float4 main(float4 pos : SV_Position) : SV_Target { float4 r = 0;"
+     " for (int i = -1; i <= 1; ++i) r += t.Load(int4(pos.xy,0,0), int2(i, 0)); return r; }\n"},
+    {"live R1: Texture2DArray int4 variable coordinate with int2 offset in a loop compiles", "x.ps", "ps_5_0",
+     "Texture2DArray t;\n"
+     "float4 main(float4 pos : SV_Position) : SV_Target { float4 r = 0; int4 c = int4(pos.xy,0,0);"
+     " for (int i = -1; i <= 1; ++i) r += t.Load(c, int2(i, 0)); return r; }\n"},
+    {"live R2: [unroll (N[1])] compiles", "x.ps", "ps_5_0",
+     "Texture2D t;\n"
+     "static const int N[2] = {2,3};\n"
+     "float4 main(float4 pos : SV_Position) : SV_Target { float4 r = 0;"
+     " [unroll (N[1])] for (int i = 0; i < 3; ++i) r += t.Load(int3(pos.xy,0)); return r; }\n"},
+    {"live R3: [partitioning(\"pow2\")] hull shader compiles", "x.hs", "hs_5_0",
+     "struct VS_OUT { float4 p : POSITION; };\n"
+     "struct HS_CONST { float edges[3] : SV_TessFactor; float inside : SV_InsideTessFactor; };\n"
+     "HS_CONST pc(InputPatch<VS_OUT,3> patch) { HS_CONST o; o.edges[0]=1; o.edges[1]=1; o.edges[2]=1; o.inside=1; return o; }\n"
+     "[domain(\"tri\")] [partitioning(\"pow2\")] [outputtopology(\"triangle_cw\")] [outputcontrolpoints(3)]"
+     " [patchconstantfunc(\"pc\")]\n"
+     "VS_OUT main(InputPatch<VS_OUT,3> patch, uint i : SV_OutputControlPointID) { return patch[i]; }\n"},
+};
+
+bool BuildStage(DxcWorker& worker, const Vfs& vfs, const char* name, const char* source, const char* target,
+                StageInfo& info, std::string& err)
+{
+    std::vector<uint8_t> spirv;
+    std::string errors;
+    const DefineList none;
+    if (worker.Compile(vfs, name, source, target, none, 1, spirv, errors) != DxcWorker::COMPILED)
+    {
+        err = errors;
+        return false;
+    }
+    R5_VK_StageOrdinal stage = R5_VK_STAGE_PIXEL;
+    r5_vk_stage_from_profile(target, stage);
+    info.compiled = true;
+    return ReflectSpirv(spirv, stage, info, err);
+}
+
+bool HasSeverity(const std::vector<Issue>& issues, Severity sev)
+{
+    for (const Issue& i : issues)
+        if (i.sev == sev)
+            return true;
+    return false;
+}
+
+void RunLiveCases(Checker& c, const DxcShared* dxc)
+{
+    DxcWorker worker;
+    std::string err;
+    if (!worker.Init(dxc, err))
+    {
+        c.expect(false, "live: DXC worker: " + err);
+        return;
+    }
+    Vfs vfs; // no includes needed
+
+    for (const LiveCase& l : kLiveCases)
+    {
+        StageInfo info;
+        const bool ok = BuildStage(worker, vfs, l.shader, l.source, l.target, info, err);
+        c.expect(ok, std::string(l.name) + (ok ? "" : ": " + err));
+    }
+
+    // R5: the stripped caster compiles and writes no colour attachment
+    {
+        StageInfo info;
+        const bool ok = BuildStage(worker, vfs, "r3/shadow_direct_base_aref.ps",
+            "struct p_shadow_direct_aref { float2 tc0 : TEXCOORD1; };\n"
+            "Texture2D s_base; SamplerState smp_base;\n"
+            "float4 main(p_shadow_direct_aref I): SV_Target\n"
+            "{\n"
+            "    float4 C = s_base.Sample(smp_base, I.tc0);\n"
+            "    clip(C.w - 0.5);\n"
+            "    return C;\n"
+            "}\n",
+            "ps_5_0", info, err);
+        c.expect(ok, std::string("live R5: depth-only caster compiles") + (ok ? "" : ": " + err));
+        c.expect(ok && info.svTargets == 0, "live R5: the stripped caster has no SV_Target output");
+    }
+
+    // binding windows: t/s/u classes, a StructuredBuffer (t) next to an RWStructuredBuffer (u), b window
+    static const char kWindows[] =
+        "Texture2D t0 : register(t0); SamplerState s0 : register(s0);\n"
+        "StructuredBuffer<float4> sb : register(t3);\n"
+        "RWStructuredBuffer<float4> ub : register(u1);\n"
+        "cbuffer cb : register(b2) { float4 k; }\n";
+    {
+        StageInfo info;
+        const bool ok = BuildStage(worker, vfs, "windows.ps",
+            (std::string(kWindows) +
+             "float4 main(float4 pos : SV_Position) : SV_Target { ub[0] = sb[0]; return t0.Sample(s0, pos.xy) * k; }\n").c_str(),
+            "ps_5_0", info, err);
+        c.expect(ok, std::string("live: window test shader compiles") + (ok ? "" : ": " + err));
+        c.expect(ok && info.drops == 0 && !HasSeverity(info.issues, SEV_FAIL),
+                 "live: bindings in their stage windows report no drops");
+        c.expect(ok && info.set0Descriptors == 5, "live: set-0 descriptor count (cb, t0, sb, s0, ub)");
+    }
+    {
+        StageInfo info;
+        const bool ok = BuildStage(worker, vfs, "window_drop.ps",
+            (std::string(kWindows) + "cbuffer big : register(b20) { float4 kk; }\n"
+             "float4 main(float4 pos : SV_Position) : SV_Target { ub[0] = sb[0]; return t0.Sample(s0, pos.xy) * k + kk; }\n").c_str(),
+            "ps_5_0", info, err);
+        c.expect(ok, std::string("live: out-of-window shader compiles") + (ok ? "" : ": " + err));
+        c.expect(ok && info.drops == 1 && HasSeverity(info.issues, SEV_FAIL),
+                 "live: a uniform block outside the b window is a reflection drop (register b20)");
+    }
+    {
+        StageInfo info;
+        const bool ok = BuildStage(worker, vfs, "mrt.ps",
+            "struct O { float4 a : SV_Target0; float4 e : SV_Target4; };\n"
+            "O main(float4 pos : SV_Position, float2 tc : TEXCOORD0) { O o; o.a = float4(tc,0,1); o.e = pos; return o; }\n",
+            "ps_5_0", info, err);
+        c.expect(ok, std::string("live: MRT shader compiles") + (ok ? "" : ": " + err));
+        c.expect(ok && info.svTargets == 5 && HasSeverity(info.issues, SEV_WARN),
+                 "live: SV_Target4 is flagged (slot >= 4)");
+    }
+
+    // cross-stage: the VUID-08743 shape
+    StageInfo psTc, vsNone, vsTc;
+    const bool okPs = BuildStage(worker, vfs, "cross.ps",
+        "float4 main(float4 pos : SV_Position, float2 tc : TEXCOORD0) : SV_Target { return float4(tc, 0, 1); }\n",
+        "ps_5_0", psTc, err);
+    const bool okVs0 = BuildStage(worker, vfs, "cross0.vs",
+        "float4 main(float4 p : POSITION) : SV_Position { return p; }\n", "vs_5_0", vsNone, err);
+    const bool okVs1 = BuildStage(worker, vfs, "cross1.vs",
+        "struct VO { float2 tc : TEXCOORD0; float4 pos : SV_Position; };\n"
+        "VO main(float4 p : POSITION) { VO o; o.tc = p.xy; o.pos = p; return o; }\n",
+        "vs_5_0", vsTc, err);
+    c.expect(okPs && okVs0 && okVs1, "live: cross-stage shaders compile");
+    if (okPs && okVs0 && okVs1)
+    {
+        std::vector<Issue> issues;
+        CrossStageCheck(vsNone, psTc, issues);
+        c.expect(HasSeverity(issues, SEV_FAIL) && issues[0].text.find("08743") != std::string::npos,
+                 "cross-stage: a PS input with no VS output is VUID-08743");
+        issues.clear();
+        CrossStageCheck(vsTc, psTc, issues);
+        c.expect(!HasSeverity(issues, SEV_FAIL) && !HasSeverity(issues, SEV_WARN),
+                 "cross-stage: matching TEXCOORD0 passes clean");
+    }
+}
+
+} // namespace
+
+int RunSelfTest(const DxcShared* dxc)
+{
+    SetQuietLog(true); // rule 5's impure-return report is provoked on purpose
+    Checker c;
+
+    printf("r5_shader_validator --selftest\n");
+    RunShimCases(c);
+    printf("  shim rules:   %d checks, %d failed\n", c.checks, c.failed);
+
+    const int shimChecks = c.checks;
+    const int shimFailed = c.failed;
+    RunVfsCases(c);
+    printf("  vfs/scripts:  %d checks, %d failed\n", c.checks - shimChecks, c.failed - shimFailed);
+
+    const int liveChecks = c.checks;
+    const int liveFailed = c.failed;
+    if (dxc)
+    {
+        RunLiveCases(c, dxc);
+        printf("  live DXC:     %d checks, %d failed (%s)\n", c.checks - liveChecks, c.failed - liveFailed,
+               DxcPath(dxc).c_str());
+    }
+    else
+        printf("  live DXC:     skipped (dxcompiler.dll not found)\n");
+
+    printf("selftest: %d checks, %d failed - %s\n", c.checks, c.failed, c.failed == 0 ? "PASS" : "FAIL");
+    SetQuietLog(false);
+    return c.failed;
+}
+
+} // namespace r5v
