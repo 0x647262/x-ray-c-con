@@ -404,6 +404,9 @@ IC void CBackend::set_Constants(R_constant_table* C)
 	ctable = C;
 	xforms.unmap();
 	hemi.unmap();
+	//	The shader bus's obj_ lanes belong to the outgoing table: the constants
+	//	they point at carry that table's block offsets (dx10R_Backend_Runtime.h).
+	bus_object.unmap();
 	tree.unmap();
 
 	// Reseat every (stage, index) slot the new table declares onto ITS OWN
@@ -483,6 +486,49 @@ IC void CBackend::set_Constants(R_constant_table* C)
 	}
 	for (R_constant* Cs : C->m_HandlerConstants)
 		Cs->handler->setup(Cs);
+}
+
+//	Descriptor sets are pushed from the textures_* / textures_uav arrays at draw
+//	and dispatch time, so dropping a slot (array entry and occupancy bit) is the
+//	whole unbind. `T = nullptr` makes the next set_Textures rebind an equal list,
+//	which it would otherwise skip.
+IC void CBackend::unbind_texture(CTexture* t)
+{
+	if (!t)
+		return;
+
+	const auto drop = [t](auto& slots, auto& occupancy)
+	{
+		for (u32 slot = 0; slot < u32(std::size(slots)); ++slot)
+			if (slots[slot] == t)
+			{
+				slots[slot] = nullptr;
+				occupancy.clear(slot);
+			}
+	};
+
+	drop(textures_ps, occupied_ps);
+	drop(textures_vs, occupied_vs);
+	drop(textures_gs, occupied_gs);
+	drop(textures_hs, occupied_hs);
+	drop(textures_ds, occupied_ds);
+	drop(textures_cs, occupied_cs);
+	for (u32 stage = 0; stage < mtMaxUAVStages; ++stage)
+		drop(textures_uav[stage], occupied_uav[stage]);
+	T = nullptr;
+}
+
+IC void CBackend::clear_cs_resources()
+{
+	for (u32 slot = 0; slot < mtMaxComputeShaderTextures; ++slot)
+	{
+		textures_cs[slot] = nullptr;
+		textures_uav[R5_SS_COMPUTE][slot] = nullptr;
+	}
+	occupied_cs.reset();
+	occupied_uav[R5_SS_COMPUTE].reset();
+	textures_cs_used = 0;
+	T = nullptr;
 }
 
 IC void CBackend::Render(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC)
