@@ -453,6 +453,9 @@ private:
         R5_VK_StageOrdinal stageOrdinal, VK_StageReflection& stage, R_constant_table& table);
     static void ParseInputs(SpvReflectShaderModule& module, VK_StageReflection& stage);
     static void ParseOutputs(SpvReflectShaderModule& module, VK_StageReflection& stage);
-    static u16 MapSpvType(SpvReflectTypeFlags type_flags);
+    //	`name` decides unsigned integers: a uint member is RC_uint only for the
+    //	shader bus's `bus_` lanes and RC_int otherwise (dx10r_constants.cpp makes
+    //	any other uint fatal; R5 keeps accepting it as an int).
+    static u16 MapSpvType(const SpvReflectTypeDescription& type, const char* name);
     static u16 MapSpvClass(SpvReflectNumericTraits numeric);
 };
