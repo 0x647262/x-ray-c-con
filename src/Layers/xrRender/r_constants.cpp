@@ -26,6 +26,11 @@ R_constant_table::~R_constant_table()
 }
 
 
+#if defined(USE_DX10) || defined(USE_DX11)
+// Starts at 1 so a table's zero-initialised m_HandlerGen always rebuilds once.
+ECORE_API std::atomic<u32> g_handler_gen{1};
+#endif	//	USE_DX10
+
 void R_constant_table::fatal(LPCSTR S, LPCSTR name)
 {
 	Debug.fatal(DEBUG_INFO, "%s (constant '%s')", S, name);
@@ -35,6 +40,7 @@ void R_constant_table::_copy(const R_constant_table& Other)
 {
 	table = Other.table;
 #if defined(USE_DX10) || defined(USE_DX11)
+	++g_handler_gen;
 	m_CBTable = Other.m_CBTable;
 #endif
 }
@@ -213,6 +219,9 @@ BOOL R_constant_table::parse(void* _desc, u32 destination)
 void R_constant_table::merge(R_constant_table* T)
 {
 	if (0 == T) return;
+#if defined(USE_DX10) || defined(USE_DX11)
+	++g_handler_gen;
+#endif	//	USE_DX10
 
 	// Real merge
 	xr_vector<ref_constant> table_tmp;
@@ -292,6 +301,9 @@ void R_constant_table::merge(R_constant_table* T)
 
 void R_constant_table::clear()
 {
+#if defined(USE_DX10) || defined(USE_DX11)
+	++g_handler_gen;
+#endif	//	USE_DX10
 	//.
 	for (u32 it = 0; it < table.size(); it++)
 		table[it] = 0; //.g_constant_allocator.destroy(table[it]);

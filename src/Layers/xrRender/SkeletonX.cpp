@@ -131,26 +131,49 @@ void CSkeletonX::_Render(ref_geom& hGeom, u32 vCount, u32 iOffset, u32 pCount)
 
 			{
 				PROF_EVENT("SEND_MATRICES", PROF_CAT(Rendering));
-				u32 count = RMS_bonecount;
-				for (u32 mid = 0; mid < count; mid++)
+				// Each bone is three float4 rows of `array`: row k = (M._1(k+1), M._2(k+1), M._3(k+1), M._4(k+1)).
+				// The rows are packed into a stack chunk and written with ONE set_ca_rows per chunk
+				// instead of three set_ca per bone. A chunk is at most k_chunk_bones bones, so a
+				// skeleton with more bones (modded HD rigs) takes several calls and never overruns it.
+				// set_ca_rows is the per-row loop on the DX9 renderers, so the result is the same
+				// rows at the same element ids as before; `array` and `array_prev` are guarded
+				// independently (a missing constant was a per-row no-op, and still is).
+				enum { k_chunk_bones = 65 };
+				const u32 count = RMS_bonecount;
+#ifdef USE_DX11
+				const bool send_prev = array_prev && RImplementation.phase == RImplementation.PHASE_NORMAL &&
+					RImplementation.o.ssfx_motionvectors;
+#endif
+				Fvector4 chunk[k_chunk_bones * 3];
+				for (u32 base = 0; base < count; base += k_chunk_bones)
 				{
-					Fmatrix& M = Parent->LL_GetTransform_R(u16(mid));
-					u32 id = mid * 3;
-					RCache.set_ca(&*array, id + 0, M._11, M._21, M._31, M._41);
-					RCache.set_ca(&*array, id + 1, M._12, M._22, M._32, M._42);
-					RCache.set_ca(&*array, id + 2, M._13, M._23, M._33, M._43);
+					const u32 chunk_bones = _min(count - base, u32(k_chunk_bones));
+					const u32 chunk_rows = chunk_bones * 3;
+
+					if (array)
+					{
+						for (u32 i = 0; i < chunk_bones; i++)
+						{
+							const Fmatrix& M = Parent->LL_GetTransform_R(u16(base + i));
+							chunk[i * 3 + 0].set(M._11, M._21, M._31, M._41);
+							chunk[i * 3 + 1].set(M._12, M._22, M._32, M._42);
+							chunk[i * 3 + 2].set(M._13, M._23, M._33, M._43);
+						}
+						RCache.set_ca_rows(array, base * 3, chunk, chunk_rows);
+					}
 
 #ifdef USE_DX11
-					if (RImplementation.phase == RImplementation.PHASE_NORMAL)
+					if (send_prev)
 					{
-						if (RImplementation.o.ssfx_motionvectors)
+						// Save previous transform
+						for (u32 i = 0; i < chunk_bones; i++)
 						{
-							// Save previous transform
-							Fmatrix& Mprev = Parent->LL_GetBoneInstance(u16(mid)).mRenderTransform_prev;
-							RCache.set_ca(&*array_prev, id + 0, Mprev._11, Mprev._21, Mprev._31, Mprev._41);
-							RCache.set_ca(&*array_prev, id + 1, Mprev._12, Mprev._22, Mprev._32, Mprev._42);
-							RCache.set_ca(&*array_prev, id + 2, Mprev._13, Mprev._23, Mprev._33, Mprev._43);
+							const Fmatrix& Mprev = Parent->LL_GetBoneInstance(u16(base + i)).mRenderTransform_prev;
+							chunk[i * 3 + 0].set(Mprev._11, Mprev._21, Mprev._31, Mprev._41);
+							chunk[i * 3 + 1].set(Mprev._12, Mprev._22, Mprev._32, Mprev._42);
+							chunk[i * 3 + 2].set(Mprev._13, Mprev._23, Mprev._33, Mprev._43);
 						}
+						RCache.set_ca_rows(array_prev, base * 3, chunk, chunk_rows);
 					}
 #endif
 				}

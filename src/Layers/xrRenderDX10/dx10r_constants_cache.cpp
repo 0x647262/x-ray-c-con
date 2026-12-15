@@ -1,6 +1,8 @@
 #include "stdafx.h"
 #pragma hdrstop
 
+#include <intrin.h>
+
 #include "../xrRender/r_constants_cache.h"
 
 dx10ConstantBuffer& R_constants::GetCBuffer(R_constant* C, BufferType BType)
@@ -12,6 +14,7 @@ dx10ConstantBuffer& R_constants::GetCBuffer(R_constant* C, BufferType BType)
 
 		VERIFY(iBufferIndex<CBackend::MaxCBuffers);
 		VERIFY(RCache.m_aPixelConstants[iBufferIndex]);
+		RCache.m_dirtyCBMask[BT_PixelBuffer] |= u16(1u << iBufferIndex);
 		return *RCache.m_aPixelConstants[iBufferIndex];
 	}
 	else if (BType == BT_VertexBuffer)
@@ -21,6 +24,7 @@ dx10ConstantBuffer& R_constants::GetCBuffer(R_constant* C, BufferType BType)
 
 		VERIFY(iBufferIndex<CBackend::MaxCBuffers);
 		VERIFY(RCache.m_aVertexConstants[iBufferIndex]);
+		RCache.m_dirtyCBMask[BT_VertexBuffer] |= u16(1u << iBufferIndex);
 		return *RCache.m_aVertexConstants[iBufferIndex];
 	}
 	else if (BType == BT_GeometryBuffer)
@@ -30,6 +34,7 @@ dx10ConstantBuffer& R_constants::GetCBuffer(R_constant* C, BufferType BType)
 
 		VERIFY(iBufferIndex<CBackend::MaxCBuffers);
 		VERIFY(RCache.m_aGeometryConstants[iBufferIndex]);
+		RCache.m_dirtyCBMask[BT_GeometryBuffer] |= u16(1u << iBufferIndex);
 		return *RCache.m_aGeometryConstants[iBufferIndex];
 	}
 #ifdef USE_DX11
@@ -40,6 +45,7 @@ dx10ConstantBuffer& R_constants::GetCBuffer(R_constant* C, BufferType BType)
 
 		VERIFY(iBufferIndex<CBackend::MaxCBuffers);
 		VERIFY(RCache.m_aHullConstants[iBufferIndex]);
+		RCache.m_dirtyCBMask[BT_HullBuffer] |= u16(1u << iBufferIndex);
 		return *RCache.m_aHullConstants[iBufferIndex];
 	}
 	else if (BType == BT_DomainBuffer)
@@ -49,6 +55,7 @@ dx10ConstantBuffer& R_constants::GetCBuffer(R_constant* C, BufferType BType)
 
 		VERIFY(iBufferIndex<CBackend::MaxCBuffers);
 		VERIFY(RCache.m_aDomainConstants[iBufferIndex]);
+		RCache.m_dirtyCBMask[BT_DomainBuffer] |= u16(1u << iBufferIndex);
 		return *RCache.m_aDomainConstants[iBufferIndex];
 	}
 	else if (BType == BT_Compute)
@@ -58,6 +65,7 @@ dx10ConstantBuffer& R_constants::GetCBuffer(R_constant* C, BufferType BType)
 
 		VERIFY(iBufferIndex<CBackend::MaxCBuffers);
 		VERIFY(RCache.m_aComputeConstants[iBufferIndex]);
+		RCache.m_dirtyCBMask[BT_Compute] |= u16(1u << iBufferIndex);
 		return *RCache.m_aComputeConstants[iBufferIndex];
 	}
 #endif
@@ -70,27 +78,40 @@ dx10ConstantBuffer& R_constants::GetCBuffer(R_constant* C, BufferType BType)
 
 void R_constants::flush_cache()
 {
-	for (int i = 0; i < CBackend::MaxCBuffers; ++i)
+	//	Only slots whose bit is set can hold a changed buffer (see
+	//	CBackend::m_dirtyCBMask): GetCBuffer marks every written slot and
+	//	set_Constants seeds buffers that were already dirty when bound.
+	ref_cbuffer* const aStage[CBackend::CBS_Count] =
 	{
-		if (RCache.m_aVertexConstants[i])
-			RCache.m_aVertexConstants[i]->Flush();
-
-		if (RCache.m_aPixelConstants[i])
-			RCache.m_aPixelConstants[i]->Flush();
-
-		if (RCache.m_aGeometryConstants[i])
-			RCache.m_aGeometryConstants[i]->Flush();
-
+		RCache.m_aPixelConstants,
+		RCache.m_aVertexConstants,
+		RCache.m_aGeometryConstants,
 #ifdef USE_DX11
-		if (RCache.m_aHullConstants[i])
-			RCache.m_aHullConstants[i]->Flush();
-
-		if (RCache.m_aDomainConstants[i])
-			RCache.m_aDomainConstants[i]->Flush();
-
-		if (RCache.m_aComputeConstants[i])
-			RCache.m_aComputeConstants[i]->Flush();
+		RCache.m_aHullConstants,
+		RCache.m_aDomainConstants,
+		RCache.m_aComputeConstants,
+#else
+		nullptr, nullptr, nullptr,
 #endif
+	};
+
+	for (u32 s = 0; s < CBackend::CBS_Count; ++s)
+	{
+		u32 mask = RCache.m_dirtyCBMask[s];
+		if (!mask)
+			continue;
+
+		RCache.m_dirtyCBMask[s] = 0;
+		ref_cbuffer* pStage = aStage[s];
+		while (mask)
+		{
+			unsigned long i;
+			_BitScanForward(&i, mask);
+			mask &= mask - 1;
+
+			if (pStage[i])
+				pStage[i]->Flush();
+		}
 	}
 }
 

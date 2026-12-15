@@ -13,6 +13,8 @@ public:
 
 	bool Similar(dx10ConstantBuffer& _in);
 	ID3DBuffer* GetBuffer() { return m_pBuffer; }
+	//	True while the shadow holds bytes the GPU copy does not.
+	bool IsChanged() const { return m_bChanged; }
 
 	void Flush();
 
@@ -25,13 +27,17 @@ public:
 	//	Array buffer member
 	void seta(R_constant* C, R_constant_load& L, u32 e, const Fmatrix& A);
 	void seta(R_constant* C, R_constant_load& L, u32 e, const Fvector4& A);
+	//	row_count consecutive Fvector4 rows starting at array element e;
+	//	same bytes as row_count seta(..., e + i, rows[i]) calls.
+	void seta_rows(R_constant* C, R_constant_load& L, u32 e, const Fvector4* rows, u32 row_count);
 	//	Raw bytes over the declared size, the tail past the data is zeroed
 	void set_bytes(R_constant_load& L, const void* data, u32 bytes);
 
 	void* AccessDirect(R_constant_load& L, u32 DataSize);
 
 private:
-	Fvector4* Access(u16 offset);
+	bool Store(u32 offset, const void* src, u32 bytes);
+	bool StoreZero(u32 offset, u32 bytes);
 
 private:
 	shared_str m_strBufferName;

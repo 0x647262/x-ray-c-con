@@ -3,6 +3,9 @@
 #pragma once
 
 #include "../../xrcore/xr_resource.h"
+#if defined(USE_DX10) || defined(USE_DX11)
+#include <atomic>
+#endif
 
 
 #if defined(USE_DX10) || defined(USE_DX11)
@@ -194,6 +197,13 @@ public:
 	}
 };
 
+#if defined(USE_DX10) || defined(USE_DX11)
+// Bumped by every change that can add, drop or re-point a constant's handler
+// (CBlender_Compile::r_Constant, R_constant_table::clear/_copy/merge). Each
+// table's m_HandlerConstants is only trusted while its m_HandlerGen matches.
+ECORE_API extern std::atomic<u32> g_handler_gen;
+#endif	//	USE_DX10
+
 class ECORE_API R_constant_table : public xr_resource_flagged
 {
 public:
@@ -204,6 +214,11 @@ public:
 	typedef std::pair<u32, ref_cbuffer> cb_table_record;
 	typedef xr_vector<cb_table_record> cb_table;
 	cb_table m_CBTable;
+	// The constants of this table that carry a handler, in table order. Rebuilt
+	// by CBackend::set_Constants only when m_HandlerGen trails g_handler_gen,
+	// so a table switch walks handlers instead of every constant.
+	xr_vector<R_constant*> m_HandlerConstants;
+	u32 m_HandlerGen = 0;
 #endif	//	USE_DX10
 private:
 	void fatal(LPCSTR s, LPCSTR name);

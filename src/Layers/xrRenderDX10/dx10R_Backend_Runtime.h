@@ -472,29 +472,44 @@ IC void CBackend::ApplyVertexLayout()
 	VERIFY(decl);
 	VERIFY(m_pInputSignature);
 
-	xr_map<ID3DBlob*, ID3DInputLayout*>::iterator it;
-
-	it = decl->vs_to_layout.find(m_pInputSignature);
-
-	if (it == decl->vs_to_layout.end())
+	//	1-entry cache per declaration: the signature of the last vertex shader
+	//	that drew with it and the layout built for that pair. Reset by
+	//	CResourceManager::_DeleteVS when that layout is erased.
+	ID3DInputLayout* pLayout;
+	if (decl->m_lastSig == m_pInputSignature)
 	{
-		ID3DInputLayout* pLayout;
+		pLayout = decl->m_lastLayout;
+	}
+	else
+	{
+		xr_map<ID3DBlob*, ID3DInputLayout*>::iterator it;
 
-		CHK_DX(HW.pDevice->CreateInputLayout(
-			&decl->dx10_dcl_code[0],
-			decl->dx10_dcl_code.size()-1,
-			m_pInputSignature->GetBufferPointer(),
-			m_pInputSignature->GetBufferSize(),
-			&pLayout
-		));
+		it = decl->vs_to_layout.find(m_pInputSignature);
 
-		it = decl->vs_to_layout.insert(
-			std::pair<ID3DBlob*, ID3DInputLayout*>(m_pInputSignature, pLayout)).first;
+		if (it == decl->vs_to_layout.end())
+		{
+			ID3DInputLayout* pNewLayout;
+
+			CHK_DX(HW.pDevice->CreateInputLayout(
+				&decl->dx10_dcl_code[0],
+				decl->dx10_dcl_code.size()-1,
+				m_pInputSignature->GetBufferPointer(),
+				m_pInputSignature->GetBufferSize(),
+				&pNewLayout
+			));
+
+			it = decl->vs_to_layout.insert(
+				std::pair<ID3DBlob*, ID3DInputLayout*>(m_pInputSignature, pNewLayout)).first;
+		}
+
+		pLayout = it->second;
+		decl->m_lastSig = m_pInputSignature;
+		decl->m_lastLayout = pLayout;
 	}
 
-	if (m_pInputLayout != it->second)
+	if (m_pInputLayout != pLayout)
 	{
-		m_pInputLayout = it->second;
+		m_pInputLayout = pLayout;
 		HW.pContext->IASetInputLayout(m_pInputLayout);
 	}
 }
@@ -509,28 +524,6 @@ ICF void CBackend::set_VS(SVS* _vs)
 {
 	m_pInputSignature = _vs->signature->signature;
 	set_VS(_vs->vs, _vs->cName.c_str());
-}
-
-IC bool CBackend::CBuffersNeedUpdate(ref_cbuffer buf1[MaxCBuffers], ref_cbuffer buf2[MaxCBuffers], u32& uiMin,
-                                     u32& uiMax)
-{
-	bool bRes = false;
-	int i = 0;
-	while ((i < MaxCBuffers) && (buf1[i] == buf2[i]))
-		++i;
-
-	uiMin = i;
-
-	for (; i < MaxCBuffers; ++i)
-	{
-		if (buf1[i] != buf2[i])
-		{
-			bRes = true;
-			uiMax = i;
-		}
-	}
-
-	return bRes;
 }
 
 IC void CBackend::set_Constants(R_constant_table* C)
@@ -553,213 +546,138 @@ IC void CBackend::set_Constants(R_constant_table* C)
 
 	//	Setup constant tables
 	{
-		static ref_cbuffer aPixelConstants[MaxCBuffers];
-		static ref_cbuffer aVertexConstants[MaxCBuffers];
-		static ref_cbuffer aGeometryConstants[MaxCBuffers];
 #ifdef USE_DX11
-		static ref_cbuffer aHullConstants[MaxCBuffers];
-		static ref_cbuffer aDomainConstants[MaxCBuffers];
-		static ref_cbuffer aComputeConstants[MaxCBuffers];
+		const u32 uiStages = 6;
+#else
+		const u32 uiStages = 3;
 #endif
-
-		for (int i = 0; i < MaxCBuffers; ++i)
+		//	Per-stage m_a*Constants arrays, in R_constants::BufferType order
+		ref_cbuffer* const aStage[CBS_Count] =
 		{
-			aPixelConstants[i] = m_aPixelConstants[i];
-			aVertexConstants[i] = m_aVertexConstants[i];
-			aGeometryConstants[i] = m_aGeometryConstants[i];
-
+			m_aPixelConstants,
+			m_aVertexConstants,
+			m_aGeometryConstants,
 #ifdef USE_DX11
-			aHullConstants[i] = m_aHullConstants[i];
-			aDomainConstants[i] = m_aDomainConstants[i];
-			aComputeConstants[i] = m_aComputeConstants[i];
+			m_aHullConstants,
+			m_aDomainConstants,
+			m_aComputeConstants,
+#else
+			NULL, NULL, NULL,
 #endif
+		};
 
-			m_aPixelConstants[i] = 0;
-			m_aVertexConstants[i] = 0;
-			m_aGeometryConstants[i] = 0;
-
-#ifdef USE_DX11
-			m_aHullConstants[i] = 0;
-			m_aDomainConstants[i] = 0;
-			m_aComputeConstants[i] = 0;
-#endif
+		//	Drop the previous table's references; only the slots that were set
+		//	can be non-null.
+		for (u32 s = 0; s < uiStages; ++s)
+		{
+			ref_cbuffer* pStage = aStage[s];
+			for (u32 i = 0, n = m_numBoundCB[s]; i < n; ++i)
+				pStage[i] = 0;
+			m_dirtyCBMask[s] = 0;
 		}
+
+		ID3DBuffer* aWant[CBS_Count][MaxCBuffers];
+		ZeroMemory(aWant, sizeof(aWant));
+		u32 aWantCount[CBS_Count] = {0, 0, 0, 0, 0, 0};
+
 		R_constant_table::cb_table::iterator it = C->m_CBTable.begin();
 		R_constant_table::cb_table::iterator end = C->m_CBTable.end();
 		for (; it != end; ++it)
 		{
-			//ID3DxxBuffer*	pBuffer = (it->second)->GetBuffer();
-			u32 uiBufferIndex = it->first;
+			const u32 uiBufferIndex = it->first;
+			const u32 uiSlot = uiBufferIndex & CB_BufferIndexMask;
+			u32 s;
 
 			if ((uiBufferIndex & CB_BufferTypeMask) == CB_BufferPixelShader)
-			{
-				VERIFY((uiBufferIndex&CB_BufferIndexMask)<MaxCBuffers);
-				m_aPixelConstants[uiBufferIndex & CB_BufferIndexMask] = it->second;
-			}
+				s = 0;
 			else if ((uiBufferIndex & CB_BufferTypeMask) == CB_BufferVertexShader)
-			{
-				VERIFY((uiBufferIndex&CB_BufferIndexMask)<MaxCBuffers);
-				m_aVertexConstants[uiBufferIndex & CB_BufferIndexMask] = it->second;
-			}
+				s = 1;
 			else if ((uiBufferIndex & CB_BufferTypeMask) == CB_BufferGeometryShader)
-			{
-				VERIFY((uiBufferIndex&CB_BufferIndexMask)<MaxCBuffers);
-				m_aGeometryConstants[uiBufferIndex & CB_BufferIndexMask] = it->second;
-			}
+				s = 2;
 #ifdef USE_DX11
-			else if ( (uiBufferIndex&CB_BufferTypeMask) == CB_BufferHullShader)
-			{
-				VERIFY((uiBufferIndex&CB_BufferIndexMask)<MaxCBuffers);
-				m_aHullConstants[uiBufferIndex&CB_BufferIndexMask] = it->second;
-			}
-			else if ( (uiBufferIndex&CB_BufferTypeMask) == CB_BufferDomainShader)
-			{
-				VERIFY((uiBufferIndex&CB_BufferIndexMask)<MaxCBuffers);
-				m_aDomainConstants[uiBufferIndex&CB_BufferIndexMask] = it->second;
-			}
-			else if ( (uiBufferIndex&CB_BufferTypeMask) == CB_BufferComputeShader)
-			{
-				VERIFY((uiBufferIndex&CB_BufferIndexMask)<MaxCBuffers);
-				m_aComputeConstants[uiBufferIndex&CB_BufferIndexMask] = it->second;
-			}
+			else if ((uiBufferIndex & CB_BufferTypeMask) == CB_BufferHullShader)
+				s = 3;
+			else if ((uiBufferIndex & CB_BufferTypeMask) == CB_BufferDomainShader)
+				s = 4;
+			else if ((uiBufferIndex & CB_BufferTypeMask) == CB_BufferComputeShader)
+				s = 5;
 #endif
 			else
+			{
 				VERIFY("Invalid enumeration");
-		}
-
-		ID3DBuffer* tempBuffer[MaxCBuffers];
-
-		u32 uiMin;
-		u32 uiMax;
-
-		if (CBuffersNeedUpdate(m_aPixelConstants, aPixelConstants, uiMin, uiMax))
-		{
-			++uiMax;
-
-			for (u32 i = uiMin; i < uiMax; ++i)
-			{
-				if (m_aPixelConstants[i])
-					tempBuffer[i] = m_aPixelConstants[i]->GetBuffer();
-				else
-					tempBuffer[i] = 0;
+				continue;
 			}
 
-			HW.pContext->PSSetConstantBuffers(uiMin, uiMax - uiMin, &tempBuffer[uiMin]);
+			VERIFY(uiSlot<MaxCBuffers);
+			aStage[s][uiSlot] = it->second;
+			aWant[s][uiSlot] = it->second->GetBuffer();
+			if (uiSlot >= aWantCount[s])
+				aWantCount[s] = uiSlot + 1;
+
+			//	A buffer written while it was bound elsewhere (or never
+			//	uploaded yet) must be flushed before its first draw here.
+			if (it->second->IsChanged())
+				m_dirtyCBMask[s] |= u16(1u << uiSlot);
 		}
 
-
-		if (CBuffersNeedUpdate(m_aVertexConstants, aVertexConstants, uiMin, uiMax))
+		//	Bind only the [min..max] span whose device binding differs.
+		for (u32 s = 0; s < uiStages; ++s)
 		{
-			++uiMax;
+			const u32 uiLimit = _max(m_numBoundCB[s], aWantCount[s]);
+			u32 uiMin = 0xFFFFFFFF;
+			u32 uiMax = 0;
 
-			for (u32 i = uiMin; i < uiMax; ++i)
+			for (u32 i = 0; i < uiLimit; ++i)
 			{
-				if (m_aVertexConstants[i])
-					tempBuffer[i] = m_aVertexConstants[i]->GetBuffer();
-				else
-					tempBuffer[i] = 0;
+				if (m_BoundCB[s][i] != aWant[s][i])
+				{
+					if (uiMin == 0xFFFFFFFF)
+						uiMin = i;
+					uiMax = i;
+				}
 			}
-			HW.pContext->VSSetConstantBuffers(uiMin, uiMax - uiMin, &tempBuffer[uiMin]);
-		}
 
+			m_numBoundCB[s] = aWantCount[s];
+			if (uiMin == 0xFFFFFFFF)
+				continue;
 
-		if (CBuffersNeedUpdate(m_aGeometryConstants, aGeometryConstants, uiMin, uiMax))
-		{
-			++uiMax;
+			for (u32 i = uiMin; i <= uiMax; ++i)
+				m_BoundCB[s][i] = aWant[s][i];
 
-			for (u32 i = uiMin; i < uiMax; ++i)
+			const u32 uiCount = uiMax - uiMin + 1;
+			ID3DBuffer* const* ppBuf = &aWant[s][uiMin];
+			switch (s)
 			{
-				if (m_aGeometryConstants[i])
-					tempBuffer[i] = m_aGeometryConstants[i]->GetBuffer();
-				else
-					tempBuffer[i] = 0;
-			}
-			HW.pContext->GSSetConstantBuffers(uiMin, uiMax - uiMin, &tempBuffer[uiMin]);
-		}
-
+			case 0: HW.pContext->PSSetConstantBuffers(uiMin, uiCount, ppBuf); break;
+			case 1: HW.pContext->VSSetConstantBuffers(uiMin, uiCount, ppBuf); break;
+			case 2: HW.pContext->GSSetConstantBuffers(uiMin, uiCount, ppBuf); break;
 #ifdef USE_DX11
-		if (CBuffersNeedUpdate(m_aHullConstants, aHullConstants, uiMin, uiMax))
-		{
-			++uiMax;
-
-			for (u32 i=uiMin; i<uiMax; ++i)
-			{
-				if (m_aHullConstants[i])
-					tempBuffer[i] = m_aHullConstants[i]->GetBuffer();
-				else
-					tempBuffer[i] = 0;
-			}
-			HW.pContext->HSSetConstantBuffers(uiMin, uiMax-uiMin, &tempBuffer[uiMin]);
-		}
-
-		if (CBuffersNeedUpdate(m_aDomainConstants, aDomainConstants, uiMin, uiMax))
-		{
-			++uiMax;
-
-			for (u32 i=uiMin; i<uiMax; ++i)
-			{
-				if (m_aDomainConstants[i])
-					tempBuffer[i] = m_aDomainConstants[i]->GetBuffer();
-				else
-					tempBuffer[i] = 0;
-			}
-			HW.pContext->DSSetConstantBuffers(uiMin, uiMax-uiMin, &tempBuffer[uiMin]);
-		}
-
-		if (CBuffersNeedUpdate(m_aComputeConstants, aComputeConstants, uiMin, uiMax))
-		{
-			++uiMax;
-
-			for (u32 i=uiMin; i<uiMax; ++i)
-			{
-				if (m_aComputeConstants[i])
-					tempBuffer[i] = m_aComputeConstants[i]->GetBuffer();
-				else
-					tempBuffer[i] = 0;
-			}
-			HW.pContext->CSSetConstantBuffers(uiMin, uiMax-uiMin, &tempBuffer[uiMin]);
-		}
+			case 3: HW.pContext->HSSetConstantBuffers(uiMin, uiCount, ppBuf); break;
+			case 4: HW.pContext->DSSetConstantBuffers(uiMin, uiCount, ppBuf); break;
+			case 5: HW.pContext->CSSetConstantBuffers(uiMin, uiCount, ppBuf); break;
 #endif
-		/*
-		for (int i=0; i<MaxCBuffers; ++i)
-		{
-			if (m_aPixelConstants[i])
-				tempBuffer[i] = m_aPixelConstants[i]->GetBuffer();
-			else
-				tempBuffer[i] = 0;
+			}
 		}
-		HW.pDevice->PSSetConstantBuffers(0, MaxCBuffers, tempBuffer);
-
-		for (int i=0; i<MaxCBuffers; ++i)
-		{
-			if (m_aVertexConstants[i])
-				tempBuffer[i] = m_aVertexConstants[i]->GetBuffer();
-			else
-				tempBuffer[i] = 0;
-		}
-		HW.pDevice->VSSetConstantBuffers(0, MaxCBuffers, tempBuffer);
-
-		for (int i=0; i<MaxCBuffers; ++i)
-		{
-			if (m_aGeometryConstants[i])
-				tempBuffer[i] = m_aGeometryConstants[i]->GetBuffer();
-			else
-				tempBuffer[i] = 0;
-		}
-		HW.pDevice->GSSetConstantBuffers(0, MaxCBuffers, tempBuffer);
-		*/
 	}
 
 	// process constant-loaders
-	R_constant_table::c_table::iterator it = C->table.begin();
-	R_constant_table::c_table::iterator end = C->table.end();
-	for (; it != end; it++)
+	//	The handler-bearing subset is cached on the table and only rebuilt after
+	//	a handler attach or a change to the table's constant list
+	//	(g_handler_gen), so a table switch walks handlers, not every constant.
+	const u32 handler_gen = g_handler_gen.load(std::memory_order_acquire);
+	if (C->m_HandlerGen != handler_gen)
 	{
-		R_constant* Cs = &**it;
-		VERIFY(Cs);
-		if (Cs && Cs->handler)
-			Cs->handler->setup(Cs);
+		C->m_HandlerConstants.clear();
+		for (const ref_constant& c : C->table)
+		{
+			R_constant* Cs = &*c;
+			if (Cs && Cs->handler)
+				C->m_HandlerConstants.push_back(Cs);
+		}
+		C->m_HandlerGen = handler_gen;
 	}
+	for (R_constant* Cs : C->m_HandlerConstants)
+		Cs->handler->setup(Cs);
 }
 
 ICF void CBackend::ApplyRTandZB()

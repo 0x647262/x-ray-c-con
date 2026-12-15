@@ -1862,6 +1862,9 @@ void CBlender_Compile::SetMapping()
 				bus_object_binders[lane->index] = xr_new<bus_object_binder>(lane);
 
 			C->handler = bus_object_binders[lane->index];
+#if defined(USE_DX10) || defined(USE_DX11)
+			++g_handler_gen;
+#endif
 			continue;
 		}
 
@@ -1874,6 +1877,7 @@ void CBlender_Compile::SetMapping()
 				bus_row_binders[lane->index] = xr_new<bus_row_binder>(lane);
 
 			C->handler = bus_row_binders[lane->index];
+			++g_handler_gen;
 			continue;
 		}
 #endif
@@ -1884,6 +1888,9 @@ void CBlender_Compile::SetMapping()
 			bus_binders[lane->index] = xr_new<bus_binder>(lane);
 
 		C->handler = bus_binders[lane->index];
+#if defined(USE_DX10) || defined(USE_DX11)
+		++g_handler_gen;
+#endif
 	}
 
 

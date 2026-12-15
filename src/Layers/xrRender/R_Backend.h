@@ -140,6 +140,22 @@ public:
 	ref_cbuffer m_aDomainConstants[MaxCBuffers];
 	ref_cbuffer m_aComputeConstants[MaxCBuffers];
 #	endif
+
+	//	Constant-buffer slots as the device context holds them, per shader stage
+	//	in R_constants::BufferType order (PS, VS, GS, HS, DS, CS; DX10 uses the
+	//	first three). m_BoundCB mirrors what *SetConstantBuffers last bound
+	//	(the context owns a reference to each, so a pointer cannot be recycled
+	//	while it is listed here); m_numBoundCB[s] is the index of the last
+	//	non-null slot + 1, which is also how many m_a*Constants entries are set.
+	//	Both are cleared by Invalidate() together with m_a*Constants.
+	//	m_dirtyCBMask[s] has bit i set when the buffer in slot i may need a
+	//	Flush(): set by R_constants::GetCBuffer on every write and seeded by
+	//	set_Constants for buffers that were already dirty when bound.
+	enum { CBS_Count = 6 };
+	ID3DBuffer* m_BoundCB[CBS_Count][MaxCBuffers];
+	u32 m_numBoundCB[CBS_Count];
+	u16 m_dirtyCBMask[CBS_Count];
+
 	D3D_PRIMITIVE_TOPOLOGY m_PrimitiveTopology;
 	ID3DInputLayout* m_pInputLayout;
 	DWORD dummy0; //	Padding to avoid warning	
@@ -306,6 +322,10 @@ public:
 
 	IC void set_Constants(R_constant_table* C);
 	IC void set_Constants(ref_ctable& C) { set_Constants(&*C); }
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+	// Read-only identity of the currently bound constant table (used by per-(ctable, frame) caches).
+	ICF R_constant_table* get_ctable() const { return ctable; }
+#endif
 
 	void set_Textures(STextureList* T);
 	IC void set_Textures(ref_texture_list& T) { set_Textures(&*T); }
@@ -416,6 +436,22 @@ public:
 	ICF void set_ca(R_constant* C, u32 e, float x, float y, float z, float w)
 	{
 		if (C) constants.seta(C, e, x, y, z, w);
+	}
+	//	Bulk form of `for i: set_ca(C, start_row + i, rows[i])` - writes row_count
+	//	consecutive float4 array elements. Same result byte for byte, including the
+	//	drop of any row that would land past the reflected block. DX10/DX11 do one
+	//	shadow compare/copy for the whole run; the other renderers keep the
+	//	per-row loop, so their behaviour is unchanged.
+	ICF void set_ca_rows(R_constant* C, u32 start_row, const Fvector4* rows, u32 row_count)
+	{
+		if (!C || !rows)
+			return;
+#if defined(USE_DX10) || defined(USE_DX11)
+		constants.seta_rows(C, start_row, rows, row_count);
+#else
+		for (u32 i = 0; i < row_count; ++i)
+			set_ca(C, start_row + i, rows[i]);
+#endif
 	}
 #if defined(USE_DX10) || defined(USE_DX11)
 	ICF void set_c(R_constant* C, float A) { if (C) constants.set(C, A); }
@@ -530,7 +566,6 @@ private:
 	void ApplyVertexLayout();
 	void ApplyRTandZB();
 	void ApplyPrimitieTopology(D3D_PRIMITIVE_TOPOLOGY Topology);
-	bool CBuffersNeedUpdate(ref_cbuffer buf1[MaxCBuffers], ref_cbuffer buf2[MaxCBuffers], u32& uiMin, u32& uiMax);
 
 private:
 	ID3DBlob* m_pInputSignature;
