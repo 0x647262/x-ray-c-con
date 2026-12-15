@@ -2295,6 +2295,36 @@ void CActor::renderable_Render(IDSGraphManager* DM)
 
                     // Render full body from legs controller without hiding bones for shadow correctness
                     // Solves potential issues with manipulating actor's XFORM
+                    {
+                        // -dxdebug telemetry only (R5 wave 4A-0a): how often update(this, true) runs per
+                        // frame across the shadow passes. Gated on the core -dxdebug flag, which every
+                        // renderer's xrGame sees (RenderDebug lives in the renderer libraries, not here);
+                        // no behaviour change.
+                        static const bool s_dbg_legs = Core.ParamsData.test(ECoreParams::dxdebug);
+                        if (s_dbg_legs)
+                        {
+                            static u32 s_frame = u32(-1), s_cur = 0, s_max = 0, s_calls = 0, s_frames = 0;
+                            if (Device.dwFrame != s_frame)
+                            {
+                                // Report on the first call of the frame AFTER the 64th, so the window is whole.
+                                if (s_frames >= 64)
+                                {
+                                    RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+                                        "actor shadow legs: %u update(true) calls over %u frames with shadow renders (max %u in one frame)",
+                                        s_calls, s_frames, s_max);
+                                    s_calls = 0;
+                                    s_frames = 0;
+                                    s_max = 0;
+                                }
+                                s_frame = Device.dwFrame;
+                                s_cur = 0;
+                                ++s_frames;
+                            }
+                            ++s_calls;
+                            if (++s_cur > s_max)
+                                s_max = s_cur;
+                        }
+                    }
                         m_legs_controller.update(this, true);
                         m_legs_controller.render(DM, true);
 
