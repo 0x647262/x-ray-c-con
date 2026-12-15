@@ -1504,6 +1504,12 @@ void CRender::OnFrame()
 	if (Details)
 		g_pGamePersistent->GrassBendersUpdateAnimations();
 
+	//	Rain.cpp (xrEngine) reads this to pick the SSFX drop length/width/speed
+	//	and particle budget; R4 publishes it at the end of its OnFrame (r4.cpp),
+	//	where o.ssfx_rain is the same file-probe result r5_setup_shader_options
+	//	computes.
+	g_pGamePersistent->ssfx_rain = o.ssfx_rain;
+
 	//	Wall-clock-throttled visual and buffer accounting. Printed every ~1 s
 	//	so live values appear rather than a one-shot main-menu snapshot. The
 	//	first four fields are the paired set - same names, same order as R4's
