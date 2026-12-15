@@ -730,12 +730,8 @@ public:
 	ICF void set_c(R_constant* C, float A) { if (C) constants.set(C, A); }
 	ICF void set_c(R_constant* C, int A) { if (C) constants.set(C, A); }
 #endif	//	USE_DX10
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	ICF void set_c_bytes(R_constant* C, const void* data, u32 bytes) { if (C) constants.set_bytes(C, data, bytes); }
-#elif defined(USE_VK)
-	// Declared here for the shader bus; defined by the R5 backend (xrRenderVK). R5's
-	// R_constants has no set_bytes yet, so no inline body can live in this header.
-	void set_c_bytes(R_constant* C, const void* data, u32 bytes);
 #endif
 
 
@@ -782,6 +778,11 @@ public:
 
 #if defined(USE_DX11) || defined(USE_VK)
 	ICF void Compute(UINT ThreadGroupCountX, UINT ThreadGroupCountY, UINT ThreadGroupCountZ);
+#endif
+#if defined(USE_DX11)
+	//	DX11 only: ID3D11Buffer does not exist on the VK arm, and R5 has no
+	//	indirect dispatch entry point behind CBackend (the shader bus compute
+	//	passes that call this live in rendertarget_phase_bus.cpp, not built by R5).
 	ICF void ComputeIndirect(ID3D11Buffer* args, UINT offset);
 #endif
 

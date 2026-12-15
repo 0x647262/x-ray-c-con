@@ -9,18 +9,133 @@
 
 
 // ---------------------------------------------------------------------------
-// Map spirv-reflect type flags to RC_float / RC_int / RC_bool
+// Map spirv-reflect type flags to RC_float / RC_int / RC_uint / RC_bool
 // ---------------------------------------------------------------------------
-u16 VK_ConstantTable::MapSpvType(SpvReflectTypeFlags type_flags)
+u16 VK_ConstantTable::MapSpvType(const SpvReflectTypeDescription& type, const char* name)
 {
+    const SpvReflectTypeFlags type_flags = type.type_flags;
     // BOOL (0x02) and INT (0x04) are separate type flags: OpTypeBool carries
     // only BOOL, so testing it inside the INT branch could never be reached and
     // every bool reflected as RC_float.
     if (type_flags & SPV_REFLECT_TYPE_FLAG_BOOL)
         return RC_bool;
     if (type_flags & SPV_REFLECT_TYPE_FLAG_INT)
+    {
+        // Shader bus lanes take raw unsigned values (the byte copy delivers the
+        // bits unchanged); every other unsigned member stays RC_int as before.
+        // signedness is 0 for OpTypeInt width 32 signedness 0; spirv-reflect
+        // copies a vector's/array's component scalar traits onto the type.
+        if (0 == type.traits.numeric.scalar.signedness && name && 0 == strncmp(name, "bus_", 4))
+            return RC_uint;
         return RC_int;
+    }
     return RC_float;
+}
+
+// ---------------------------------------------------------------------------
+// D3D_SRV_DIMENSION / D3D_RETURN_TYPE numbering, which R_constant::dimension and
+// return_type carry on every backend (dx10r_constants.cpp stores ResDesc
+// verbatim). The D3D enum names are not declared for USE_VK (vkCommonTypes.h),
+// so the numeric values are spelled here; they are the public d3dcommon.h ones.
+// ---------------------------------------------------------------------------
+enum : u8
+{
+    R5_D3D_SRV_DIMENSION_UNKNOWN = 0,
+    R5_D3D_SRV_DIMENSION_BUFFER = 1,
+    R5_D3D_SRV_DIMENSION_TEXTURE1D = 2,
+    R5_D3D_SRV_DIMENSION_TEXTURE1DARRAY = 3,
+    R5_D3D_SRV_DIMENSION_TEXTURE2D = 4,
+    R5_D3D_SRV_DIMENSION_TEXTURE2DARRAY = 5,
+    R5_D3D_SRV_DIMENSION_TEXTURE2DMS = 6,
+    R5_D3D_SRV_DIMENSION_TEXTURE2DMSARRAY = 7,
+    R5_D3D_SRV_DIMENSION_TEXTURE3D = 8,
+    R5_D3D_SRV_DIMENSION_TEXTURECUBE = 9,
+    R5_D3D_SRV_DIMENSION_TEXTURECUBEARRAY = 10,
+};
+enum : u8
+{
+    R5_D3D_RETURN_TYPE_NONE = 0,
+    R5_D3D_RETURN_TYPE_SINT = 3,
+    R5_D3D_RETURN_TYPE_UINT = 4,
+    R5_D3D_RETURN_TYPE_FLOAT = 5,
+};
+
+// What dx10r_constants.cpp stores from ResDesc for a resource entry, derived from
+// the SPIR-V binding: dimension (buffers of every kind are BUFFER, an image is its
+// Dim/arrayed/ms), return_type (the sampled element class of an image or texel
+// buffer; a structured buffer has none, as in D3D) and components. SPIR-V does
+// not record how many components a Texture2D<T>/Buffer<T> declared, so typed
+// resources report 4 - the HLSL default (float4/uint4), which is also the only
+// width the shader bus accepts for its buffer lanes - and a structured buffer
+// reports 1, what D3D_SIF_TEXTURE_COMPONENTS == 0 decodes to.
+struct R5_ResourceTraits
+{
+    u8 dimension = R5_D3D_SRV_DIMENSION_UNKNOWN;
+    u8 return_type = R5_D3D_RETURN_TYPE_NONE;
+    u8 components = 0;
+};
+
+static R5_ResourceTraits r5_resource_traits(const SpvReflectDescriptorBinding& b)
+{
+    R5_ResourceTraits traits;
+    u8& dimension = traits.dimension;
+    u8& return_type = traits.return_type;
+    u8& components = traits.components;
+
+    const auto element_class = [&b]() -> u8
+    {
+        if (b.type_description && (b.type_description->type_flags & SPV_REFLECT_TYPE_FLAG_INT))
+            return b.type_description->traits.numeric.scalar.signedness ? R5_D3D_RETURN_TYPE_SINT
+                                                                         : R5_D3D_RETURN_TYPE_UINT;
+        return R5_D3D_RETURN_TYPE_FLOAT;
+    };
+
+    const bool arrayed = 0 != b.image.arrayed;
+    switch (b.descriptor_type)
+    {
+    case SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLER:
+        break;
+    case SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+    case SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
+        dimension = R5_D3D_SRV_DIMENSION_BUFFER;
+        return_type = element_class();
+        components = 4;
+        break;
+    case SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+        dimension = R5_D3D_SRV_DIMENSION_BUFFER;
+        components = 1;
+        break;
+    case SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+    case SPV_REFLECT_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+    case SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+        switch (b.image.dim)
+        {
+        case SpvDim1D:
+            dimension = arrayed ? R5_D3D_SRV_DIMENSION_TEXTURE1DARRAY : R5_D3D_SRV_DIMENSION_TEXTURE1D;
+            break;
+        case SpvDim3D:
+            dimension = R5_D3D_SRV_DIMENSION_TEXTURE3D;
+            break;
+        case SpvDimCube:
+            dimension = arrayed ? R5_D3D_SRV_DIMENSION_TEXTURECUBEARRAY : R5_D3D_SRV_DIMENSION_TEXTURECUBE;
+            break;
+        case SpvDimBuffer:
+            dimension = R5_D3D_SRV_DIMENSION_BUFFER;
+            break;
+        default: // 2D, and Rect/SubpassData which HLSL cannot declare
+            if (b.image.ms)
+                dimension = arrayed ? R5_D3D_SRV_DIMENSION_TEXTURE2DMSARRAY : R5_D3D_SRV_DIMENSION_TEXTURE2DMS;
+            else
+                dimension = arrayed ? R5_D3D_SRV_DIMENSION_TEXTURE2DARRAY : R5_D3D_SRV_DIMENSION_TEXTURE2D;
+            break;
+        }
+        return_type = element_class();
+        components = 4;
+        break;
+    default:
+        break;
+    }
+    return traits;
 }
 
 // ---------------------------------------------------------------------------
@@ -225,7 +340,7 @@ void VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFla
             cm.name = m.name;
             cm.offset = u16(m.offset);
             cm.size = u16(m.padded_size);
-            cm.type = MapSpvType(m.type_description->type_flags);
+            cm.type = MapSpvType(*m.type_description, m.name);
             cm.cls_type = MapSpvClass(m.type_description->traits.numeric);
             cm.block = u16(blk.index);
 
@@ -246,6 +361,14 @@ void VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFla
             R_constant_load& load = C->get_load(stageFlag);
             load.index = cm.offset;
             load.cls = cm.cls_type;
+            //	Declared size in bytes of the whole member, array included - D3D's
+            //	VarDesc.Size. The shader bus reads it to size a lane (rows, "fits a
+            //	float4") and R_constant_load::equal compares it. SPIR-V `size` is the
+            //	member's own extent; padded_size also covers the gap to the next
+            //	member, so it is only the fallback when the reflector left size 0.
+            //	Taken from the reflector directly, not from cm.size (u16): a
+            //	4096-row lane is 64 KiB.
+            load.size = m.size ? m.size : m.padded_size;
         }
     }
 }
@@ -468,6 +591,7 @@ BOOL VK_ConstantTable::ParseResources(SpvReflectShaderModule& module,
         stage.resources.push_back(rb);
 
         // Populate R_constant_table, matching R4's parseResources path.
+        const R5_ResourceTraits traits = r5_resource_traits(*b);
         R_constant* C = r5_find_constant(table, rb.name);
         if (!C)
         {
@@ -478,6 +602,9 @@ BOOL VK_ConstantTable::ParseResources(SpvReflectShaderModule& module,
             C->samp.index = rb.index;
             C->samp.cls = rb.type;
             C->vk_dim = rb.dim;
+            C->dimension = traits.dimension;
+            C->return_type = traits.return_type;
+            C->components = traits.components;
             table.table.push_back(C);
         }
         else if ((C->destination & RC_dest_sampler) &&
@@ -501,16 +628,26 @@ BOOL VK_ConstantTable::ParseResources(SpvReflectShaderModule& module,
             // sky2/combine_1/clouds; clouds.ps reads it only without
             // USE_VTF, which R5 defines). So this is reported, not served:
             // rename the resource in one stage.
-            r5_note_hard_failure("VK Reflect: resource name shared by two stages with different bindings");
+            //
+            // A shader-bus resource (`bus_` prefix) is the one exception: the bus
+            // contract (r_constants.cpp merge, ShaderBus::refuse) is that the first
+            // stage keeps the binding and later stages are skipped with a log, so
+            // that is a diagnostic here, not a failed shader.
+            const bool bus_resource = 0 == strncmp(rb.name.c_str(), "bus_", 4);
+            if (!bus_resource)
+                r5_note_hard_failure("VK Reflect: resource name shared by two stages with different bindings");
             static volatile LONG s_reported_shared_resource = 0;
-            if (::InterlockedIncrement(&s_reported_shared_resource) <= 8)
-                RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+            static volatile LONG s_reported_shared_bus_resource = 0;
+            if (::InterlockedIncrement(bus_resource ? &s_reported_shared_bus_resource : &s_reported_shared_resource) <= 8)
+                RendererLog(ELogCategory::Resource, bus_resource ? ELogSeverity::Warning : ELogSeverity::Error,
+                    ERendererLogVisibility::MainAndDedicated,
                     "VK Reflect: resource '%s' is declared by two stages of one pass with different slots "
                     "(index %u class %u kept, index %u class %u binding %u ignored) - the ignored stage's "
                     "binding is NOT in the descriptor set layout and will not be written, so the pipeline is "
-                    "invalid; R4 refuses this too - give the stages distinct names",
+                    "invalid; R4 refuses this too - give the stages distinct names%s",
                     rb.name.c_str(), u32(C->samp.index), u32(C->samp.cls), u32(rb.index), u32(rb.type),
-                    rb.binding);
+                    rb.binding,
+                    bus_resource ? " (shader bus resource: the first stage keeps the lane, not counted as a hard failure)" : "");
         }
         else
         {
@@ -518,6 +655,9 @@ BOOL VK_ConstantTable::ParseResources(SpvReflectShaderModule& module,
             C->samp.index = rb.index;
             C->samp.cls = rb.type;
             C->vk_dim = rb.dim;
+            C->dimension = traits.dimension;
+            C->return_type = traits.return_type;
+            C->components = traits.components;
         }
     }
 
@@ -609,6 +749,7 @@ struct r5_parse_undo
         R_constant_load load;   // the one stage slot this parse writes
         R_constant_load samp;
         u16 vk_dim;
+        u8 dimension, return_type, components;
     };
 
     R_constant_table& table;
@@ -628,6 +769,9 @@ struct r5_parse_undo
             pre[i].load = C.get_load(stageFlag);
             pre[i].samp = C.samp;
             pre[i].vk_dim = C.vk_dim;
+            pre[i].dimension = C.dimension;
+            pre[i].return_type = C.return_type;
+            pre[i].components = C.components;
         }
     }
 
@@ -640,6 +784,9 @@ struct r5_parse_undo
             C.get_load(stageFlag) = pre[i].load;
             C.samp = pre[i].samp;
             C.vk_dim = pre[i].vk_dim;
+            C.dimension = pre[i].dimension;
+            C.return_type = pre[i].return_type;
+            C.components = pre[i].components;
         }
         //	Constants this call appended are released the way clear() does.
         for (size_t i = constants; i < table.table.size(); ++i)

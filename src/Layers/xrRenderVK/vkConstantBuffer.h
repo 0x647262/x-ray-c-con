@@ -113,6 +113,13 @@ public:
     void seta(R_constant* C, R_constant_load& L, u32 e, const Fmatrix& A);
     void seta(R_constant* C, R_constant_load& L, u32 e, const Fvector4& A);
 
+    // Raw bytes over the declared size (Shader Bus lanes): min(bytes, L.size) of
+    // `data`, then zeros up to L.size. A write that leaves the shadow's bytes
+    // unchanged does not raise the dirty flag (dx10ConstantBuffer::set_bytes
+    // value-compares in Store() for the same reason: the bus rewrites every lane
+    // per draw). A constant that reflected with size 0 writes nothing.
+    void set_bytes(R_constant* C, R_constant_load& L, const void* data, u32 bytes);
+
     // Writes row_count consecutive float4 elements starting at element `e` -
     // byte-identical to row_count calls of seta(C, L, e + i, rows[i]): the same
     // first row offset (L.index + 16*e), one row at a time dropped once it would
