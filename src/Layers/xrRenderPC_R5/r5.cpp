@@ -1389,6 +1389,7 @@ void CRender::create()
 void CRender::destroy()
 {
 	Device.seqFrame.Remove(this);
+	drop_ui_queues();
 	Device.ModelDefferClear = nullptr;
 	xr_delete(Target);
 	xr_delete(Models);
@@ -1437,6 +1438,7 @@ void CRender::remove_SkeletonWallmarksFromObject(IKinematics* obj)
 //	reset_begin and reset_end.
 void CRender::reset_begin()
 {
+	drop_ui_queues();
 	if (b_loaded && Details && ((dm_current_size != dm_size) || (ps_r__Detail_density != ps_current_detail_density) ||
 		(ps_r__Detail_height != ps_current_detail_height)))
 	{
@@ -11710,6 +11712,12 @@ void CRender::render_renderable_ui()
 {
 	for (IRenderable* object : m_renderable_ui)
 		object->renderable_RenderUI();
+	m_renderable_ui.clear();
+}
+
+void CRender::drop_ui_queues()
+{
+	m_ui3d_queue.clear();
 	m_renderable_ui.clear();
 }
 

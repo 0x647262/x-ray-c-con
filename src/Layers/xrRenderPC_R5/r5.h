@@ -3405,6 +3405,9 @@ public:
 	xr_vector<IRenderable*> m_renderable_ui;
 	virtual void add_RenderableUI(IRenderable* object) override;
 	void render_renderable_ui();
+	//	Both queues hold raw visual/renderable/element pointers that die with the
+	//	level (or the renderer), so every teardown path drops them unrendered.
+	void drop_ui_queues();
 	// Which of a visual's shader elements to draw with, by distance and phase.
 	// The shared dsgraph calls these by name, so the spelling matches R4's.
 	ShaderElement* rimp_select_sh_static(dxRender_Visual* pVisual, float cdist_sq);
