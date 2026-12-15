@@ -11446,9 +11446,19 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 						//	outside the camera frustum - so it is never skipped.
 						const bool smap_full = !smap || r__vk_smap_dyn_apply == 0;
 						if (smap_full)
+						{
 							apply_object(val_pObject);
-						else if (r__vk_smap_dyn_apply == 1)
-							r5_ros_pump(val_pObject);
+						}
+						else
+						{
+							//	apply_object's first act, kept: the obj_ lanes of
+							//	this element's table and the drawn-object pointer
+							//	(particle tint) must follow the caster, or they
+							//	carry the previous draw's values.
+							RCache.bus_object.apply(val_pObject);
+							if (r__vk_smap_dyn_apply == 1)
+								r5_ros_pump(val_pObject);
+						}
 						if (s_dyn_probe.on)
 							s_dyn_probe.apply_ticks += CPU::QPC() - dyn_apply_t0;
 						const u64 smap_t1 = smap_probe ? CPU::QPC() : 0;
