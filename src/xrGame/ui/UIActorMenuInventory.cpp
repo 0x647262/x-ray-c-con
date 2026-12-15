@@ -567,7 +567,7 @@ void CUIActorMenu::sort_button_callback(CUIWindow* w, void* d)
 	xr_string buttonName = w->WindowName().c_str();
 	int buttonNum = atoi(buttonName.substr(16, 99).c_str());
 
-	if (buttonNum > m_sort_buttons.size())
+	if (buttonNum <= 0 || buttonNum > int(m_sort_buttons.size()))
 		return;
 
 	if (!m_sort_buttons.at(buttonNum - 1)->IsEnabled())
