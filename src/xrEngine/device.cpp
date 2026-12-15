@@ -190,11 +190,6 @@ ENGINE_API void stats_lows_compute(SStatsLows& out)
 }
 
 
-#ifdef STATIC_RENDERER_R5
-// R5's shared void Begin interface cannot return frame readiness.
-extern bool r5_frame_ready();
-#endif
-
 BOOL CRenderDevice::Begin()
 {
 	PROF_EVENT("Render: Begin", PROF_CAT(Rendering));
@@ -222,11 +217,9 @@ BOOL CRenderDevice::Begin()
 
 	m_pRender->Begin();
 
-#ifdef STATIC_RENDERER_R5
 	// Do not run render callbacks without a successfully established frame.
-	if (!r5_frame_ready())
+	if (!m_pRender->IsFrameReady())
 		return FALSE;
-#endif
 
 	FPU::m24r();
 	g_bRendering = true;

@@ -61,6 +61,10 @@ public:
 	virtual void SetCacheXform_prev(Fmatrix& mView, Fmatrix& mProject) = 0;
 	virtual void OnAssetsChanged() = 0;
 
+	//	Valid only after Begin(): false when the backend could not establish a
+	//	frame (e.g. swapchain recreate pending) and render callbacks must be skipped.
+	virtual bool IsFrameReady() const { return true; }
+
 	virtual bool SwitchOutputMonitor(HMONITOR hTargetMon, HWND hWnd, u32 g_screenmode, u32& vidModeW, u32& vidModeH) { return false; }
 };
 

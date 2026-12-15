@@ -95,11 +95,6 @@ bool r5_throttled(u32& next, u32 period_ms)
 	return true;
 }
 
-bool r5_frame_ready()
-{
-	return FrameLoopVK.m_frame_valid;
-}
-
 //////////////////////////////////////////////////////////////////////////
 // render-layer globals referenced by xrEngine/xrGame, normally defined in
 // shared xrRender (xrRender_console.cpp, WallmarksEngine.cpp, ...). Defaults
@@ -4650,6 +4645,8 @@ public:
 	//	any tint shows through. The draw counters, not the clear colour, answer
 	//	the "did anything submit" question.
 	static constexpr float clear_r = 0.f, clear_g = 0.f, clear_b = 0.f;
+
+	bool IsFrameReady() const override { return FrameLoopVK.m_frame_valid; }
 
 	virtual void Begin()
 	{

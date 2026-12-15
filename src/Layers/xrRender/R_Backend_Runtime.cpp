@@ -755,6 +755,13 @@ void CBackend::Invalidate()
 	//	transform setting handlers should be unmapped too.
 	xforms.unmap();
 
+	//	The bus obj_ lanes name constants of the table dropped above, and the
+	//	drawn object belongs to a frame that is over: a particle effect drawn
+	//	before the next apply() must not read it back through object().
+	//	unmap() first so apply(nullptr) only clears the drawn pointer.
+	bus_object.unmap();
+	bus_object.apply(nullptr);
+
 #if defined(USE_DX10) || defined(USE_DX11)
 	m_pInputLayout = NULL;
 	m_PrimitiveTopology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
