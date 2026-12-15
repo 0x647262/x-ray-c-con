@@ -11095,8 +11095,10 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 		//	treating every skeleton like an ordinary hierarchy here, which
 		//	drops R4's distant substitution entirely: full skeletal detail (and
 		//	bone-matrix upload cost) at every distance.
+		//	UI3D icons never substitute: R4 gates this on !get_UI3D() too.
+		const bool ui3d = get_UI3D();
 		BOOL use_lod = FALSE;
-		if (pV->m_lod)
+		if (pV->m_lod && !ui3d)
 		{
 			Fvector Tpos;
 			xform->transform_tiny(Tpos, pV->vis.sphere.P);
@@ -11113,8 +11115,13 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 		else
 		{
 			//	CalculateWallmarks mirrors R4's own gate exactly -
-			//	i_mask[fl_normal], i.e. NOT this shadow-capture phase.
-			if (!smap)
+			//	i_mask[fl_normal], i.e. NOT this shadow-capture phase; a UI3D
+			//	icon is no world surface to mark. An icon's pose is computed
+			//	here, exactly (R4's CalculateBones(TRUE)): nothing else ticks
+			//	the skeleton of a CUI3dStatic model.
+			if (ui3d)
+				pV->CalculateBones(TRUE);
+			else if (!smap)
 				pV->CalculateWallmarks();
 			for (IRenderVisual* rv : pV->children)
 				add_Dynamic(rv, xform);
