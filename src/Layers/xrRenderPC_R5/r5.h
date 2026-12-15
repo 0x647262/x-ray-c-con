@@ -2047,6 +2047,13 @@ public:
 	float o_sun = 0.75f;
 	float o_hemi_cube[6] = {0.540f, 0.809f, 0.538f, 0.540f, 1.f / 255.f, 0.538f};
 
+	//	Shader Bus: apply_object sets this when the object's OWN obj_hotness
+	//	lane value (ShaderBus::object_hotness) replaced the engine hotness, so
+	//	the draw right after it skips the per-material hot-texture test below.
+	//	Consumed (cleared) by the next apply_lmaterial/apply_lmaterial_tracked,
+	//	exactly as dev-mt r4.h's o_hotness_own.
+	bool o_hotness_own = false;
+
 	//	Out of line: IRenderable is only forward-declared here.
 	void apply_object(IRenderable* O);
 
@@ -2153,9 +2160,16 @@ public:
 
 	void apply_lmaterial()
 	{
+		//	Shader Bus obj_ lanes: a material step right after apply_object keeps
+		//	that object's values, any other one restores the lanes' defaults
+		//	(R_bus_object::apply_static; a single branch when the table has no
+		//	obj_ lane). First, like dev-mt r4.h, ahead of every early-out.
+		RCache.bus_object.apply_static();
+		const bool hotness_own = o_hotness_own;
+		o_hotness_own = false;
 		CTexture* T = lmat_base_texture();
 		const float mtl = T ? T->m_material : 0.f;
-		lmat_write(lmat_mtl_w(mtl), T && T->m_is_hot, T && T->m_is_glowing);
+		lmat_write(lmat_mtl_w(mtl), hotness_own || (T && T->m_is_hot), T && T->m_is_glowing);
 		if (RenderDebug::Enabled())
 			lmat_note(T, mtl);
 	}
@@ -2169,10 +2183,20 @@ public:
 	//	input, so it cannot be skipped. Returns TRUE if it wrote.
 	bool apply_lmaterial_tracked(const void* ct, LmatTrack& last)
 	{
+		//	Shader Bus: NOT covered by the elision below. The bus write is
+		//	per material step and depends on R_bus_object's own state (whether
+		//	an object draw just ran, the lane set of the table now bound), none
+		//	of which is among the four inputs the elision keys on, so it runs
+		//	on every call, before the test. It is one branch when the table
+		//	declares no obj_ lane; with lanes it rewrites their defaults, which
+		//	is what a run following an object draw or a table switch needs.
+		RCache.bus_object.apply_static();
+		const bool hotness_own = o_hotness_own;
+		o_hotness_own = false;
 		CTexture* T = lmat_base_texture();
 		const float mtl = T ? T->m_material : 0.f;
 		const float mtl_w = lmat_mtl_w(mtl);
-		const bool hot = T && T->m_is_hot;
+		const bool hot = hotness_own || (T && T->m_is_hot);
 		const bool glow = T && T->m_is_glowing;
 		//	Float compare on purpose: a NaN material never matches and so
 		//	always writes.

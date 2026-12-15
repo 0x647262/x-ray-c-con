@@ -10907,8 +10907,12 @@ IRender_ObjectSpecific* CRender::ros_create(IRenderable*) { return xr_new<CROS_i
 //	and the HUD lamp. Feeding it into o_sun was the standing divergence.
 void CRender::apply_object(IRenderable* O)
 {
+	//	Shader Bus obj_ lanes: first, before every early-out, as dev-mt r4.h does -
+	//	a null or ROS-less object still has to restore the lanes' defaults.
+	RCache.bus_object.apply(O);
 	if (!O || !O->renderable_ROS())
 	{
+		o_hotness_own = false;
 		//	Restore the r5.h defaults rather than early-return: o_hemi, o_sun
 		//	and o_hemi_cube are STICKY - the arm below is the only other writer
 		//	- and every static drawn afterwards reads them through
@@ -10934,7 +10938,11 @@ void CRender::apply_object(IRenderable* O)
 	//	terms. NOT sticky like o_hemi/o_sun/o_hemi_cube above - apply_lmaterial
 	//	clears both on any material the object's own texture did not flag hot/
 	//	glowing, so they never need a restore-on-null-O branch here.
-	RCache.hemi.set_hotness(O->GetHotness(), O->GetTransparency(), 0.f, 0.f);
+	//	obj_hotness (Shader Bus) may replace the engine's value; `hotness` is
+	//	in/out, and the return is true only for the object's own lane value.
+	float hotness = O->GetHotness();
+	o_hotness_own = ShaderBus::object_hotness(O->renderable.bus_values, hotness);
+	RCache.hemi.set_hotness(hotness, O->GetTransparency(), 0.f, 0.f);
 	RCache.hemi.set_glowing(sil_glow_color.x, sil_glow_color.y, sil_glow_color.z, O->GetGlowing());
 }
 
