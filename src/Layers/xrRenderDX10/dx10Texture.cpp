@@ -71,6 +71,100 @@ int get_texture_load_lod(LPCSTR fn)
 		return 2;
 }
 
+//	Paired texture mip/LOD diagnostic (`r__tex_lod`, xrRender_console.cpp): the
+//	ON-DISK facts about the asset behind a logical texture name, before
+//	texture_lod / reduce_lod_texture_list drops anything - i.e. what
+//	CTexture::get_Width()/get_MipLevels() would have reported had the loader
+//	skipped nothing. Header-only: the same D3DX*GetImageInfoFromMemory call
+//	texture_load above already makes, never a create.
+//
+//	File resolution repeats texture_load's probe order deliberately rather than
+//	being factored out of it: that function interleaves resolution with three
+//	creation paths through a goto chain, and the "_bump" arm additionally
+//	depends on ECoreParams switches that change which file a REAL load would
+//	read. Those switches are honoured here for the same reason - a report that
+//	named the shipped normal map while the running process was loading
+//	ed_dummy_bump would be worse than no report.
+//
+//	Resolution here answers only "which file would a real load read", and stops
+//	deliberately short of texture_load's editor stand-in: that loader arm prints
+//	"! Can't find texture" and reads ed_not_existing_texture so SOMETHING binds,
+//	which is load policy, not a fact about this name. The diagnostic returns
+//	FALSE with the out-params untouched instead - quietly, so one command
+//	invocation stays one structured record - and the caller reports n/a rather
+//	than the stand-in's header wearing the requested name. The no-bump dummy
+//	substitution IS reported, because a real load truly reads that file.
+//
+//	out_format is the source DXGI_FORMAT and out_format_known is always TRUE on
+//	this backend, because D3DX hands the format over as part of the same header
+//	read (R5 has no header-only format query - see
+//	VK_TextureRegistry::PeekDDSMips).
+BOOL renderer_texture_source_info(LPCSTR name, u32& out_width, u32& out_height, u32& out_mips,
+                                  u32& out_format, BOOL& out_format_known)
+{
+	string_path fname, fn;
+	xr_strcpy(fname, name);
+	fix_texture_name(fname);
+
+	//	Mirrors texture_load's decision order above EXACTLY, including the
+	//	subtlety that a "_bump" name whose $game_textures$ asset is PRESENT and
+	//	whose no_bump switches are off falls out of the bump arm entirely and
+	//	re-probes $level$/$game_saves$/$game_textures$ like any other name - a
+	//	level-local bump wins there, so a $game_textures$-only probe would name
+	//	the wrong file. `probe` keeps that existence test off `fn`, which must
+	//	still hold whichever probe actually succeeded.
+	//
+	//	This resolver must report the file ITS OWN loader would read, matching
+	//	the no_bump flag handling above, or the returned metadata stops
+	//	describing what texture_load actually loaded.
+	bool resolved = false;
+	string_path probe;
+	const bool is_bump = nullptr != strstr(fname, "_bump");
+	const bool is_bump_companion = nullptr != strstr(fname, "_bump#");
+	LPCSTR dummy_bump = is_bump_companion ? "ed\\ed_dummy_bump#" : "ed\\ed_dummy_bump";
+	if (is_bump && !FS.exist(probe, "$game_textures$", fname, ".dds"))
+		resolved = FS.exist(fn, "$game_textures$", dummy_bump, ".dds"); // _BUMP_from_base
+	else if (is_bump && Core.ParamsData.test(ECoreParams::no_bump_mode2))
+		resolved = FS.exist(fn, "$game_textures$", dummy_bump, ".dds");
+	else if (is_bump && is_bump_companion && Core.ParamsData.test(ECoreParams::no_bump_mode1))
+		resolved = FS.exist(fn, "$game_textures$", dummy_bump, ".dds");
+	else
+	{
+		resolved = FS.exist(fn, "$level$", fname, ".dds");
+		if (!resolved) resolved = FS.exist(fn, "$game_saves$", fname, ".dds");
+		if (!resolved) resolved = FS.exist(fn, "$game_textures$", fname, ".dds");
+		//	No ed_not_existing_texture arm on purpose - see above.
+	}
+	if (!resolved)
+		return FALSE;
+
+	IReader* S = FS.r_open(fn);
+	if (!S)
+		return FALSE;
+
+#ifdef USE_DX11
+	D3DX11_IMAGE_INFO IMG;
+#else
+	D3DX10_IMAGE_INFO IMG;
+#endif
+	ZeroMemory(&IMG, sizeof(IMG));
+#ifdef USE_DX11
+	const HRESULT hr = D3DX11GetImageInfoFromMemory(S->pointer(), S->length(), 0, &IMG, 0);
+#else
+	const HRESULT hr = D3DX10GetImageInfoFromMemory(S->pointer(), S->length(), 0, &IMG, 0);
+#endif
+	FS.r_close(S);
+	if (FAILED(hr))
+		return FALSE;
+
+	out_width = IMG.Width;
+	out_height = IMG.Height;
+	out_mips = IMG.MipLevels;
+	out_format = u32(IMG.Format);
+	out_format_known = TRUE;
+	return TRUE;
+}
+
 u32 calc_texture_size(int lod, u32 mip_cnt, u32 orig_size)
 {
 	if (1 == mip_cnt)

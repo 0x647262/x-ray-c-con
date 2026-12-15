@@ -77,6 +77,17 @@ public:
 	//	shared by both backends reads identically. The pointer is borrowed:
 	//	callers must neither release it nor retain it past their own use.
 	ID3DBaseTexture* surface_get_raw() const { return pSurface; }
+
+	//	The rest of the created surface's own description, for the paired
+	//	texture mip/LOD diagnostic (r__tex_lod, xrRender_console.cpp) - the
+	//	SAME cached D3D_TEXTURE2D_DESC get_Width()/get_Height() above already
+	//	answer from, filled by desc_update() out of ID3DTexture2D::GetDesc
+	//	(dx10SH_Texture.cpp). DX-only on purpose: USE_VK's desc_update
+	//	(vkSH_Texture.cpp) fills Width/Height/MipLevels/ArraySize and never
+	//	Format, so the VK arm of that command reads both mip count and format
+	//	from VK_TextureRegistry::Shape instead of a half-filled desc here.
+	u32									get_MipLevels()	{desc_enshure(); return desc.MipLevels;}
+	u32									get_Format()	{desc_enshure(); return u32(desc.Format);}
 #endif	//	USE_DX10
 
 private:
