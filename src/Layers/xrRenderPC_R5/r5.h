@@ -1714,6 +1714,10 @@ public:
 
 	R5_ShaderOptions o;
 
+	//	Height-map source names Blender_BmmD publishes for terrain blenders; only R4's
+	//	blur blender consumes them, R5 just has to provide the slot.
+	LPCSTR MapTextures[4] = {};
+
 	// Null until the model layer joins; the console dump commands null-check
 	// before dereferencing.
 	CModelPool* Models = nullptr;

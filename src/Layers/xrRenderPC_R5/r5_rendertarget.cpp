@@ -2118,7 +2118,7 @@ BOOL CRenderTarget::Create()
 	//	R4's exact registry aliases/size/format - see rt_ssfx_taa's own header
 	//	comment (r5_rendertarget.h) for the full R4 citation. Unconditional,
 	//	same reasoning as rt_ssfx_volumetric/rt_ssfx_rain.
-	rt_ssfx_taa.create(r2_RT_ssfx_taa, m_width, m_height, D3DFMT_A16B16G16R16F);
+	rt_ssfx_taa.create(r5_RT_ssfx_taa, m_width, m_height, D3DFMT_A16B16G16R16F);
 	rt_ssfx_accum.create(r2_RT_ssfx_accum, m_width, m_height, D3DFMT_A16B16G16R16F);
 	if (!rt_ssfx_taa || !rt_ssfx_accum)
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: SSFX TAA history/scratch unavailable, phase_ssfx_taa will stay idle");

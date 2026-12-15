@@ -242,6 +242,10 @@ public:
 	//	not need a vid_restart to take effect.
 	ref_rt rt_tempzb;
 
+	//	R4 dropped its own r2_RT_ssfx_taa define when it moved to taa_data/pv_frame
+	//	targets; R5 keeps the original registry name for its TAA history.
+	static constexpr LPCSTR r5_RT_ssfx_taa = "$user$ssfx_taa";
+
 	//	R4's exact registry aliases/size/format (r2_types.h: r2_RT_ssfx_taa =
 	//	"$user$ssfx_taa", r2_RT_ssfx_accum = "$user$ssfx_accum";
 	//	r4_rendertarget.cpp's CRenderTarget::CRenderTarget() - both full-res
