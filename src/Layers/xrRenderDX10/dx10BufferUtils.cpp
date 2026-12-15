@@ -1,5 +1,7 @@
 #include "stdafx.h"
 #include "dx10BufferUtils.h"
+#include "../xrRender/RenderDebug.h"
+#include "dx10DebugName.h"
 
 namespace dx10BufferUtils
 {
@@ -18,6 +20,10 @@ namespace dx10BufferUtils
 
 		HRESULT res = HW.pDevice->CreateBuffer(&desc, &subData, ppBuffer);
 		//R_CHK(res);
+#ifdef USE_DX11
+		if (SUCCEEDED(res) && RenderDebug::MarkersEnabled())
+			dx10_set_debug_name(*ppBuffer, bIndexBuffer ? "xr index buffer" : "xr vertex buffer");
+#endif
 		return res;
 	}
 
@@ -42,6 +48,10 @@ namespace dx10BufferUtils
 
 		HRESULT res = HW.pDevice->CreateBuffer( &desc, 0, ppBuffer);
 		//R_CHK(res);
+#ifdef USE_DX11
+		if (SUCCEEDED(res) && RenderDebug::MarkersEnabled())
+			dx10_set_debug_name(*ppBuffer, "xr constant buffer");
+#endif
 		return res;
 	}
 

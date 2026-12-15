@@ -20,6 +20,8 @@
 #include "../xrRenderDX10/dx10ConstantBuffer.h"
 
 #include "../xrRender/ShaderResourceTraits.h"
+#include "../xrRender/RenderDebug.h"
+#include "dx10DebugName.h"
 #include "../../xrEngine/shader_bus.h"
 
 #ifdef USE_DX11
@@ -265,6 +267,10 @@ SVS* CResourceManager::_CreateVS(LPCSTR _name)
 		                                             D3D10_SHADER_PACK_MATRIX_ROW_MAJOR, (void*&)_vs);
 
 		VERIFY(SUCCEEDED(_hr));
+#ifdef USE_DX11
+		if (SUCCEEDED(_hr) && RenderDebug::MarkersEnabled())
+			dx10_set_debug_name(_vs->vs, name);
+#endif
 
 		CHECK_OR_EXIT(
 			!FAILED(_hr),
@@ -406,6 +412,10 @@ SPS* CResourceManager::_CreatePS(LPCSTR _name)
 		                                             D3D10_SHADER_PACK_MATRIX_ROW_MAJOR, (void*&)_ps);
 
 		VERIFY(SUCCEEDED(_hr));
+#ifdef USE_DX11
+		if (SUCCEEDED(_hr) && RenderDebug::MarkersEnabled())
+			dx10_set_debug_name(_ps->ps, name);
+#endif
 
 		CHECK_OR_EXIT(
 			!FAILED(_hr),
@@ -488,6 +498,10 @@ SGS* CResourceManager::_CreateGS(LPCSTR name)
 		                                             c_target, D3D10_SHADER_PACK_MATRIX_ROW_MAJOR, (void*&)_gs);
 
 		VERIFY(SUCCEEDED(_hr));
+#ifdef USE_DX11
+		if (SUCCEEDED(_hr) && RenderDebug::MarkersEnabled())
+			dx10_set_debug_name(_gs->gs, name);
+#endif
 
 		FS.r_close(file);
 

@@ -649,6 +649,9 @@ void dxRenderDeviceRender::End()
     }
 #endif //-USE_DX10
 #if defined(USE_DX11)
+	// -dxvalidate: one drain per frame, a cached-flag test otherwise.
+	if (RenderDebug::ValidationEnabled())
+		RenderDebug::DrainInfoQueue();
 	bus_readback_poll();
 #endif
 	//HRESULT _hr		= HW.pDevice->Present( NULL, NULL, NULL, NULL );
