@@ -220,7 +220,7 @@ How to compile exes:
 2. Download the fork onto your pc
 3. Open Git Bash or terminal in the downloaded folder and run `git submodule update --init --recursive` to pull git submodules
 4. Compile the `src/engine-vs2026.sln` solution with Visual Studio 2026
-5. For batch builds of all release configurations use `src/batch_build.bat`
+5. For batch builds of all release configurations use `src/batch_build.bat`. For the Vulkan renderer (R5), build the `VK|x64` or `VK-AVX2|x64` configuration of `src/engine-vs2026.sln`; the other configurations (`DX11|x64`, `DX11-AVX2|x64`, ...) build the DirectX engines
 6. Install the **Desktop development with C++ workload, MSVC v145 build tools, MFC and ATL libraries for v145, and a Windows 10/11 SDK**
 
 ### Working with Hot Reload feature using VS2026 for quick feedback flow (by lulnope):

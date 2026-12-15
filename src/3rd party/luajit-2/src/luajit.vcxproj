@@ -107,7 +107,6 @@
     </ClCompile>
     <Lib>
       <TargetMachine>MachineX64</TargetMachine>
-      <AdditionalDependencies>lj_vm.obj;%(AdditionalDependencies)</AdditionalDependencies>
     </Lib>
     <!-- Code generation is handled via a CustomBuild on vm_x86.dasc below for incremental builds. -->
     <PreBuildEvent>
