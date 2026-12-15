@@ -385,6 +385,31 @@ void CRender::create()
 	o.sunfilter = Core.ParamsData.test(ECoreParams::sunfilter);
 	o.sunstatic = r2_sun_static;
 	o.advancedpp = r2_advanced_pp;
+
+	//	-dxdebug-gated MIRROR of R5's `VK permutation:` line (r5_stubs.cpp).
+	//	Purpose: R5 pins these two rather than reading the globals, and its own
+	//	probe reports `sunstatic pinned 0 vs engine global 0 (match)`. That
+	//	proves R5's view, NOT R4's - and they are separate processes, so the
+	//	only way to know the two renderers agree is to print R4's side too.
+	//	It matters because `o.sunstatic` selects USE_R2_STATIC_SUN, which in
+	//	the mounted common.h decides whether `xmaterial` is the constant 1/4 or
+	//	L_material.w, and in the mounted deffer_tree_branch_aref_flat.ps
+	//	additionally decides whether `ms` is overwritten by the baked static
+	//	sun (`ms = I.tcdh.w`). Those are DIFFERENT G-buffer channel contracts,
+	//	so a silent disagreement here changes what distant trees write and how
+	//	the combine interprets it. Source (xr_ioc_cmd.cpp:709, 756-757) says
+	//	both should resolve FALSE for renderer_r4/renderer_r5; this records
+	//	that rather than assuming it.
+	//
+	//	Reads only pre-existing values, emits nothing on a default launch, and
+	//	changes no state - permitted diagnostic under the R4-frozen contract.
+	if (Core.ParamsData.test(ECoreParams::dxdebug))
+		DxLog(ELogCategory::Control, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+		    "R4 permutation: sunstatic %d, advancedpp %d (both read live from the engine globals) | "
+		    "USE_R2_STATIC_SUN %s, so xmaterial resolves to %s",
+		    int(!!o.sunstatic), int(!!o.advancedpp),
+		    o.sunstatic ? "defined" : "NOT defined",
+		    o.sunstatic ? "the constant 1/4" : "L_material.w");
 	o.volumetricfog = ps_r2_ls_flags.test(R3FLAG_VOLUMETRIC_SMOKE);
 	o.sjitter = Core.ParamsData.test(ECoreParams::sjitter);
 	o.depth16 = Core.ParamsData.test(ECoreParams::depth16);
@@ -517,26 +542,109 @@ void CRender::create()
         o.ssfx_glass = FS.exist(fn, "$game_shaders$", "r3\\ssfx_glass", ".ps") ? 1 : 0;
     }
 
-    Msg("- Supports SSS UPDATE 24 - MT [ Release ]");
-	Msg("- SSS CORE INSTALLED %i", o.ssfx_core);
-	Msg("- SSS HUD SHADER INSTALLED %i", o.ssfx_hud_raindrops);
-	Msg("- SSS MOTION VECTORS SHADER INSTALLED %i", o.ssfx_motionvectors);
-	Msg("- SSS RAIN SHADER INSTALLED %i", o.ssfx_rain);
-	Msg("- SSS BLOOD SHADER INSTALLED %i", o.ssfx_blood);
-	Msg("- SSS BRANCHES SHADER INSTALLED %i", o.ssfx_branches);
-	Msg("- SSS SSR SHADER INSTALLED %i", o.ssfx_ssr);
-	Msg("- SSS TERRAIN SHADER INSTALLED %i", o.ssfx_terrain);
-	Msg("- SSS VOLUMETRIC SHADER INSTALLED %i", o.ssfx_volumetric);
-	Msg("- SSS WATER SHADER INSTALLED %i", o.ssfx_water);
-    Msg("- SSS ICE SHADER INSTALLED %i", o.ssfx_ice);
-	Msg("- SSS AO SHADER INSTALLED %i", o.ssfx_ao);
-	Msg("- SSS IL SHADER INSTALLED %i", o.ssfx_il);
-	Msg("- SSS SSS SHADER INSTALLED %i", o.ssfx_sss);
-	Msg("- SSS BLOOM SHADER INSTALLED %i", o.ssfx_bloom);
-	Msg("- SSS FOG SHADER INSTALLED %i", o.ssfx_fog);
-	Msg("- SSS GLASS SHADER INSTALLED %i", o.ssfx_glass);
-	Msg("- SSS MOTION BLUR SHADER INSTALLED %i", o.ssfx_motionblur);
-	Msg("- SSS TAA SHADER INSTALLED %i", o.ssfx_taa);
+	//	Routed to the dedicated *-r4-*.log and gated, per the operator's
+	//	standing rule that renderer diagnostics must not reach the main log.
+	//	These twenty lines were unconditional `Msg` before, so they printed on
+	//	every DX launch whether or not anyone was capturing.
+	//
+	//	They are KEPT rather than deleted because this block is the only place
+	//	R4's SSFX capability set is observable, and one of its fields is
+	//	load-bearing for a live investigation: `ssfx_branches` is the gate in
+	//	the shared Blender_tree.cpp (`oBlend.value && RImplementation.o
+	//	.ssfx_branches`) that swaps a tree to the `tree_branch` variant, whose
+	//	pixel shader hardcodes the flora G-buffer sentinel where the plain
+	//	variant writes `ms = xmaterial`. R5 prints its own half of this census
+	//	from r5_stubs.cpp, so the two are diffable.
+	//
+	//	Message text is unchanged line-for-line so any existing grep still
+	//	matches; only the sink and the gate changed. Logging-only - no render
+	//	state, resource, constant or draw-call semantics are touched, which is
+	//	what the R4-frozen contract permits.
+	if (Core.ParamsData.test(ECoreParams::dxdebug))
+	{
+		const ERendererLogVisibility vis = ERendererLogVisibility::DedicatedOnly;
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "Supports SSS UPDATE 24 - MT [ Release ]");
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "SSS CORE INSTALLED %i", o.ssfx_core);
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "SSS HUD SHADER INSTALLED %i", o.ssfx_hud_raindrops);
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "SSS MOTION VECTORS SHADER INSTALLED %i", o.ssfx_motionvectors);
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "SSS RAIN SHADER INSTALLED %i", o.ssfx_rain);
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "SSS BLOOD SHADER INSTALLED %i", o.ssfx_blood);
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "SSS BRANCHES SHADER INSTALLED %i", o.ssfx_branches);
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "SSS SSR SHADER INSTALLED %i", o.ssfx_ssr);
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "SSS TERRAIN SHADER INSTALLED %i", o.ssfx_terrain);
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "SSS VOLUMETRIC SHADER INSTALLED %i", o.ssfx_volumetric);
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "SSS WATER SHADER INSTALLED %i", o.ssfx_water);
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "SSS ICE SHADER INSTALLED %i", o.ssfx_ice);
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "SSS AO SHADER INSTALLED %i", o.ssfx_ao);
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "SSS IL SHADER INSTALLED %i", o.ssfx_il);
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "SSS SSS SHADER INSTALLED %i", o.ssfx_sss);
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "SSS BLOOM SHADER INSTALLED %i", o.ssfx_bloom);
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "SSS FOG SHADER INSTALLED %i", o.ssfx_fog);
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "SSS GLASS SHADER INSTALLED %i", o.ssfx_glass);
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "SSS MOTION BLUR SHADER INSTALLED %i", o.ssfx_motionblur);
+		DxLog(ELogCategory::Device, ELogSeverity::Info, vis, "SSS TAA SHADER INSTALLED %i", o.ssfx_taa);
+	}
+
+	//	VendorPolicy capture gate, R4's half. The vendor-driven shader options
+	//	above all resolve silently: an Intel part, an AMD part whose console
+	//	settings sit below the threshold, and an explicit r3_minmax_sm override
+	//	all leave o.dx10_minmax_sm at OFF, and nothing in the log says which.
+	//	Effective decisions plus their reason only - no raw caps dump.
+	//	Once per process: create() runs once.
+	//
+	//	Named "vendor", NOT "caps": "caps" is already the device/swapchain lane
+	//	on both sides - "R4 caps:" in CHW::CreateDevice (xrRenderDX10/dx10HW.cpp)
+	//	and "VK caps:" in VK_HW::CreateSwapchain (xrRenderVK/vkHW.cpp), reporting
+	//	vram, hdr, vsync, tearing and swapchain format. Those answer a different
+	//	question, and the adapter identity this record would otherwise have to
+	//	repeat already rides on "R4 context:" in that same dx10HW.cpp block.
+	//
+	//	The first four fields are the paired set: same names, same order as
+	//	R5's "VK vendor:" line (r5_stubs.cpp) behind -vkdebug. The depth field
+	//	after them is renderer-specific and named so: this is the SHADOW-MAP
+	//	format, picked per vendor here, where R5 pins one device-verified
+	//	depth-stencil format for the whole renderer instead.
+	if (Core.ParamsData.test(ECoreParams::dxdebug))
+	{
+		const bool vendor_amd = (HW.Caps.id_vendor == 0x1002);
+		const bool vendor_nvidia = (HW.Caps.id_vendor == 0x10DE);
+
+		LPCSTR minmax_name = (MMSM_AUTO == o.dx10_minmax_sm)         ? "auto"
+		                     : (MMSM_AUTODETECT == o.dx10_minmax_sm) ? "autodetect"
+		                     : (MMSM_ON == o.dx10_minmax_sm)         ? "on"
+		                                                             : "off";
+		LPCSTR minmax_why;
+		if (MMSM_AUTODETECT != ps_r3_minmax_sm)
+			minmax_why = "forced by r3_minmax_sm, no vendor arm consulted";
+		else if (!vendor_amd && !vendor_nvidia)
+			minmax_why = "no vendor arm - neither AMD nor NVIDIA";
+		else if (MMSM_AUTO == o.dx10_minmax_sm)
+			minmax_why = "amd, r2_sun_quality>=3";
+		else if (MMSM_AUTODETECT == o.dx10_minmax_sm)
+			minmax_why = "r2_sunshafts_quality>=2, screen-area gated per frame";
+		else
+			minmax_why = "vendor arm present but console settings below threshold";
+
+		DxLog(ELogCategory::Control, ELogSeverity::Info,
+		    ERendererLogVisibility::DedicatedOnly,
+		    "R4 vendor: vendor=%04X class=%s | minmax_sm=%s (%s) | hbao_vectorized=%d (%s)"
+		    " | vendor_define=%s | r4_smap_fmt=%s (%s)",
+		    u32(HW.Caps.id_vendor),
+		    vendor_amd          ? "amd"
+		    : vendor_nvidia     ? "nvidia"
+		    : (0x8086 == HW.Caps.id_vendor) ? "intel"
+		                                    : "other",
+		    minmax_name, minmax_why,
+		    o.hbao_vectorized ? 1 : 0,
+		    !o.ssao_hbao          ? "hbao not requested"
+		    : o.hbao_vectorized   ? "amd, per-subsample hbao path"
+		                          : "hbao on, scalar path on this vendor",
+		    vendor_amd ? "INT_RENDER_AMD" : vendor_nvidia ? "INT_RENDER_NVIDIA" : "none",
+		    (D3DFMT_D32F_LOCKABLE == o.HW_smap_FORMAT) ? "D32F" : "D24X8",
+		    (D3DFMT_D32F_LOCKABLE == o.HW_smap_FORMAT)
+		        ? "amd, d32f sampling is faster on dx10+"
+		        : "d24x8 - the dx11 default on this vendor");
+	}
 
     for (int iter = 0; iter < 72; iter++)
     {
@@ -689,6 +797,30 @@ void CRender::OnFrame()
 	for (light* L : v_all_lights_dque)
 		xr_delete(L);
 	v_all_lights_dque.clear();
+
+	// Cross-renderer visual accounting behind -dxdebug. Wall-clock throttled,
+	// same four fields and field order as R5's copy (r5.cpp).
+	//
+	// The pair stops at "queued" on purpose. R5 continues with a static
+	// buffer-pool census (HWVK.StaticBufferStats) that has no DirectX
+	// counterpart at all - D3D11 visual buffers are refcounted per visual and
+	// never pooled - and this line used to fill that slot with the literal
+	// text "buffers n/a live, n/a retired | drain on". Placeholders under a
+	// shared label read as measurements; R5 now names those fields as its own
+	// instead, and R4 simply does not carry them.
+	if (Core.ParamsData.test(ECoreParams::dxdebug))
+	{
+		static u32 logged = 0;
+		if (logged + 1000 < Device.dwTimeGlobal)
+		{
+			logged = Device.dwTimeGlobal;
+			u32 base, registered, pooled, queued;
+			Models->visual_counts(base, registered, pooled, queued);
+			DxLog(ELogCategory::Stats, ELogSeverity::Info,
+			    ERendererLogVisibility::DedicatedOnly,
+			    "R4 visuals: %u base, %u reg, %u pool, %u queued", base, registered, pooled, queued);
+		}
+	}
 
 	if (Details)
 		g_pGamePersistent->GrassBendersUpdateAnimations();

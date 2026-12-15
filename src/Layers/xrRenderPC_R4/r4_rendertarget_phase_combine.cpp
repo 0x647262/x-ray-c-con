@@ -474,6 +474,29 @@ void CRenderTarget::phase_combine()
 		RCache.set_ColorWriteEnable();
 		//	TODO: DX10: CHeck this!
 		//g_pGamePersistent->Environment().RenderClouds	();
+		// Sample before render_forward consumes the sorted lists; -dxdebug
+		// keeps this parity probe out of normal runs.
+		if (Core.ParamsData.test(ECoreParams::dxdebug))
+		{
+			static u32 distort_next = 0;
+			if (Device.dwTimeGlobal >= distort_next)
+			{
+				distort_next = Device.dwTimeGlobal + 1000;
+				auto& G = RImplementation.GMBase.RGraph;
+				const u32 n = (u32)(G.mapStaticSorted.Distort.size() +
+				                    G.mapDynamicSorted.Distort.size() +
+				                    G.mapHUDSorted.Distort.size());
+				//	R5 counts the blended geometry it holds back for its forward
+				//	pass; R4's equivalent is the strict back-to-front sorted lists.
+				const u32 fwd = (u32)(G.mapStaticSorted.Sorted.size() +
+				                      G.mapDynamicSorted.Sorted.size() +
+				                      G.mapHUDSorted.Sorted.size());
+				DxLog(ELogCategory::Stats, ELogSeverity::Info,
+				    ERendererLogVisibility::MainAndDedicated,
+				    "R4 distort: %u elements | %u forward blended | def_distort 0.0500 | neutral 0.4980 | guard on",
+				    n, fwd);
+			}
+		}
 		RImplementation.render_forward();
 		if (g_pGamePersistent) g_pGamePersistent->OnRenderPPUI_main(); // PP-UI
 	}
@@ -542,6 +565,7 @@ void CRenderTarget::phase_combine()
 			RCache.set_Stencil(FALSE);
 			RCache.set_ColorWriteEnable();
 			//CHK_DX(HW.pDevice->Clear	( 0L, NULL, D3DCLEAR_TARGET, color_rgba(127,127,0,127), 1.0f, 0L));
+
 			RImplementation.GMBase.r_dsgraph_render_distort();
 			if (g_pGamePersistent) g_pGamePersistent->OnRenderPPUI_PP(); // PP-UI
 		}
@@ -580,6 +604,12 @@ void CRenderTarget::phase_combine()
 		PIX_EVENT(phase_ssfx_motion_blur);
 		phase_ssfx_motion_blur();
 	}
+
+	//	ssfx_produced/svp_cleared feed the "R4 bloom source:" record at the combine_2
+	//	draw below - the SSFX pyramid is produced in the SSS path, so which producer
+	//	actually filled it has to travel that far.
+	bool ssfx_produced = false;
+	bool svp_cleared = false;
 
     // Vanilla Path -------------------------------------------
     if (!RImplementation.o.ssfx_core)
@@ -779,9 +809,13 @@ void CRenderTarget::phase_combine()
                 {
                     PIX_EVENT(SSFX_BLOOM);
                     phase_ssfx_bloom();
+                    ssfx_produced = true;
                 }
                 else
+                {
                     HW.pContext->ClearRenderTargetView(rt_ssfx_bloom1->pRT, ColorRGBA);
+                    svp_cleared = true;
+                }
             }
 
             Device.dwWidth = Device.Target_Width;
@@ -908,17 +942,96 @@ void CRenderTarget::phase_combine()
 
 
 		// Draw COLOR
-		if (!RImplementation.o.dx10_msaa)
+		//	Same four-way index this pass has always used - look at
+		//	blender_combine.cpp. Hoisted into a local so the bloom record below
+		//	can read the reflection of the element this draw actually binds;
+		//	the index arithmetic and the bind itself are unchanged.
+		const bool aa_arm = !!ps_r2_ls_flags.test(R2FLAG_AA);
+		const int combine_idx = aa_arm ? (bDistort ? 3 : 1) : (bDistort ? 4 : 2);
+		ref_selement& combine_e = RImplementation.o.dx10_msaa
+			                          ? s_combine_msaa[0]->E[combine_idx]
+			                          : s_combine->E[combine_idx];
+		RCache.set_Element(combine_e);
+		//	BloomConsume capture gate, R4's half. Emitted HERE, at the draw that
+		//	consumes bloom, because o.ssfx_bloom alone only proves
+		//	r3\ssfx_bloom.ps is on disk (r4.cpp's FS.exist probe).
+		//
+		//	ssfx_bound/core_bound are the COMPILED reflection of the element
+		//	just bound: blender_combine.cpp registers s_ssfx_bloom and s_bloom
+		//	on every combine_2 variant, but a name the shader body never samples
+		//	is absent from the constant table and never reaches a slot. That is
+		//	what decides whether the SSFX-patched combine_2_naa.ps's
+		//	`#ifdef SSFX_BLOOM` arm actually compiled in - the engine emits no
+		//	such define itself. The AA arm (combine_2_aa.ps) ships no SSFX
+		//	override in this corpus, so it reads core bloom regardless.
+		//
+		//	Field names/order paired with R5's "VK bloom source:" record
+		//	(r5_rendertarget.cpp, CRenderTarget::phase_combine_final). Named
+		//	"bloom source", NOT "bloom": R5 already spends "VK bloom:" on the
+		//	legacy core chain's setup lines, so the pair takes the longer name on
+		//	both sides rather than colliding on one.
+		//
+		//	On-change only, rate-limited to 1 Hz: a steady frame says nothing, a
+		//	flapping one cannot outrun the throttle, and no change is lost - the
+		//	cached word advances only on an emit.
+		if (Core.ParamsData.test(ECoreParams::dxdebug))
 		{
-			if (ps_r2_ls_flags.test(R2FLAG_AA)) RCache.set_Element(s_combine->E[bDistort ? 3 : 1]);
-				// look at blender_combine.cpp
-			else RCache.set_Element(s_combine->E[bDistort ? 4 : 2]); // look at blender_combine.cpp
-		}
-		else
-		{
-			if (ps_r2_ls_flags.test(R2FLAG_AA)) RCache.set_Element(s_combine_msaa[0]->E[bDistort ? 3 : 1]);
-				// look at blender_combine.cpp
-			else RCache.set_Element(s_combine_msaa[0]->E[bDistort ? 4 : 2]); // look at blender_combine.cpp
+			enum
+			{
+				reason_clean = 0,
+				reason_svp_cleared,
+				reason_shader_absent,
+				reason_aa_arm,
+				reason_not_sampled,
+				reason_no_bloom_sampled,
+			};
+			static LPCSTR const reason_text[] = {
+				"",
+				"svp frame cleared the pyramid",
+				"r3\\ssfx_bloom.ps absent - core producer owns bloom",
+				"r2_aa arm ships no ssfx source",
+				"s_ssfx_bloom absent from the compiled combine_2 reflection",
+				"neither bloom source reaches this element",
+			};
+
+			R_constant_table* ct = combine_e->passes[0]->constants._get();
+			const bool ssfx_bound = ct && ct->get("s_ssfx_bloom") != nullptr;
+			const bool core_bound = ct && ct->get("s_bloom") != nullptr;
+			const bool ssfx_ready = RImplementation.o.ssfx_bloom && rt_ssfx_bloom1;
+
+			LPCSTR owner = "none";
+			u32 reason = reason_clean;
+			if (ssfx_ready && ssfx_bound && !aa_arm)
+			{
+				owner = "ssfx";
+				if (svp_cleared)
+					reason = reason_svp_cleared;
+			}
+			else if (!core_bound)
+				reason = reason_no_bloom_sampled;
+			else
+			{
+				owner = "core";
+				reason = !RImplementation.o.ssfx_bloom ? reason_shader_absent
+				       : aa_arm                        ? reason_aa_arm
+				                                       : reason_not_sampled;
+			}
+
+			const u32 state = (reason << 5) | (aa_arm ? 1u : 0u) | (ssfx_ready ? 2u : 0u) |
+				(ssfx_bound ? 4u : 0u) | (ssfx_produced ? 8u : 0u) | (core_bound ? 16u : 0u);
+			static u32 s_bloom_state = 0xFFFFFFFFu;
+			static u32 s_bloom_logged = 0;
+			if (state != s_bloom_state && s_bloom_logged + 1000 < Device.dwTimeGlobal)
+			{
+				s_bloom_state = state;
+				s_bloom_logged = Device.dwTimeGlobal;
+				DxLog(ELogCategory::Stats, ELogSeverity::Info,
+				    ERendererLogVisibility::DedicatedOnly,
+				    "R4 bloom source: owner=%s arm=%s ssfx_ready=%d ssfx_bound=%d ssfx_produced=%d"
+				    " core_bound=%d reason=\"%s\"",
+				    owner, aa_arm ? "aa" : "naa", ssfx_ready ? 1 : 0, ssfx_bound ? 1 : 0,
+				    ssfx_produced ? 1 : 0, core_bound ? 1 : 0, reason_text[reason]);
+			}
 		}
 		RCache.set_c("e_barrier", ps_r2_aa_barier.x, ps_r2_aa_barier.y, ps_r2_aa_barier.z, 0);
 		RCache.set_c("e_weights", ps_r2_aa_weight.x, ps_r2_aa_weight.y, ps_r2_aa_weight.z, 0);

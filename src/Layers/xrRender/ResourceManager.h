@@ -127,6 +127,22 @@ public:
 	CTexture* _FindTexture(LPCSTR Name);
 	void _DeleteTexture(const CTexture* T);
 
+	//	RES-01 automatic controller (vkResidency.cpp, USE_VK): a bounded,
+	//	cursor-resumed batch of STRONG refs into `out`, snapshotted under
+	//	creationGuard exactly like EvictStalledTextures' own cursor/batch
+	//	walk (ResourceManager.cpp) - held only long enough to copy pointers
+	//	and AddRef them (ref_texture's constructor), never across whatever
+	//	the caller does with the batch afterward. This is deliberately NOT
+	//	EvictStalledTextures' pattern of holding the lock across real work
+	//	(Unload() calls): the automatic controller's per-texture policy
+	//	reads and its residency admission (its own lock, its own PPL task
+	//	enqueue) must run with creationGuard released, so a scan/rank/admit
+	//	pass never blocks concurrent _CreateTexture/_DeleteTexture for its
+	//	duration. `cursor` persists across calls (caller-owned, e.g. a
+	//	function-local static) so repeated bounded batches eventually cover
+	//	every live texture without one unbounded scan.
+	void SnapshotTextures(shared_str& cursor, u32 batch_size, xr_vector<ref_texture>& out);
+
 	CMatrix* _CreateMatrix(LPCSTR Name);
 	void _DeleteMatrix(const CMatrix* M);
 

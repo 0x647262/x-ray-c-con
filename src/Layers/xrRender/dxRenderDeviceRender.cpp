@@ -591,6 +591,37 @@ void dxRenderDeviceRender::End()
 	PROF_TAG("draws", RCache.stat.calls);
 	PROF_TAG("polys", RCache.stat.polys);
 	RCache.OnFrameEnd();
+
+	// Per-frame DirectX detail census; -dxdebug keeps normal runs quiet.
+	// Paired with R5's copy (r5_stubs.cpp), down to the cadence: wall clock,
+	// never a frame count. A frame-count pulse stretches with the framerate,
+	// so a 600-frame gate is ten seconds on a fast DX11 run and well over a
+	// minute on an instrumented Vulkan one - the two logs then sample
+	// different parts of the session and cannot be compared at all.
+	//
+	// The last field is the DECOMPRESSION queue, not a visible count:
+	// cache_task holds slots not yet unpacked, so it reads zero whenever the
+	// cache is warm, which is almost always. It used to print as "slots
+	// visible" here - self-contradictory next to a non-zero dip count, and
+	// not the same quantity R5 was reporting under the identical label.
+#if RENDER == R_R4
+	if (Core.ParamsData.test(ECoreParams::dxdebug))
+	{
+		static u32 next_pulse = 0;
+		if (Device.dwTimeGlobal >= next_pulse)
+		{
+			next_pulse = Device.dwTimeGlobal + 10000;
+			const bool has_details = RImplementation.Details && RImplementation.Details->dtSlots;
+			DxLog(ELogCategory::Stats, ELogSeverity::Info,
+			    ERendererLogVisibility::DedicatedOnly,
+			    "R4 details: %u dips, %u verts | batch %u | %u slots awaiting unpack | reset yes",
+			    RCache.stat.r.s_details.dips,
+			    RCache.stat.r.s_details.verts,
+			    has_details ? RImplementation.Details->hw_BatchSize : 0u,
+			    has_details ? u32(RImplementation.Details->cache_task.size()) : 0u);
+		}
+	}
+#endif
 	Memory.dbg_check();
 
 	{

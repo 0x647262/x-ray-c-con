@@ -180,11 +180,13 @@ void CRender::render_lights(light_Package& LP)
 						RCache.set_xform_project(L->X.S.project);
 						L->GMLight.r_dsgraph_render_static(0, false);
 						L->GMLight.r_dsgraph_render_dynamic(0, true);
+						bool torch_detail_drawn = false;
 						if (Details && Details->dtSlots && check_grass_shadow(L, ViewBase) && L->flags.bShadow && !decorative_light)
 						{
 							Details->fade_distance = -1; // Use light position to calc "fade"
 							Details->light_position.set(L->position);
 							Details->hw_Render(L);
+							torch_detail_drawn = true;
 						}
 					
 						L->X.S.transluent = FALSE;
@@ -198,7 +200,49 @@ void CRender::render_lights(light_Package& LP)
 					
 							L->GMLight.r_dsgraph_render_sorted();			// strict-sorted geoms
 						}
+
+						//	Paired torch evidence lane - user-requested, R5
+						//	side is the matching VkLog in xrRenderPC_R5/
+						//	r5_rendertarget.cpp's phase_accumulate spot walk.
+						//	R4-only (#if guard): this file is shared across
+						//	R2/R3/R4, and DxLog/ECoreParams::dxdebug/RGraph's
+						//	priority-bucket split are R4 shapes this port
+						//	targets - R2/R3 builds must not see this call.
+						//	complete=1/degraded=0 unconditionally: R4 has no
+						//	per-frame ring budget to truncate a walk against
+						//	(this file's own r_dsgraph_capture_static/
+						//	_dynamic calls run to completion every time),
+						//	the documented R4/R5 divergence render_smap_
+						//	static_cached's own comment (r5.cpp) already
+						//	cites for the opposite direction. cookie='n/a':
+						//	`light` stores no cookie NAME, only the compiled
+						//	ref_shader (s_spot) - nothing to read a string
+						//	from without inventing a field.
+#if RENDER==R_R4
+						if (L->sss_is_playerlight && Core.ParamsData.test(ECoreParams::dxdebug))
+						{
+							static u32 s_torch_logged = 0;
+							if (s_torch_logged + 1000 < Device.dwTimeGlobal)
+							{
+								s_torch_logged = Device.dwTimeGlobal;
+								const u32 static_n = u32(L->GMLight.RGraph.mapStaticPasses[0][0].size() +
+								    L->GMLight.RGraph.mapStaticPasses[1][0].size());
+								const u32 dynamic_n = u32(L->GMLight.RGraph.mapDynamicPasses[0][0].size() +
+								    L->GMLight.RGraph.mapDynamicPasses[1][0].size());
+								DxLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+								    "R4 torch: active=1 type=spot shadowed=1 range=%.2f cone=%.1f virtual_size=%.3f "
+								    "cookie=n/a pos=(%.2f %.2f %.2f) dir=(%.3f %.3f %.3f) right=(%.3f %.3f %.3f) "
+								    "smap_size=%u static=%u dyn=%u detail=%d complete=1 degraded=0",
+								    L->range, rad2deg(L->cone), L->virtual_size,
+								    L->position.x, L->position.y, L->position.z,
+								    L->direction.x, L->direction.y, L->direction.z,
+								    L->right.x, L->right.y, L->right.z,
+								    L->X.S.size, static_n, dynamic_n, torch_detail_drawn ? 1 : 0);
+							}
+						}
+#endif
 					}
+
 					else if (L->flags.bVolumetric && ps_r2_ls_flags.test(R2FLAG_VOLUMETRIC_LIGHTS))
 					{
 						L_spot_s.push_back(L);

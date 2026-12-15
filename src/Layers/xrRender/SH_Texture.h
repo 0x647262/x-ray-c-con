@@ -67,6 +67,16 @@ public:
 #if defined(USE_DX10) || defined(USE_DX11)
 	ID3DShaderResourceView*				get_SRView() {return m_pSRView;}
 	void								view_set(ID3DBaseTexture* surf, ID3DShaderResourceView* view);
+
+	//	Raw handle, no reference taken, no loading wait and - unlike the
+	//	balanced surface_get() - no staging promotion: a caller that only needs
+	//	to interrogate the surface's own identity or resource dimension must
+	//	not be the reason ProcessStaging() runs a CopyResource and republishes
+	//	the surface (surface_set, which recreates the SRV). Deliberately the
+	//	same name and shape as the Vulkan backend's accessor, so a caller
+	//	shared by both backends reads identically. The pointer is borrowed:
+	//	callers must neither release it nor retain it past their own use.
+	ID3DBaseTexture* surface_get_raw() const { return pSurface; }
 #endif	//	USE_DX10
 
 private:

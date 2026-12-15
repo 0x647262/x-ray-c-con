@@ -89,6 +89,8 @@ public:
 	void dump();
 
 	void memory_stats(u32& vb_mem_video, u32& vb_mem_system, u32& ib_mem_video, u32& ib_mem_system);
+	// -dxdebug census: base models, registered, pooled (inactive) and queued-for-delete visuals.
+	void visual_counts(u32& base, u32& registered, u32& pooled, u32& queued_for_delete);
 #ifdef _EDITOR
 	void					OnDeviceDestroy		();
 	void 					Render				(dxRender_Visual* m_pVisual, const Fmatrix& mTransform, int priority, bool strictB2F, float m_fLOD);
