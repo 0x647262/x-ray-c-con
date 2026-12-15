@@ -65,6 +65,59 @@ static BOOL bException = FALSE;
 
 XRCORE_API xrDebug Debug;
 
+bool xrDebug::AddCrashHandler(crashhandler* _handler)
+{
+	if (_handler == nullptr)
+		return false;
+
+	for (u32 i = 0; i < kMaxCrashHandlers; ++i)
+	{
+		if (handlers[i] == _handler)
+			return true;
+	}
+	for (u32 i = 1; i < kMaxCrashHandlers; ++i)
+	{
+		if (handlers[i] == nullptr)
+		{
+			handlers[i] = _handler;
+			return true;
+		}
+	}
+	return false;
+}
+
+void xrDebug::RemoveCrashHandler(crashhandler* _handler)
+{
+	if (_handler == nullptr)
+		return;
+
+	// Slot 0 belongs to set_crashhandler().
+	for (u32 i = 1; i < kMaxCrashHandlers; ++i)
+	{
+		if (handlers[i] == _handler)
+			handlers[i] = nullptr;
+	}
+}
+
+void xrDebug::invoke_crashhandlers()
+{
+	for (u32 i = 0; i < kMaxCrashHandlers; ++i)
+	{
+		crashhandler* h = handlers[i];
+		if (h == nullptr)
+			continue;
+
+		// If a handler itself faults, the unhandled-exception filter re-enters
+		// here with its busy flag still set: skip it (no infinite recursion)
+		// and still run the remaining slots.
+		if (InterlockedCompareExchange(&handler_busy[i], 1, 0) != 0)
+			continue;
+
+		h();
+		InterlockedExchange(&handler_busy[i], 0);
+	}
+}
+
 static bool error_after_dialog = false;
 
 namespace crash_saving
@@ -269,10 +322,9 @@ void xrDebug::backend(const char* expression, const char* description, const cha
 	buffer += xr_sprintf(buffer, sizeof(assertion_info) - u32(buffer - &assertion_info[0]),
 	                     "%sPress OK to abort execution%s", endline, endline);
 
-	if (handler)
-		handler();
+	invoke_crashhandlers();
 
-	xrLogger::FlushLog();
+	xrLogger::FlushLogSync();
 
     if (IsDebuggerPresent())
         DebugBreak();
@@ -318,8 +370,7 @@ void xrDebug::backend(const char* expression, const char* description, const cha
     buffer += xr_sprintf(buffer, sizeof(assertion_info) - u32(buffer - &assertion_info[0]), "Press CONTINUE to continue execution and ignore all the errors of this type%s%s", endline, endline);
 #endif // USE_OWN_ERROR_MESSAGE_WINDOW
 
-    if (handler)
-        handler();
+    invoke_crashhandlers();
 
     if (get_on_dialog())
         get_on_dialog() (true);
@@ -811,8 +862,7 @@ LONG WINAPI UnhandledFilter(_EXCEPTION_POINTERS* pExceptionInfo)
 	//    BuildStackTrace(pExceptionInfo);
 	*pExceptionInfo->ContextRecord = save;
 
-    if (Debug.get_crashhandler())
-        Debug.get_crashhandler()();
+    Debug.invoke_crashhandlers();
 
 	if (shared_str_initialized)
 		Msg("stack trace:\n");
@@ -854,7 +904,7 @@ LONG WINAPI UnhandledFilter(_EXCEPTION_POINTERS* pExceptionInfo)
 	}
 	//return EXCEPTION_CONTINUE_EXECUTION;
 
-    xrLogger::FlushLog();
+    xrLogger::FlushLogSync();
 
 # ifdef USE_OWN_MINI_DUMP
 	save_mini_dump(pExceptionInfo);
@@ -982,7 +1032,7 @@ static void __cdecl def_new_handler()
 
 void xrDebug::_initialize (const bool& dedicated)
 {
-    handler = 0;
+    handlers[0] = 0;
     m_on_dialog = 0;
     std::set_new_handler (def_new_handler); // exception-handler for 'out of memory' condition
     // ::SetUnhandledExceptionFilter (UnhandledFilter); // exception handler to all "unhandled" exceptions
