@@ -52,6 +52,7 @@ dx10StateCache<IDeviceState, StateDecs>
 	{
 		StateRecord rec;
 		rec.m_crc = crc;
+		rec.m_desc = desc;
 		CreateState(desc, &rec.m_pState);
 		pResult = rec.m_pState;
 		m_StateArray.push_back(rec);
@@ -70,10 +71,8 @@ dx10StateCache<IDeviceState, StateDecs>
 	{
 		if (m_StateArray[i].m_crc == StateCRC)
 		{
-			StateDecs descCandidate;
-			m_StateArray[i].m_pState->GetDesc(&descCandidate);
-			//if ( !memcmp(&descCandidate, &desc, sizeof(desc)) )
-			if (descCandidate == desc)
+			//	Compare the stored description: no GetDesc() COM call per candidate
+			if (m_StateArray[i].m_desc == desc)
 				//break;
 				//	TEST
 			{

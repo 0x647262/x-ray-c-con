@@ -26,9 +26,19 @@ dx10State* dx10State::Create(SimulatorStates& state_code)
 
 	state_code.UpdateState(*pState);
 
-	pState->m_pRasterizerState = RSManager.GetState(state_code);
-	pState->m_pDepthStencilState = DSSManager.GetState(state_code);
-	pState->m_pBlendState = BSManager.GetState(state_code);
+	//	Same as GetState(state_code), but keeps the validated desc GetState
+	//	leaves in place.
+	dx10StateUtils::ResetDescription(pState->m_RDesc);
+	state_code.UpdateDesc(pState->m_RDesc);
+	pState->m_pRasterizerState = RSManager.GetState(pState->m_RDesc);
+
+	dx10StateUtils::ResetDescription(pState->m_DSDesc);
+	state_code.UpdateDesc(pState->m_DSDesc);
+	pState->m_pDepthStencilState = DSSManager.GetState(pState->m_DSDesc);
+
+	dx10StateUtils::ResetDescription(pState->m_BDesc);
+	state_code.UpdateDesc(pState->m_BDesc);
+	pState->m_pBlendState = BSManager.GetState(pState->m_BDesc);
 	//ID3DxxDevice::CreateSamplerState
 
 	//	Create samplers here
@@ -50,13 +60,13 @@ dx10State* dx10State::Create(SimulatorStates& state_code)
 HRESULT dx10State::Apply()
 {
 	VERIFY(m_pRasterizerState);
-	StateManager.SetRasterizerState(m_pRasterizerState);
+	StateManager.SetRasterizerState(m_pRasterizerState, &m_RDesc);
 	VERIFY(m_pDepthStencilState);
-	StateManager.SetDepthStencilState(m_pDepthStencilState);
+	StateManager.SetDepthStencilState(m_pDepthStencilState, &m_DSDesc);
 	if (m_uiStencilRef != -1)
 		StateManager.SetStencilRef(m_uiStencilRef);
 	VERIFY(m_pBlendState);
-	StateManager.SetBlendState(m_pBlendState);
+	StateManager.SetBlendState(m_pBlendState, &m_BDesc);
 	StateManager.SetAlphaRef(m_uiAlphaRef);
 
 	SSManager.GSApplySamplers(m_GSSamplers);

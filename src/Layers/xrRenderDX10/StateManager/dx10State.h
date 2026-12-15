@@ -36,6 +36,12 @@ private:
 	ID3DDepthStencilState* m_pDepthStencilState; //	Weak link
 	ID3DBlendState* m_pBlendState; //	Weak link
 
+	//	The validated descriptions the three objects above were created from,
+	//	handed to dx10StateManager so it never has to GetDesc() them.
+	D3D_RASTERIZER_DESC m_RDesc;
+	D3D_DEPTH_STENCIL_DESC m_DSDesc;
+	D3D_BLEND_DESC m_BDesc;
+
 	tSamplerHArray m_VSSamplers;
 	tSamplerHArray m_PSSamplers;
 	tSamplerHArray m_GSSamplers;

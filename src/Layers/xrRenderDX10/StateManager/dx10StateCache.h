@@ -25,6 +25,7 @@ private:
 	struct StateRecord
 	{
 		u32 m_crc;
+		StateDecs m_desc; //	validated description the object was created from
 		IDeviceState* m_pState;
 	};
 
