@@ -3374,6 +3374,33 @@ public:
 	virtual void add_Static(IRenderVisual*, CFrustum&, u32) {}
 	virtual void add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform);
 	virtual void set_Object(IRenderable* O = nullptr);
+
+	//	3D UI icons (xrGame's CUI3dStatic). There is no separate icon graph: the
+	//	renderer is its own UI3D graph, and add_Dynamic diverts into
+	//	m_ui3d_queue while get_UI3D() is set, so nothing reaches the bound
+	//	target under the world camera. RenderUI3DDirect draws and empties it.
+	struct Ui3dIcon
+	{
+		dxRender_Visual* visual;
+		//	Copied: the caller's matrix does not outlive its add_Dynamic call.
+		Fmatrix xform;
+		float distSQ;
+		//	Non-null for a strict back-to-front material, drawn with its own
+		//	element instead of the ui_icons shader (R4's mapUI3DSorted).
+		ShaderElement* material;
+	};
+	xr_vector<Ui3dIcon> m_ui3d_queue;
+	virtual IDSGraphManager* GetUI3DGraph() override { return this; }
+	virtual void RenderUI3DDirect() override;
+	void queue_ui3d_icon(dxRender_Visual* visual, const Fmatrix& xform, float distSQ);
+	void draw_ui3d_icon(const Ui3dIcon& icon);
+
+	//	World-attached script UI (script_attachment::RenderUI), queued while the
+	//	scene walk runs and drawn in the forward block, where R4 drains
+	//	renderable_ui in r_dsgraph_render_sorted.
+	xr_vector<IRenderable*> m_renderable_ui;
+	virtual void add_RenderableUI(IRenderable* object) override;
+	void render_renderable_ui();
 	// Which of a visual's shader elements to draw with, by distance and phase.
 	// The shared dsgraph calls these by name, so the spelling matches R4's.
 	ShaderElement* rimp_select_sh_static(dxRender_Visual* pVisual, float cdist_sq);

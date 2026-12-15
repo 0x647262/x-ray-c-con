@@ -2950,6 +2950,10 @@ void CRenderTarget::Destroy()
 	//	"keep each visual's own element".
 	s_ssfx_water.destroy();
 	m_ssfxwater_final_tried = FALSE;
+	for (ref_shader& variant : s_ui_icons)
+		variant.destroy();
+	m_ui_icons_tried = FALSE;
+	m_ui_icons_ready = FALSE;
 	r5_ssfxfog_shutdown();
 	m_ssfxfog_ready = FALSE;
 	m_ssfxfog_failed = FALSE;
@@ -17205,6 +17209,90 @@ BOOL CRenderTarget::ssfxwater_final_init()
 
 	VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK ssfx_water: ready");
 	return TRUE;
+}
+
+static bool r5_ui_icons_variant_usable(const ref_shader& shader)
+{
+	return shader._get() && shader->E[0]._get() && !shader->E[0]->passes.empty();
+}
+
+BOOL CRenderTarget::ui_icons_init()
+{
+	if (!DEV->_lua_HasShader("ui_icons"))
+	{
+		VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK ui_icons: 'ui_icons' is not in the shader script library, 3D UI icons are not drawn");
+		return FALSE;
+	}
+
+	const s32 saved_skinning = Engine.External.GetSkinningMode();
+	BOOL usable = TRUE;
+	for (s32 skinning = -1; skinning <= 4; ++skinning)
+	{
+		Engine.External.SetSkinningMode(skinning);
+		s_ui_icons[skinning + 1].create("ui_icons");
+		usable = usable && r5_ui_icons_variant_usable(s_ui_icons[skinning + 1]);
+	}
+	Engine.External.SetSkinningMode(saved_skinning);
+
+	if (!usable)
+	{
+		VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK ui_icons: a skinning variant resolved no usable element, 3D UI icons are not drawn");
+		for (ref_shader& variant : s_ui_icons)
+			variant.destroy();
+	}
+	return usable;
+}
+
+Shader* CRenderTarget::ui_icons_shader(s32 skinning)
+{
+	if (!m_ui_icons_tried)
+	{
+		m_ui_icons_tried = TRUE;
+		m_ui_icons_ready = ui_icons_init();
+	}
+	return m_ui_icons_ready ? s_ui_icons[skinning + 1]._get() : nullptr;
+}
+
+static bool r5_ui3d_nothing_bound(const CRenderTarget::Ui3dBindings& bound)
+{
+	for (ID3DRenderTargetView* rt : bound.rt)
+		if (rt)
+			return false;
+	return !bound.zb;
+}
+
+CRenderTarget::Ui3dBindings CRenderTarget::ui3d_begin()
+{
+	Ui3dBindings previous;
+	for (u32 slot = 0; slot < 4; ++slot)
+		previous.rt[slot] = RCache.get_RT(slot);
+	previous.zb = RCache.get_ZB();
+
+	//	Slot 0 null means the frame's own scope is the one open.
+	ID3DRenderTargetView* const color =
+	    previous.rt[0] ? previous.rt[0] : (ID3DRenderTargetView*)FrameLoopVK.ActiveColorView();
+
+	//	The depth clear is a load op of the scope open, and VK_RenderScope::Set
+	//	drops it when the requested set is already open. Opening the colour-only
+	//	set first guarantees the depth-carrying set below is a real reopen.
+	r5_set_single_RT(color, nullptr);
+	RCache.set_RT_apply();
+	RenderScopeVK.ClearDepthNextOpen("ui3d icons");
+	r5_set_single_RT(color, rt_Depth->pZRT);
+	RCache.set_RT_apply();
+	return previous;
+}
+
+void CRenderTarget::ui3d_end(const Ui3dBindings& previous)
+{
+	if (r5_ui3d_nothing_bound(previous))
+	{
+		RCache.set_RT_present();
+		return;
+	}
+	for (u32 slot = 0; slot < 4; ++slot)
+		RCache.set_RT(previous.rt[slot], slot);
+	RCache.set_ZB(previous.zb);
 }
 
 //	See this method's own header declaration (r5_rendertarget.h) for the full
