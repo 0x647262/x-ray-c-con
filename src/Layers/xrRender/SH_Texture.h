@@ -281,6 +281,9 @@ public:
 	//	torn read, mid-load texture or surface mismatch; the caller then
 	//	resolves through the registry.
 	bool vk_is_loading() const { return flags.bLoading.load(std::memory_order_acquire); }
+	// Blocks while a load is running or queued for this texture; returns at
+	// once for one that is idle, loaded or not (vkSH_Texture.cpp).
+	void vk_wait_for_load_to_settle();
 	u32 vk_view_token() const { return m_vk_view_seq.load(std::memory_order_acquire); }
 	bool vk_view_try_get(ID3DBaseTexture* surface, u64& view, u32& type) const
 	{

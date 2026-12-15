@@ -470,6 +470,11 @@ ID3DBaseTexture* CTexture::surface_get_for_bind_impl(VK_TexturePayload* payload)
 	return pSurface;
 }
 
+void CTexture::vk_wait_for_load_to_settle()
+{
+	PROF_WAIT_LOADING()
+}
+
 ID3DBaseTexture* CTexture::surface_get()
 {
 	// Pinned for the whole call - the reload's disk decode and the
