@@ -25,7 +25,7 @@
 // Bumped for the Prepare/CompilePrepared cutover: preparedSource is now the
 // hashed content (see ComputeKey below), so the key already reflects the
 // full flattened compile input.
-static const u32 R5_DXC_CACHE_VERSION = 20260909;
+static const u32 R5_DXC_CACHE_VERSION = 20261215;
 
 // Fixed FNV-1a-64: the cache key hash. Deliberately not the exported crc32(),
 // which switches between a hardware and a table algorithm by CPU and so is

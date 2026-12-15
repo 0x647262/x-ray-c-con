@@ -785,6 +785,12 @@ void r5_build_shader_defines(xr_vector<std::pair<shared_str, shared_str>>& defin
 			put('0');
 	}
 
+	// The bus version gates shader-side declarations (`#if SHADER_BUS >= 8`), so
+	// it is part of the variant identity exactly as in R4.
+	xr_sprintf(tmp, sizeof(tmp), "%d", ShaderBus::version());
+	add("SHADER_BUS", tmp);
+	puts_(tmp);
+
 	sh_name[len] = 0;
 }
 
@@ -1445,6 +1451,47 @@ static void r5_selftest_image_dims(R5_ReflectCheck& t)
 	t.case_line(before, "1D-3e image Dim mapping (1D/2D-array->2D, cube-array->cube)");
 }
 
+// 1D-3g: what the shader bus reads from reflection. A `uint` member is RC_uint
+// only under the `bus_` prefix (any other uint stays RC_int), and every member
+// carries its declared byte size (an array or matrix spans all its rows).
+// A `bus_` Buffer<uint4> reports dimension BUFFER with a UINT return type.
+// The expected values are the D3D numbering (d3dcommon.h) R_constant carries on
+// every backend: BUFFER = 1, return type UINT = 4.
+static void r5_selftest_bus_reflection(R5_ReflectCheck& t)
+{
+	const u32 before = t.violated;
+	static const char ps_src[] =
+	    "uniform uint4 bus_u;\n"
+	    "uniform uint r5t_plain_u;\n"
+	    "uniform float4 bus_v;\n"
+	    "uniform float4 bus_arr[8];\n"
+	    "uniform float4x4 bus_m;\n"
+	    "Buffer<uint4> bus_buf : register(t2);\n"
+	    "float4 main(float4 p : SV_Position) : SV_Target\n"
+	    "{ return float4(bus_u) * float(r5t_plain_u) + bus_v + bus_arr[(uint)p.x & 7u] + mul(bus_m, p) + float4(bus_buf[0]); }\n";
+
+	R_constant_table table;
+	VK_StageReflection ps;
+	if (r5_selftest_reflect_inline(t, "r5t_bus_ps", ps_src, "ps_5_0", RC_dest_pixel, table, ps))
+	{
+		u32 n = 0;
+		R_constant* bus_u = r5_selftest_find_constant(table, "bus_u", n);
+		R_constant* plain_u = r5_selftest_find_constant(table, "r5t_plain_u", n);
+		R_constant* bus_v = r5_selftest_find_constant(table, "bus_v", n);
+		R_constant* bus_arr = r5_selftest_find_constant(table, "bus_arr", n);
+		R_constant* bus_m = r5_selftest_find_constant(table, "bus_m", n);
+		R_constant* bus_buf = r5_selftest_find_constant(table, "bus_buf", n);
+		t.expect_eq(bus_u ? bus_u->type : u32(-1), RC_uint, "1D-3g: uint4 bus_u reflects as RC_uint");
+		t.expect_eq(plain_u ? plain_u->type : u32(-1), RC_int, "1D-3g: a non-bus uint stays RC_int");
+		t.expect_eq(bus_v ? bus_v->ps.size : 0, 16, "1D-3g: float4 bus_v declared size");
+		t.expect_eq(bus_arr ? bus_arr->ps.size : 0, 128, "1D-3g: float4 bus_arr[8] declared size spans every row");
+		t.expect_eq(bus_m ? bus_m->ps.size : 0, 64, "1D-3g: float4x4 bus_m declared size");
+		t.expect_eq(bus_buf ? bus_buf->dimension : u32(-1), 1, "1D-3g: Buffer<uint4> dimension is BUFFER");
+		t.expect_eq(bus_buf ? bus_buf->return_type : u32(-1), 4, "1D-3g: Buffer<uint4> return type is UINT");
+	}
+	t.case_line(before, "1D-3g shader bus lanes: RC_uint, declared sizes, buffer dimension");
+}
+
 // 1D-3f: output_count is highest SV_Target slot + 1, not the number written.
 static void r5_selftest_output_count(R5_ReflectCheck& t)
 {
@@ -1581,6 +1628,7 @@ static void r5_reflection_selftest()
 	r5_selftest_bool_member(t);
 	r5_selftest_buffer_resources(t);
 	r5_selftest_image_dims(t);
+	r5_selftest_bus_reflection(t);
 	r5_selftest_output_count(t);
 	r5_selftest_spv_cache(t);
 

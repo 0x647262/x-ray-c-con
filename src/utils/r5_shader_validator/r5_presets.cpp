@@ -57,6 +57,8 @@ static DefineList EngineBase()
     Put(d, "INT_RENDER_NVIDIA", "1");
     Put(d, "SM_5", "1");
     Put(d, "SSFX_MODEXE", "1");
+    // The validator does not link xrEngine: keep equal to ShaderBus::version().
+    Put(d, "SHADER_BUS", "8");
     return d;
 }
 
