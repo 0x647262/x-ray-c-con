@@ -486,7 +486,7 @@ public:
 		else if (stage < CTexture::rstGeometry) T = textures_vs[stage - CTexture::rstVertex];
 #ifdef USE_DX10
 		else T = textures_gs[stage - CTexture::rstGeometry];
-#elif USE_DX11
+#elif defined(USE_DX11) || defined(USE_VK)
 		else if (stage < CTexture::rstHull) T = textures_gs[stage - CTexture::rstGeometry];
 		else if (stage < CTexture::rstDomain) T = textures_hs[stage - CTexture::rstHull];
 		else if (stage < CTexture::rstCompute) T = textures_ds[stage - CTexture::rstDomain];
@@ -496,10 +496,18 @@ public:
 			VERIFY(!"Invalid texture stage");
 		}
 #endif
+#ifdef USE_VK
+		//	Not DX's wait for bLoaded: a texture whose load failed, was never
+		//	admitted or was evicted stays !bLoaded indefinitely, so that spin
+		//	would hang the render thread. Wait only for a load in flight.
+		if (T)
+			T->vk_wait_for_load_to_settle();
+#else
 		while (T&&!T->flags.bLoaded)
 		{
 			SwitchToThread();
 		}
+#endif
 		return T;
 	}
 

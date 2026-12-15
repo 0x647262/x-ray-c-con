@@ -93,6 +93,14 @@ static void r5_append_fmt(char* buf, size_t cap, size_t& len, const char* fmt, .
 	len = strlen(buf);
 }
 
+// $user$ and bNoEvict textures are owner-managed: residency never admits,
+// demotes or cold-evicts them (r5_vk_residency_admit), so every snapshot and
+// scan filter must bucket the two together.
+static bool r5_residency_owner_managed(const CTexture* t)
+{
+	return t->flags.bUser || t->bNoEvict;
+}
+
 void fix_texture_name(LPSTR fn); // vkSH_Texture.cpp - same forward-decl convention vkResourceManager_Resources.cpp uses
 extern int r__vk_residency_auto; // xrRender_console.cpp - default 1; 0 is diagnostic A/B only
 
@@ -1819,7 +1827,7 @@ namespace
 		for (size_t bi = 0; bi < batch.size(); ++bi)
 		{
 			CTexture* bt = batch[bi]._get();
-			if (bt && !bt->flags.bUser)
+			if (bt && !r5_residency_owner_managed(bt))
 				s_scan_snaps[bi].image = (VkImage)bt->surface_get_raw();
 		}
 		TexturesVK.SnapshotForScan(s_scan_snaps.data(), u32(s_scan_snaps.size()));
@@ -1843,7 +1851,7 @@ namespace
 			//	bNoEvict is bucketed with $user$: both are owner-managed, never
 			//	demoted or cold-evicted by this controller (see the matching
 			//	check in r5_vk_residency_admit).
-			if (!t || t->flags.bUser || t->bNoEvict)
+			if (!t || r5_residency_owner_managed(t))
 			{
 				++reject_ineligible;
 				++reject_ineligible_user;
@@ -3163,7 +3171,7 @@ BOOL r5_vk_residency_snapshot(LPCSTR texture_name, VK_ResidencySnapshot& out)
 	// Residency never admits these categories (see r5_vk_residency_admit) -
 	// the snapshot must refuse them the same way instead of reading/refreshing
 	// a cached record that was never legitimately populated for them.
-	if (t->flags.bUser)
+	if (r5_residency_owner_managed(t))
 		return FALSE;
 	if (t->pTheora || t->pAVI || t->is_seq() || t->is_gif())
 		return FALSE;
@@ -3220,6 +3228,8 @@ BOOL r5_vk_residency_status(LPCSTR texture_name, LPSTR out, size_t out_size)
 			xr_sprintf(out, out_size, "'%s': unknown texture", name);
 		else if (t->flags.bUser)
 			xr_sprintf(out, out_size, "'%s': not resident - $user$ texture (ineligible for residency)", name);
+		else if (t->bNoEvict)
+			xr_sprintf(out, out_size, "'%s': not resident - no-evict texture (ineligible for residency)", name);
 		else if (t->pTheora || t->pAVI || t->is_seq() || t->is_gif())
 			xr_sprintf(out, out_size,
 			    "'%s': not resident - video/seq/gif texture (ineligible for residency)", name);
