@@ -29,10 +29,15 @@ void dxFontRender::OnRender(CGameFont& owner)
 
 	if (!(owner.uFlags & CGameFont::fsValid))
 	{
+		//	A texture that has not finished loading reports no size; retry next frame
+		//	instead of caching a zero size (division below, permanent fsValid).
 		CTexture* T = RCache.get_ActiveTexture(0);
-		owner.vTS.set((int)T->get_Width(), (int)T->get_Height());
-		owner.fTCHeight = owner.fHeight / float(owner.vTS.y);
-		owner.uFlags |= CGameFont::fsValid;
+		if (T && T->get_Width() && T->get_Height())
+		{
+			owner.vTS.set((int)T->get_Width(), (int)T->get_Height());
+			owner.fTCHeight = owner.fHeight / float(owner.vTS.y);
+			owner.uFlags |= CGameFont::fsValid;
+		}
 	}
 
 	for (u32 i = 0; i < owner.strings.size();)
