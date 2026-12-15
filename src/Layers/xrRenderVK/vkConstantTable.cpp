@@ -67,13 +67,56 @@ enum : u8
 // not record how many components a Texture2D<T>/Buffer<T> declared, so typed
 // resources report 4 - the HLSL default (float4/uint4), which is also the only
 // width the shader bus accepts for its buffer lanes - and a structured buffer
-// reports 1, what D3D_SIF_TEXTURE_COMPONENTS == 0 decodes to.
+// reports 1, what D3D_SIF_TEXTURE_COMPONENTS == 0 decodes to. A storage image or
+// storage texel buffer is the exception: its SPIR-V image format names the
+// channel count, so a RWBuffer<uint> or RWTexture2D<float2> reports what it declared.
 struct R5_ResourceTraits
 {
     u8 dimension = R5_D3D_SRV_DIMENSION_UNKNOWN;
     u8 return_type = R5_D3D_RETURN_TYPE_NONE;
     u8 components = 0;
 };
+
+// Channel count of a storage image format; 4 for Unknown (no format declared)
+// and for every format that is not a plain 1-, 2- or 3-channel one.
+static u8 r5_storage_format_components(SpvImageFormat format)
+{
+    switch (format)
+    {
+    case SpvImageFormatR32f:
+    case SpvImageFormatR16f:
+    case SpvImageFormatR16:
+    case SpvImageFormatR8:
+    case SpvImageFormatR16Snorm:
+    case SpvImageFormatR8Snorm:
+    case SpvImageFormatR32i:
+    case SpvImageFormatR16i:
+    case SpvImageFormatR8i:
+    case SpvImageFormatR32ui:
+    case SpvImageFormatR16ui:
+    case SpvImageFormatR8ui:
+    case SpvImageFormatR64ui:
+    case SpvImageFormatR64i:
+        return 1;
+    case SpvImageFormatRg32f:
+    case SpvImageFormatRg16f:
+    case SpvImageFormatRg16:
+    case SpvImageFormatRg8:
+    case SpvImageFormatRg16Snorm:
+    case SpvImageFormatRg8Snorm:
+    case SpvImageFormatRg32i:
+    case SpvImageFormatRg16i:
+    case SpvImageFormatRg8i:
+    case SpvImageFormatRg32ui:
+    case SpvImageFormatRg16ui:
+    case SpvImageFormatRg8ui:
+        return 2;
+    case SpvImageFormatR11fG11fB10f:
+        return 3;
+    default:
+        return 4;
+    }
+}
 
 static R5_ResourceTraits r5_resource_traits(const SpvReflectDescriptorBinding& b)
 {
@@ -96,10 +139,14 @@ static R5_ResourceTraits r5_resource_traits(const SpvReflectDescriptorBinding& b
     case SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLER:
         break;
     case SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
-    case SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
         dimension = R5_D3D_SRV_DIMENSION_BUFFER;
         return_type = element_class();
         components = 4;
+        break;
+    case SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
+        dimension = R5_D3D_SRV_DIMENSION_BUFFER;
+        return_type = element_class();
+        components = r5_storage_format_components(b.image.image_format);
         break;
     case SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_BUFFER:
         dimension = R5_D3D_SRV_DIMENSION_BUFFER;
@@ -130,7 +177,9 @@ static R5_ResourceTraits r5_resource_traits(const SpvReflectDescriptorBinding& b
             break;
         }
         return_type = element_class();
-        components = 4;
+        components = (SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_IMAGE == b.descriptor_type)
+            ? r5_storage_format_components(b.image.image_format)
+            : 4;
         break;
     default:
         break;
