@@ -554,16 +554,19 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     };
 
     UINT create_device_flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-    if (Core.ParamsData.test(ECoreParams::dxgi_dbg)) {
-        // enables d3d11 debug layer validation and output
-        // viewable in VS debugger `Output > Debug` view or using a tool like Sysinternals DebugView
+    // -dxvalidate (and its legacy spelling -dxgi_dbg, which sets the same pair of flags):
+    // enables d3d11 debug layer validation and output
+    // viewable in VS debugger `Output > Debug` view or using a tool like Sysinternals DebugView
+    const bool want_debug_layer =
+        Core.ParamsData.test(ECoreParams::dxvalidate) || Core.ParamsData.test(ECoreParams::dxgi_dbg);
+    if (want_debug_layer) {
         create_device_flags |= D3D11_CREATE_DEVICE_DEBUG;
     }
 
     // create device
-    ID3D11Device* device;
-    ID3D11DeviceContext* context;
-    R_CHK(D3D11CreateDevice(
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    HRESULT create_hr = D3D11CreateDevice(
         nullptr,
         D3D_DRIVER_TYPE_HARDWARE,
         nullptr,
@@ -573,7 +576,31 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
         D3D11_SDK_VERSION,
         &device,
         &FeatureLevel,
-        &context));
+        &context);
+
+    if (FAILED(create_hr) && want_debug_layer) {
+        // The debug layer is an optional Windows feature ("Graphics Tools"); without it
+        // creation fails with DXGI_ERROR_SDK_COMPONENT_MISSING. A validation request must
+        // never be what stops the game from starting: retry as a plain device.
+        Msg("~ D3D11 debug layer unavailable (hr=0x%08x%s), continuing without API validation",
+            u32(create_hr),
+            create_hr == DXGI_ERROR_SDK_COMPONENT_MISSING ? ", Graphics Tools not installed" : "");
+        create_device_flags &= ~UINT(D3D11_CREATE_DEVICE_DEBUG);
+        device = nullptr;
+        context = nullptr;
+        create_hr = D3D11CreateDevice(
+            nullptr,
+            D3D_DRIVER_TYPE_HARDWARE,
+            nullptr,
+            create_device_flags,
+            pFeatureLevels,
+            ARRAYSIZE(pFeatureLevels),
+            D3D11_SDK_VERSION,
+            &device,
+            &FeatureLevel,
+            &context);
+    }
+    R_CHK(create_hr);
 
     R_CHK(device->QueryInterface(&pDevice));
     R_CHK(context->QueryInterface(&pContext));
