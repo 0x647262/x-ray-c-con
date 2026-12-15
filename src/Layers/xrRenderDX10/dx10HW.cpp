@@ -11,6 +11,8 @@
 # include <dxgi1_5.h>
 #endif
 #pragma warning(default:4995)
+#include <dxgi1_4.h>	//	-dxdebug memory telemetry: IDXGIAdapter3::QueryVideoMemoryInfo.
+						//	dxgi1_5.h above already pulls this in under USE_DX11; USE_DX10 needs it explicitly.
 #include "../xrRender/HW.h"
 #include "../../xrEngine/XR_IOConsole.h"
 #include "../../xrEngine/renderdoc_integration.h"
@@ -35,6 +37,65 @@ void	free_render_mode_list		()			{}
 
 CHW HW;
 
+
+//	-dxdebug memory telemetry (dx10SH_Texture.cpp's throttled tick calls this
+//	via the forward declaration below - same convention vkResidency.cpp uses
+//	for cross-file free functions). File-scope, not a CHW member: HW.h is
+//	shared with every DX-era renderer generation, and a new member there
+//	changes sizeof(CHW) for all of them. QueryInterface climbs
+//	IDXGIAdapter -> ... -> IDXGIAdapter3 identically whether m_pAdapter is
+//	declared IDXGIAdapter* (USE_DX10) or IDXGIAdapter1* (USE_DX11) - it lives
+//	on IUnknown, so no generation branch is needed here. Released in
+//	DestroyD3D alongside m_pAdapter so a device reset re-acquires against the
+//	fresh adapter instead of querying a stale one.
+static IDXGIAdapter3* s_dxdebug_adapter3 = nullptr;
+
+//	Returns false - caller reports "n/a", never a fabricated zero - when the
+//	adapter does not expose IDXGIAdapter3 (pre-Windows-10 driver model) or
+//	the query itself fails. Only ever called from the ~1 Hz throttled tick,
+//	never per-draw, so re-attempting QueryInterface on a prior failure costs
+//	nothing measurable.
+//
+//	POPULATION, for whoever next compares this number against VK's "VK
+//	memory: device-local" (vkDraw.cpp/vkHW.cpp): usage_bytes here is
+//	DXGI_QUERY_VIDEO_MEMORY_INFO::CurrentUsage for
+//	DXGI_MEMORY_SEGMENT_GROUP_LOCAL/_NON_LOCAL. Microsoft's own field text
+//	is only "the application's current video memory usage" - it does NOT
+//	say whether that counts every allocation the app has ever made
+//	(sticky, like a Vulkan vkAllocateMemory commitment) or only what is
+//	presently placed in that segment (a residency snapshot the OS is free
+//	to move). The adjoining Budget/CurrentReservation remarks describe a
+//	fair-share OS TRIM policy across processes ("the application may incur
+//	stuttering... due to background activity by the OS", "applications
+//	should attempt to ensure their usage can be trimmed") - evidence that
+//	CurrentUsage CAN move independent of this process's own alloc/free
+//	calls, which VK's app-driven explicit-allocation model has no
+//	counterpart for. That is NOT the same as a documented guarantee that
+//	CurrentUsage measures physical residency - Microsoft never says that
+//	in so many words. Do not upgrade "can be trimmed by the OS" to
+//	"measures residency": treat DX's device-local figure and VK's as
+//	NOT SHOWN comparable - different APIs, different (and only partially
+//	documented) accounting contracts - never summed or ratio'd against
+//	each other without that caveat attached.
+bool dx10_dxdebug_query_video_memory(DXGI_MEMORY_SEGMENT_GROUP group, u64& usage_bytes, u64& budget_bytes)
+{
+    if (!s_dxdebug_adapter3)
+    {
+        if (!HW.m_pAdapter || FAILED(HW.m_pAdapter->QueryInterface(IID_PPV_ARGS(&s_dxdebug_adapter3))))
+        {
+            s_dxdebug_adapter3 = nullptr;
+            return false;
+        }
+    }
+
+    DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+    if (FAILED(s_dxdebug_adapter3->QueryVideoMemoryInfo(0, group, &info)))
+        return false;
+
+    usage_bytes = info.CurrentUsage;
+    budget_bytes = info.Budget;
+    return true;
+}
 //	DX10: Don't neeed this?
 /*
 #ifdef DEBUG
@@ -289,6 +350,11 @@ void CHW::DestroyD3D()
 
     _SHOW_REF("refCount:m_pAdapter", m_pAdapter);
     _RELEASE(m_pAdapter);
+
+    //	-dxdebug memory telemetry: release alongside m_pAdapter so a device
+    //	reset re-acquires IDXGIAdapter3 from the fresh adapter, never a
+    //	stale one from before this reset.
+    _RELEASE(s_dxdebug_adapter3);
 
 #if defined(USE_DX11)
     _SHOW_REF("refCount:m_pFactory", m_pFactory);
@@ -591,6 +657,11 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     IDXGISwapChain3* swapchain3;
     R_CHK(m_pSwapChain->QueryInterface(&swapchain3));
 
+    //	Requested vs granted, kept apart: ps_r4_hdr10_on is what the user asked
+    //	for, hdr10_granted is what the swapchain accepted. The caps record below
+    //	prints both, because a session that asked for HDR10 and silently got SDR
+    //	is indistinguishable from one that never asked if only the request is logged.
+    bool hdr10_granted = false;
     if (ps_r4_hdr10_on) {
         UINT color_space_supported = 0;
         R_CHK(swapchain3->CheckColorSpaceSupport(
@@ -599,6 +670,7 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
 
         if (color_space_supported & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) {
             R_CHK(swapchain3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020));
+            hdr10_granted = true;
         } else {
             Log("HDR10 color space unsupported, failed to enable HDR10 output");
             R_CHK(swapchain3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709));
@@ -631,6 +703,108 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     }
     pContext1 = pDevice1;
 #endif
+
+    //	Paired once-per-process session/context record for the two DirectX
+    //	generations that share this TU: xrRender_R3 compiles it with USE_DX10,
+    //	xrRender_R4 with USE_DX11, so RENDER selects the arms below and the
+    //	record body always names the generation it came from. The R5 halves are
+    //	VkLogWriteDeviceContext (xrRenderVK/vkLog.cpp) and VK_HW::CreateSwapchain
+    //	(xrRenderVK/vkHW.cpp); the leading renderer/api/gpu/vendor/device/driver
+    //	run shares field order, units and meaning across all three, so one grep
+    //	lines a DX10, a DX11 and a Vulkan log up side by side.
+    //
+    //	Emitted HERE rather than next to the sink open in xrEngine/x_ray.cpp
+    //	because adapter, feature level and driver version do not exist until the
+    //	device does, and after the USE_DX10/USE_DX11 arms merge but before the
+    //	CreateDevice failure check below, so a session that dies in that check
+    //	still leaves its hardware identity in the log. Once per process, no
+    //	throttle needed: CreateDevice runs once.
+    if (Core.ParamsData.test(ECoreParams::dxdebug))
+    {
+        //	The user-mode display driver version, DXGI's only driver field and
+        //	the same four-part number the D3D9 path prints from
+        //	D3DADAPTER_IDENTIFIER9::DriverVersion (xrRender/HW.cpp). DXGI answers
+        //	CheckInterfaceSupport only for the Direct3D 10 device interface and
+        //	is documented to refuse the Direct3D 11 one, so each generation asks
+        //	for the interface it can actually name and the record prints
+        //	"unavailable" rather than zeros when the adapter still refuses.
+#if RENDER==R_R4
+        const GUID& umd_interface = __uuidof(IDXGIDevice);
+#elif RENDER==R_R3
+        const GUID& umd_interface = __uuidof(ID3D10Device);
+#endif
+        string64 driver_version;
+        LARGE_INTEGER umd{};
+        if (SUCCEEDED(m_pAdapter->CheckInterfaceSupport(umd_interface, &umd)))
+            xr_sprintf(driver_version, sizeof(driver_version), "%u.%u.%u.%u",
+                u32(HIWORD(umd.HighPart)), u32(LOWORD(umd.HighPart)),
+                u32(HIWORD(umd.LowPart)), u32(LOWORD(umd.LowPart)));
+        else
+            xr_strcpy(driver_version, sizeof(driver_version), "unavailable");
+
+        //	FeatureLevel packs the generation into the same two nibbles on both
+        //	arms - 0xb000 reads as FL11_0, 0xa000/0xa100 as FL10_0/FL10_1 - so
+        //	one expression serves each. Desc.Description is wide; %S widens it
+        //	the way the GPU line in CreateD3D does.
+#if RENDER==R_R4
+        DxLog(ELogCategory::Control, ELogSeverity::Info,
+            ERendererLogVisibility::DedicatedOnly,
+            "R4 context: renderer=\"r4\" api=\"D3D11 FL%u_%u\" gpu=\"%S\" vendor=%04X device=%04X"
+            " driver=\"%s\" dxdebug=%d dxgi_dbg=%d",
+            u32((FeatureLevel >> 12) & 0xF), u32((FeatureLevel >> 8) & 0xF),
+            Desc.Description, u32(Desc.VendorId), u32(Desc.DeviceId), driver_version,
+            1,
+            Core.ParamsData.test(ECoreParams::dxgi_dbg) ? 1 : 0);
+#elif RENDER==R_R3
+        //	No dxgi_dbg field: this record predates D3D10_CREATE_DEVICE_DEBUG being
+        //	derived from -dxvalidate / -dxgi_dbg above, and a debug-layer fallback is
+        //	reported by its own warning, not by this line.
+        DxLog(ELogCategory::Control, ELogSeverity::Info,
+            ERendererLogVisibility::DedicatedOnly,
+            "R3 context: renderer=\"r3\" api=\"D3D10 FL%u_%u\" gpu=\"%S\" vendor=%04X device=%04X"
+            " driver=\"%s\" dxdebug=%d",
+            u32((FeatureLevel >> 12) & 0xF), u32((FeatureLevel >> 8) & 0xF),
+            Desc.Description, u32(Desc.VendorId), u32(Desc.DeviceId), driver_version,
+            1);
+#endif
+
+        //	Capability DECISIONS, not raw support. "This adapter can do X" is
+        //	not what a vendor-path investigation needs; what it needs is what
+        //	this session actually ended up using on that adapter. Paired with
+        //	R5's "VK caps:" record (xrRenderVK/vkHW.cpp, CreateSwapchain) - the
+        //	leading run is the same decisions in the same order, and each
+        //	renderer's own untranslatable choices follow behind a named tail.
+#if RENDER==R_R4
+        DxLog(ELogCategory::Control, ELogSeverity::Info,
+            ERendererLogVisibility::DedicatedOnly,
+            "R4 caps: vram_mb %u | hdr requested %s granted %s | vsync %s | tearing %s"
+            " | dx swapchain_format %u dxgi_old %s",
+            u32(Desc.DedicatedVideoMemory >> 20),
+            ps_r4_hdr10_on ? "yes" : "no",
+            hdr10_granted ? "yes" : "no",
+            psDeviceFlags.test(rsVSync) ? "on" : "off",
+            //	DXGI_PRESENT_ALLOW_TEARING is usable: the same question R5's
+            //	IMMEDIATE present mode answers - can this session present
+            //	without waiting for vblank.
+            m_SupportsVRR ? "allowed" : "unavailable",
+            u32(sd.Format),
+            Core.ParamsData.test(ECoreParams::dxgi_old) ? "on" : "off");
+#elif RENDER==R_R3
+        //	hdr and tearing are ABSENT here, not reported as "no"/"unavailable".
+        //	The D3DX10 swap chain has no SetColorSpace1 to grant HDR10 with and
+        //	never asks for DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING, so this generation
+        //	makes neither decision; printing a field for a decision that is not
+        //	taken invents a policy. vsync is real on R3: dxRenderDeviceRender.cpp
+        //	turns rsVSync into the DXGI present interval on every DX10/DX11 path.
+        DxLog(ELogCategory::Control, ELogSeverity::Info,
+            ERendererLogVisibility::DedicatedOnly,
+            "R3 caps: vram_mb %u | vsync %s | dx swapchain_format %u dxgi_old %s",
+            u32(Desc.DedicatedVideoMemory >> 20),
+            psDeviceFlags.test(rsVSync) ? "on" : "off",
+            u32(sd.BufferDesc.Format),
+            Core.ParamsData.test(ECoreParams::dxgi_old) ? "on" : "off");
+#endif
+    }
 
     /*
     if (FAILED(R))	{

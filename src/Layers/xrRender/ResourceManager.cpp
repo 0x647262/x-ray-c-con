@@ -559,6 +559,27 @@ void CResourceManager::Evict()
 #endif	//	USE_DX10
 }
 
+//	RES-01 automatic controller prerequisite - see the declaration
+//	(ResourceManager.h) for the full contract. Same cursor/lower_bound/
+//	batch_size shape as EvictStalledTextures' own walk just below, but
+//	creationGuard is released the instant the batch is copied - nothing
+//	past the closing brace runs under it.
+void CResourceManager::SnapshotTextures(shared_str& cursor, u32 batch_size, xr_vector<ref_texture>& out)
+{
+	out.clear();
+	xrCriticalSectionGuard guard(creationGuard);
+
+	map_TextureIt I = cursor.size() ? m_textures.lower_bound(cursor.c_str()) : m_textures.begin();
+	if (I == m_textures.end())
+		I = m_textures.begin();
+
+	u32 scanned = 0;
+	for (; I != m_textures.end() && scanned < batch_size; ++I, ++scanned)
+		out.push_back(ref_texture(I->second));
+
+	cursor = (I != m_textures.end()) ? shared_str(I->first) : shared_str();
+}
+
 void CResourceManager::EvictStalledTextures() {
 #if defined(USE_DX11)
   if (!ps_r__tex_evict_enabled)

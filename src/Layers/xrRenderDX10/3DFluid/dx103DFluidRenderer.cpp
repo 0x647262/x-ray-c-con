@@ -488,6 +488,85 @@ void dx103DFluidRenderer::Draw(const dx103DFluidData& FluidData)
 	             LightData.m_vLightIntencity.z, 1.0f);
 
 	DrawScreenQuad();
+
+#if RENDER==R_R3 || RENDER==R_R4
+	//	FireLUT capture gate, the DirectX half. Draw() runs once per visible
+	//	volume, so the census accumulates across the frame and reports from
+	//	whichever call the throttle lands on; the frame stamp resets it. Paired
+	//	field-for-field with R5's "VK fluid fire:" record
+	//	(xrRenderPC_R5/r5_fluid.cpp).
+	//
+	//	lut_declared is the COMPILED reflection of the fire raycast element:
+	//	dx103DFluidBlenders.cpp registers "fireTransferFunction" on every fluid
+	//	element, but a name fluid_raycast_quad_fire never samples is absent from
+	//	the constant table and never reaches a slot. lut_loaded is the live SRV
+	//	behind the texture that slot binds - the archive holding a .dds proves
+	//	neither. That last point is the whole gate: the packed-winner census
+	//	(docs/r5/INDEX.md:85) found internal_firetransferfunction.dds as an
+	//	R5G6B5 winner but explicitly does not stand in for the consumer capture
+	//	INDEX.md:89 still owes.
+	//
+	//	This file compiles into BOTH xrRender_R3 and xrRender_R4 and the fluid
+	//	mechanism is identical in each, so both generations emit; the prefix
+	//	names which one. Their -dxdebug sinks are separate files
+	//	(*-r3-*.log / *-r4-*.log, xrEngine/x_ray.cpp), so the records never mix.
+	//
+	//	On-change only, rate-limited to 1 Hz.
+	if (Core.ParamsData.test(ECoreParams::dxdebug))
+	{
+#	if RENDER==R_R3
+		LPCSTR gen = "R3";
+#	else
+		LPCSTR gen = "R4";
+#	endif
+		static u32 census_frame = 0;
+		static u32 fire_draws = 0;
+		static u32 fog_draws = 0;
+		if (census_frame != Device.dwFrame)
+		{
+			census_frame = Device.dwFrame;
+			fire_draws = 0;
+			fog_draws = 0;
+		}
+		bRenderFire ? ++fire_draws : ++fog_draws;
+
+		bool lut_declared = false;
+		bool lut_loaded = false;
+		ShaderElement* fire_e = m_RendererTechnique[RS_QuadRaycastFire]._get();
+		if (fire_e && !fire_e->passes.empty())
+		{
+			SPass& P = *fire_e->passes[0];
+			R_constant_table* ct = P.constants._get();
+			R_constant* c = ct ? ct->get("fireTransferFunction") : nullptr;
+			lut_declared = c != nullptr;
+			if (c && P.T)
+				for (const std::pair<u32, ref_texture>& t : *P.T)
+					if (t.first == u32(c->samp.index))
+					{
+						lut_loaded = t.second && t.second->get_SRView() != nullptr;
+						break;
+					}
+		}
+
+		const u32 state = (fire_draws ? 1u : 0u) | (fog_draws ? 2u : 0u) |
+			(lut_declared ? 4u : 0u) | (lut_loaded ? 8u : 0u);
+		static u32 s_fire_state = 0xFFFFFFFFu;
+		static u32 s_fire_logged = 0;
+		if (state != s_fire_state && s_fire_logged + 1000 < Device.dwTimeGlobal)
+		{
+			s_fire_state = state;
+			s_fire_logged = Device.dwTimeGlobal;
+			DxLog(ELogCategory::Stats, ELogSeverity::Info,
+			    ERendererLogVisibility::DedicatedOnly,
+			    "%s fluid fire: fire_draws=%u fog_draws=%u lut=\"%s\" lut_declared=%d"
+			    " lut_loaded=%d raycast_ps=\"%s\" composite_ps=\"%s\"",
+			    gen, fire_draws, fog_draws, "internal\\internal_fireTransferFunction",
+			    lut_declared ? 1 : 0, lut_loaded ? 1 : 0,
+			    fire_draws ? "fluid_raycast_quad_fire" : "fluid_raycast_quad",
+			    fire_draws ? "fluid_raycastcopy_quad_fire" : "fluid_raycastcopy_quad");
+		}
+	}
+#endif
 }
 
 void dx103DFluidRenderer::ComputeRayData(const dx103DFluidData &FluidData)

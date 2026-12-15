@@ -1224,7 +1224,12 @@ void CRenderTarget::accum_direct_volumetric(u32 sub_phase, const u32 Offset, con
 	ref_selement Element = s_accum_direct_volumetric->E[0];
 
 	//if ( (sub_phase==SE_SUN_NEAR) && use_minmax_sm_this_frame())
-	if (use_minmax_sm_this_frame())
+	//	Captured once, not re-derived/re-dereferenced later (the paired
+	//	DxLog below reads this bool rather than comparing against
+	//	s_accum_direct_volumetric_minmax->E[0] a second time - that pointer
+	//	is only ever safe to dereference behind this SAME gate).
+	const bool use_minmax_variant = use_minmax_sm_this_frame();
+	if (use_minmax_variant)
 		Element = s_accum_direct_volumetric_minmax->E[0];
 
 	//	Assume everything was recalculated before this call by accum_direct
@@ -1288,6 +1293,49 @@ void CRenderTarget::accum_direct_volumetric(u32 sub_phase, const u32 Offset, con
 		u_compute_texgen_screen(m_Texgen);
 
 		RCache.set_c("m_texgen", m_Texgen);
+
+		//	Paired volumetric-sun evidence lane - user-requested, R5 side is
+		//	the matching VkLog in xrRenderPC_R5/r5_rendertarget.cpp's
+		//	phase_volumetric_sun. Shared prefix/field order: fog + SSFX
+		//	scattering gate, then sun active/variant/slices/target/src/
+		//	intensity/dir/color. slices=n/a: this draw is a full-screen quad
+		//	(g_combine_2UV, R5's own citation matches - no slice-marched
+		//	geometry like VOLUMETRIC_SLICES local point/spot lights use).
+		//	target/src read the ACTUAL bound resources, not nominal
+		//	Device/option values: phase_vol_accumulator (r4_rendertarget_
+		//	phase_accumulator.cpp) binds rt_Generic_2 in BOTH branches -
+		//	o.ssfx_volumetric only changes the depth-buffer argument
+		//	(NULL vs HW.pBaseZB/rt_MSAADepth) and the clear-once condition,
+		//	never the render target itself (verified by re-reading that
+		//	function whole, both branches call u_setrt(rt_Generic_2, ...)).
+		//	src is r2_RT_smap_depth/_surf (this function's own pszSMapName
+		//	pick just above), created at o.smapsize square
+		//	(r4_rendertarget.cpp) - the authoritative size, not a guess.
+		if (Core.ParamsData.test(ECoreParams::dxdebug))
+		{
+			extern Fvector4 ps_ssfx_fog;
+			extern float ps_ssfx_fog_scattering;
+			static u32 s_volsun_logged = 0;
+			if (s_volsun_logged + 1000 < Device.dwTimeGlobal)
+			{
+				s_volsun_logged = Device.dwTimeGlobal;
+				CEnvDescriptorMixer& envd = *g_pGamePersistent->Environment().CurrentEnv;
+				ref_rt& vol_rt = rt_Generic_2;
+				const u32 vol_w = vol_rt ? vol_rt->dwWidth : 0, vol_h = vol_rt ? vol_rt->dwHeight : 0;
+				const u32 src_sz = RImplementation.o.smapsize;
+				DxLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+				    "R4 vol sun: fog_near=%.1f fog_far=%.1f fog_density=%.3f ssfx_fog=%s "
+				    "ssfx_fog_height=%.1f scattering=%.3f height_fog_gate=n/a | active=1 variant=%s "
+				    "slices=n/a target=%ux%u src=%ux%u intensity=%.3f sundir=(%.3f %.3f %.3f) "
+				    "suncolor=(%.3f %.3f %.3f)",
+				    envd.fog_near, envd.fog_far, envd.fog_density, RImplementation.o.ssfx_fog ? "on" : "off",
+				    ps_ssfx_fog.x, ps_ssfx_fog_scattering,
+				    use_minmax_variant ? "minmax" : "normal",
+				    vol_w, vol_h, src_sz, src_sz, envd.m_fSunShaftsIntensity,
+				    fuckingsun->direction.x, fuckingsun->direction.y, fuckingsun->direction.z,
+				    L_clr.x, L_clr.y, L_clr.z);
+			}
+		}
 		//		RCache.set_c				("m_sunmask",			m_clouds_shadow);
 
 		// nv-DBT

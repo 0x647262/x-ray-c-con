@@ -1121,6 +1121,15 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 		xrLogger::RendererSinkEnable("r4", "R4 DirectX 11");
 #endif
 
+	//	No gate-only marker here. Every DirectX generation now opens its own
+	//	device-context record instead - "R1 context:"/"R2 context:" from
+	//	CHW::CreateDevice (Layers/xrRender/HW.cpp) and "R3 context:"/"R4
+	//	context:" from its DX10/DX11 twin (Layers/xrRenderDX10/dx10HW.cpp) -
+	//	each carrying the same dxdebug=1 this line used to carry plus the
+	//	adapter, shader model or feature level, and driver version that do not
+	//	exist yet at this point in startup. Logging the gate twice would just
+	//	make the weaker copy the first hit of every grep.
+
 	InitSettings();
 	Msg(XRAY_MONOLITH_VERSION);
 
