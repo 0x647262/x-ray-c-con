@@ -14,6 +14,8 @@ void fix_texture_name(LPSTR fn);
 #include "../xrRender/gifPlayer.h"
 
 #include "../xrRender/dxRenderDeviceRender.h"
+#include "../xrRender/RenderDebug.h"
+#include "dx10DebugName.h"
 
 #include "StateManager/dx10ShaderResourceStateCache.h"
 
@@ -755,6 +757,10 @@ void CTexture::Load()
 		{
 			// pSurface->SetPriority	(PRIORITY_NORMAL);
 			flags.MemoryUsage = mem;
+#ifdef USE_DX11
+			if (RenderDebug::MarkersEnabled())
+				dx10_set_debug_name(pSurface, cName.c_str());
+#endif
 		}
 		
 		if (pSurface && bCreateView)

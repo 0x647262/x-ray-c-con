@@ -12,6 +12,7 @@
 #endif
 #pragma warning(default:4995)
 #include "../xrRender/HW.h"
+#include "../xrRender/RenderDebug.h"
 #include "../../xrEngine/XR_IOConsole.h"
 #include "../../xrEngine/renderdoc_integration.h"
 #include "../../Include/xrAPI/xrAPI.h"
@@ -554,16 +555,19 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     };
 
     UINT create_device_flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-    if (Core.ParamsData.test(ECoreParams::dxgi_dbg)) {
-        // enables d3d11 debug layer validation and output
-        // viewable in VS debugger `Output > Debug` view or using a tool like Sysinternals DebugView
+    // -dxvalidate (and its legacy spelling -dxgi_dbg, which sets the same pair of flags):
+    // enables d3d11 debug layer validation and output
+    // viewable in VS debugger `Output > Debug` view or using a tool like Sysinternals DebugView
+    const bool want_debug_layer =
+        Core.ParamsData.test(ECoreParams::dxvalidate) || Core.ParamsData.test(ECoreParams::dxgi_dbg);
+    if (want_debug_layer) {
         create_device_flags |= D3D11_CREATE_DEVICE_DEBUG;
     }
 
     // create device
-    ID3D11Device* device;
-    ID3D11DeviceContext* context;
-    R_CHK(D3D11CreateDevice(
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    HRESULT create_hr = D3D11CreateDevice(
         nullptr,
         D3D_DRIVER_TYPE_HARDWARE,
         nullptr,
@@ -573,13 +577,45 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
         D3D11_SDK_VERSION,
         &device,
         &FeatureLevel,
-        &context));
+        &context);
+
+    bool debug_layer_active = want_debug_layer;
+    if (FAILED(create_hr) && want_debug_layer) {
+        // The debug layer is an optional Windows feature ("Graphics Tools"); without it
+        // creation fails with DXGI_ERROR_SDK_COMPONENT_MISSING. A validation request must
+        // never be what stops the game from starting: retry as a plain device.
+        Msg("~ D3D11 debug layer unavailable (hr=0x%08x%s), continuing without API validation",
+            u32(create_hr),
+            create_hr == DXGI_ERROR_SDK_COMPONENT_MISSING ? ", Graphics Tools not installed" : "");
+        create_device_flags &= ~UINT(D3D11_CREATE_DEVICE_DEBUG);
+        debug_layer_active = false;
+        device = nullptr;
+        context = nullptr;
+        create_hr = D3D11CreateDevice(
+            nullptr,
+            D3D_DRIVER_TYPE_HARDWARE,
+            nullptr,
+            create_device_flags,
+            pFeatureLevels,
+            ARRAYSIZE(pFeatureLevels),
+            D3D11_SDK_VERSION,
+            &device,
+            &FeatureLevel,
+            &context);
+    }
+    R_CHK(create_hr);
 
     R_CHK(device->QueryInterface(&pDevice));
     R_CHK(context->QueryInterface(&pContext));
 
     _RELEASE(device);
     _RELEASE(context);
+
+    // -dxvalidate: route the debug layer's messages into the validation census.
+    // No-op unless validation was requested AND the debug device really exists.
+    RenderDebug::AttachInfoQueue(pDevice, debug_layer_active);
+    if (RenderDebug::ValidationEnabled())
+        Debug.AddCrashHandler(&RenderDebug::OnCrash); // final census even if the process dies
 
     // create swapchain
     R_CHK(m_pFactory->CreateSwapChainForHwnd(pDevice, m_hWnd, &sd, &sd_fullscreen, NULL, &m_pSwapChain));
@@ -758,6 +794,12 @@ void CHW::DestroyDevice()
     _RELEASE(m_pSwapChain);
 
 #ifdef USE_DX11
+    // Last drain + final census while the device still exists; the queue interface
+    // must be gone before the device is.
+    if (RenderDebug::ValidationEnabled()) {
+        RenderDebug::ReleaseInfoQueue();
+        RenderDebug::Census().Report(true);
+    }
     _RELEASE(pContext);
 #endif
 
@@ -793,6 +835,9 @@ void CHW::Reset(HWND hwnd)
     BOOL bWindowed = (g_screenmode != 2);
 
 #if defined(USE_DX11)
+    // Drain and drop the queue interface for the duration of the swapchain resize;
+    // it is re-attached (same device, same debug layer) once the new buffers exist.
+    RenderDebug::ReleaseInfoQueue();
     cd_fs.Windowed = bWindowed;
 #elif defined(USE_DX10)
     cd.Windowed = bWindowed;
@@ -877,6 +922,11 @@ void CHW::Reset(HWND hwnd)
 #endif
 
     UpdateViews();
+
+#if defined(USE_DX11)
+    RenderDebug::ReattachInfoQueue(pDevice);
+    RenderDebug::DrainInfoQueue();
+#endif
 
     /*
         // Windoze
