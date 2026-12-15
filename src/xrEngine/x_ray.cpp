@@ -1107,6 +1107,20 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 	Core._initialize("xray", NULL, TRUE, fsgame[0] ? fsgame : NULL);
 	renderdoc_initialize();
 
+#if defined(STATIC_RENDERER_R1)
+	if (Core.ParamsData.test(ECoreParams::dxdebug))
+		xrLogger::RendererSinkEnable("r1", "R1 DirectX 9");
+#elif defined(STATIC_RENDERER_R2)
+	if (Core.ParamsData.test(ECoreParams::dxdebug))
+		xrLogger::RendererSinkEnable("r2", "R2 DirectX 9");
+#elif defined(STATIC_RENDERER_R3)
+	if (Core.ParamsData.test(ECoreParams::dxdebug))
+		xrLogger::RendererSinkEnable("r3", "R3 DirectX 10");
+#elif defined(STATIC_RENDERER_R4)
+	if (Core.ParamsData.test(ECoreParams::dxdebug))
+		xrLogger::RendererSinkEnable("r4", "R4 DirectX 11");
+#endif
+
 	InitSettings();
 	Msg(XRAY_MONOLITH_VERSION);
 
