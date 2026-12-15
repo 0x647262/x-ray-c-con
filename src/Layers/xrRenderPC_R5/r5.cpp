@@ -1389,6 +1389,7 @@ void CRender::create()
 void CRender::destroy()
 {
 	Device.seqFrame.Remove(this);
+	drop_ui_queues();
 	Device.ModelDefferClear = nullptr;
 	xr_delete(Target);
 	xr_delete(Models);
@@ -1437,6 +1438,7 @@ void CRender::remove_SkeletonWallmarksFromObject(IKinematics* obj)
 //	reset_begin and reset_end.
 void CRender::reset_begin()
 {
+	drop_ui_queues();
 	if (b_loaded && Details && ((dm_current_size != dm_size) || (ps_r__Detail_density != ps_current_detail_density) ||
 		(ps_r__Detail_height != ps_current_detail_height)))
 	{
@@ -11095,8 +11097,10 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 		//	treating every skeleton like an ordinary hierarchy here, which
 		//	drops R4's distant substitution entirely: full skeletal detail (and
 		//	bone-matrix upload cost) at every distance.
+		//	UI3D icons never substitute: R4 gates this on !get_UI3D() too.
+		const bool ui3d = get_UI3D();
 		BOOL use_lod = FALSE;
-		if (pV->m_lod)
+		if (pV->m_lod && !ui3d)
 		{
 			Fvector Tpos;
 			xform->transform_tiny(Tpos, pV->vis.sphere.P);
@@ -11113,8 +11117,13 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 		else
 		{
 			//	CalculateWallmarks mirrors R4's own gate exactly -
-			//	i_mask[fl_normal], i.e. NOT this shadow-capture phase.
-			if (!smap)
+			//	i_mask[fl_normal], i.e. NOT this shadow-capture phase; a UI3D
+			//	icon is no world surface to mark. An icon's pose is computed
+			//	here, exactly (R4's CalculateBones(TRUE)): nothing else ticks
+			//	the skeleton of a CUI3dStatic model.
+			if (ui3d)
+				pV->CalculateBones(TRUE);
+			else if (!smap)
 				pV->CalculateWallmarks();
 			for (IRenderVisual* rv : pV->children)
 				add_Dynamic(rv, xform);
@@ -11439,9 +11448,19 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 						//	outside the camera frustum - so it is never skipped.
 						const bool smap_full = !smap || r__vk_smap_dyn_apply == 0;
 						if (smap_full)
+						{
 							apply_object(val_pObject);
-						else if (r__vk_smap_dyn_apply == 1)
-							r5_ros_pump(val_pObject);
+						}
+						else
+						{
+							//	apply_object's first act, kept: the obj_ lanes of
+							//	this element's table and the drawn-object pointer
+							//	(particle tint) must follow the caster, or they
+							//	carry the previous draw's values.
+							RCache.bus_object.apply(val_pObject);
+							if (r__vk_smap_dyn_apply == 1)
+								r5_ros_pump(val_pObject);
+						}
 						if (s_dyn_probe.on)
 							s_dyn_probe.apply_ticks += CPU::QPC() - dyn_apply_t0;
 						const u64 smap_t1 = smap_probe ? CPU::QPC() : 0;
@@ -11578,7 +11597,12 @@ void CRender::queue_ui3d_icon(dxRender_Visual* visual, const Fmatrix& xform, flo
 	ShaderElement* element = rimp_select_sh_dynamic(visual, distSQ);
 	if (!element)
 		return;
-	m_ui3d_queue.push_back({visual, xform, distSQ, element->flags.bStrictB2F ? element : nullptr});
+	//	A strict back-to-front icon draws with this element itself, so it must
+	//	own a first pass for set_Element to bind.
+	ShaderElement* material = element->flags.bStrictB2F ? element : nullptr;
+	if (material && (material->passes.empty() || !material->passes[0]))
+		return;
+	m_ui3d_queue.push_back({visual, xform, distSQ, material});
 }
 
 //	Per-pass state that RenderUI3DDirect borrows from the scene and gives back:
@@ -11663,7 +11687,10 @@ void CRender::RenderUI3DDirect()
 {
 	if (m_ui3d_queue.empty())
 		return;
-	if (Target && Target->Valid())
+	//	Without a recording frame (minimized/skipped) the scope switch is a
+	//	no-op, and ui3d_begin's depth-clear latch would leak into the next
+	//	unrelated pass.
+	if (Target && Target->Valid() && FrameLoopVK.m_frame_valid)
 	{
 		r5_sort_ui3d_queue(m_ui3d_queue);
 		R5Ui3dPass pass(*Target);
@@ -11685,6 +11712,12 @@ void CRender::render_renderable_ui()
 {
 	for (IRenderable* object : m_renderable_ui)
 		object->renderable_RenderUI();
+	m_renderable_ui.clear();
+}
+
+void CRender::drop_ui_queues()
+{
+	m_ui3d_queue.clear();
 	m_renderable_ui.clear();
 }
 

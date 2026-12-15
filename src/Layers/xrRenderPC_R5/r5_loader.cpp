@@ -1226,6 +1226,7 @@ void CRender::level_Unload()
 {
 	//	Same contract as level_Load above.
 	RImplementation.m_history_valid = false;
+	RImplementation.drop_ui_queues();
 	if (0 == g_pGameLevel)
 		return;
 	if (!b_loaded)

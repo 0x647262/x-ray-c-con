@@ -17213,7 +17213,7 @@ BOOL CRenderTarget::ssfxwater_final_init()
 
 static bool r5_ui_icons_variant_usable(const ref_shader& shader)
 {
-	return shader._get() && shader->E[0]._get() && !shader->E[0]->passes.empty();
+	return shader._get() && shader->E[0]._get() && !shader->E[0]->passes.empty() && shader->E[0]->passes[0]._get();
 }
 
 BOOL CRenderTarget::ui_icons_init()
@@ -17271,6 +17271,13 @@ CRenderTarget::Ui3dBindings CRenderTarget::ui3d_begin()
 	//	Slot 0 null means the frame's own scope is the one open.
 	ID3DRenderTargetView* const color =
 	    previous.rt[0] ? previous.rt[0] : (ID3DRenderTargetView*)FrameLoopVK.ActiveColorView();
+
+	//	A frame nothing has drawn into yet still owes its deferred clear. Opening
+	//	that scope first takes it here; left pending, the open below would LOAD an
+	//	undefined image and ui3d_end's return to the frame target would then take
+	//	the clear and wipe the icons.
+	if (!previous.rt[0])
+		FrameLoopVK.OpenPendingFrameScope();
 
 	//	The depth clear is a load op of the scope open, and VK_RenderScope::Set
 	//	drops it when the requested set is already open. Opening the colour-only
