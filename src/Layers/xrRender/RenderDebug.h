@@ -26,8 +26,9 @@ enum class ELogCategory : u8 { General, Control, Debug, Stats, Validation, Devic
 enum class ERendererLogVisibility : u8 { DedicatedOnly, MainAndDedicated, PreferDedicated };
 #endif
 
-//	Defined in RenderDebug.cpp, registered as a console cvar by the R4 and R5
-//	console tables. 0 = off. Only meaningful together with -dxdebug.
+//	Defined in RenderDebug.cpp (compiled into R3, R4 and R5), registered as a
+//	console cvar by the R4 and R5 console tables only, so it stays 0 in R3.
+//	0 = off. Only meaningful together with -dxdebug.
 extern int r__debug_verbose;
 
 namespace RenderDebug

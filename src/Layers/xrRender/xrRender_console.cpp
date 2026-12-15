@@ -24,8 +24,8 @@
 #include "../xrRenderVK/vkTexture.h"
 #endif
 
-//	RenderDebug.cpp is linked into R4 and R5 only, so r__debug_verbose (its
-//	definition) can only be bound there.
+//	RenderDebug.cpp is linked into R3, R4 and R5, but only the R4 and R5
+//	console tables register r__debug_verbose (see the matching guard below).
 #if RENDER == R_R4 || RENDER == R_R5
 #include "RenderDebug.h"
 #endif
