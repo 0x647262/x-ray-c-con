@@ -160,30 +160,30 @@ struct FTreeVisual_setup
 //	its constant registers are indexed, not per buffer, so another shader can
 //	overwrite them between two trees.
 //
-//	The table is held by reference: a freed table's address can be handed to
-//	the next one, and a bare pointer compare would then accept it. The holder
-//	is allocated once and never destroyed (a file-scope resptr would release
-//	the table during exit, after the shared_str pool may be gone).
-static bool tree_invariants_due()
+//	The table is identified by address plus g_handler_gen, which
+//	~R_constant_table bumps: a freed table's address can be handed to the next
+//	one, but only after a destruction, so the stamp never accepts a recycled
+//	address (also across vid_restart). The stamp owns no reference, so it keeps
+//	no table or constant buffer alive past the device.
+struct TreeInvariantStamp
 {
-	static ref_ctable* hold = nullptr;
-	static R_constant_table* table = nullptr;
-	static u32 invariant_frame = u32(-1);
-	R_constant_table* cur = RCache.get_ctable();
-	if (!cur)
-		return true;
-	if (table != cur || !hold)
-	{
-		if (!hold)
-			hold = xr_new<ref_ctable>();
-		*hold = ref_ctable(cur);
-		table = cur;
-		invariant_frame = u32(-1);
-	}
-	if (invariant_frame == Device.dwFrame)
-		return false;
-	invariant_frame = Device.dwFrame;
-	return true;
+	const R_constant_table* table = nullptr;
+	u32 handler_gen = 0;
+	u32 frame = u32(-1);
+};
+
+static TreeInvariantStamp g_tree_invariant_stamp;
+
+static bool tree_invariants_written(const R_constant_table* table)
+{
+	const TreeInvariantStamp& stamp = g_tree_invariant_stamp;
+	return stamp.table == table && stamp.frame == Device.dwFrame &&
+		stamp.handler_gen == g_handler_gen.load(std::memory_order_acquire);
+}
+
+static void mark_tree_invariants_written(const R_constant_table* table)
+{
+	g_tree_invariant_stamp = { table, g_handler_gen.load(std::memory_order_acquire), Device.dwFrame };
 }
 #endif
 
@@ -205,10 +205,13 @@ void FTreeVisual::Render(float LOD)
 	RCache.tree.set_m_xform(xform); // matrix
 #if RENDER == R_R4 || RENDER == R_R3
 	//	Per-tree matrices every draw; the frame-invariant set once per table and
-	//	frame (see tree_invariants_due).
-	const bool invariants_due = tree_invariants_due();
+	//	frame (see tree_invariants_written).
+	const R_constant_table* bound_table = RCache.get_ctable();
+	const bool invariants_due = !bound_table || !tree_invariants_written(bound_table);
 	if (invariants_due)
 	{
+		if (bound_table)
+			mark_tree_invariants_written(bound_table);
 		RCache.tree.set_consts(tvs.scale, tvs.scale, 0, 0); // consts/scale
 		RCache.tree.set_wave(tvs.wave); // wave
 		RCache.tree.set_wind(tvs.wind); // wind
@@ -239,7 +242,7 @@ void FTreeVisual::Render(float LOD)
 
 #if RENDER==R_R4 || RENDER==R_R3
 
-	//	Frame-invariant (see tree_invariants_due), so once per table and frame.
+	//	Frame-invariant (see tree_invariants_written), so once per table and frame.
 	if (invariants_due && ps_ssfx_grass_interactive.y > 0)
 	{
 		// Inter grass Settings
