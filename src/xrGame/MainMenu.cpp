@@ -308,6 +308,7 @@ bool CMainMenu::ReloadUI()
 	m_startDialog = smart_cast<CUIDialogWnd*>(dlg);
 	if (!m_startDialog)
 	{
+		xr_delete(dlg); // not a CUIDialogWnd: nothing else owns it
 		m_Flags.set(flActive | flNeedChangeCapture, FALSE);
 		return false;
 	}
@@ -554,8 +555,8 @@ void CMainMenu::OnFrame()
 		bool b_is_16_9 = (float)Device.dwWidth / (float)Device.dwHeight > (UI_BASE_WIDTH / UI_BASE_HEIGHT + 0.01f);
 		if (b_is_16_9 != m_activatedScreenRatio)
 		{
-			ReloadUI();
-			m_startDialog->SendMessage(m_startDialog, MAIN_MENU_RELOADED, NULL);
+			if (ReloadUI())
+				m_startDialog->SendMessage(m_startDialog, MAIN_MENU_RELOADED, NULL);
 		}
 	}
 }
