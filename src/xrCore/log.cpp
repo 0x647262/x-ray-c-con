@@ -144,8 +144,10 @@ void xrLogger::Msg(LPCSTR Msg, va_list argList)
 	string4096	formattedMessage;
 	int MsgSize = _vsnprintf(formattedMessage, sizeof(formattedMessage) - 1, Msg, argList);
 
+	// A negative result means the text did not fit: keep the truncated
+	// (sizeof - 1 byte) message instead of silently dropping it.
 	if (MsgSize < 0)
-		return;
+		MsgSize = (int)sizeof(formattedMessage) - 1;
 
 	formattedMessage[MsgSize] = 0;
 
@@ -259,6 +261,72 @@ void xrLogger::FlushLog()
 	theLogger->UnpauseLogging();
 }
 
+bool xrLogger::FlushLogSync(u32 timeoutMs)
+{
+	if (theLogger == nullptr)
+		return false;
+
+	return theLogger->InternalFlushLogSync(timeoutMs);
+}
+
+bool xrLogger::InternalFlushLogSync(u32 timeoutMs)
+{
+	// On the logger thread (e.g. from a log callback or an assert raised while
+	// printing) we can neither wait for ourselves nor re-enter record
+	// printing: flush what is already written and report "not drained".
+	if (bLogThreadRunning.load(std::memory_order_acquire) &&
+		logThreadId.load(std::memory_order_acquire) == (u32)GetCurrentThreadId())
+	{
+		InternalFlushLog();
+		return false;
+	}
+
+	const DWORD startTick = GetTickCount();
+
+	// Logger thread running: ask it to drain + flush and wait for its ack.
+	// No logger lock is held while waiting. Immediate mode prints on the
+	// calling thread already, so it takes the inline path below.
+	if (bLogThreadRunning.load(std::memory_order_acquire) && bIsAlive && !bImmediateMode)
+	{
+		const u32 ticket = flushSyncRequested.fetch_add(1, std::memory_order_acq_rel) + 1;
+		for (;;)
+		{
+			bFlushRequested = true;
+			SetEvent(hLogThread);
+			if ((s32)(flushSyncCompleted.load(std::memory_order_acquire) - ticket) >= 0)
+				return true;
+			if (!bLogThreadRunning.load(std::memory_order_acquire) || !bIsAlive)
+				break;
+			if ((DWORD)(GetTickCount() - startTick) >= timeoutMs)
+				break;
+			Sleep(1);
+		}
+	}
+
+	// Logger thread not running (before it started, after shutdown, or it
+	// failed to answer in time): drain and flush on this thread. Probe the
+	// queue lock first so a thread that died holding it cannot hang a fatal
+	// path; the probe lock is released again before printing because print
+	// callbacks take other logger locks.
+	bool drained = true;
+	while (!logDataGuard.TryEnter())
+	{
+		if ((DWORD)(GetTickCount() - startTick) >= timeoutMs)
+		{
+			drained = false;
+			break;
+		}
+		Sleep(1);
+	}
+	if (drained)
+	{
+		logDataGuard.Leave();
+		InternalPrintAllRecords();
+	}
+	InternalFlushLog();
+	return drained;
+}
+
 void xrLogger::SetImmediateMode(bool enable)
 {
 	if (theLogger == nullptr)
@@ -308,7 +376,11 @@ xrLogger::xrLogger()
 	: logFile(nullptr), bFastDebugLog(false), 
 	bIsAlive(true),
 	bFlushRequested(false),
-	bImmediateMode(false)
+	bImmediateMode(false),
+	bLogThreadRunning(false),
+	logThreadId(0),
+	flushSyncRequested(0),
+	flushSyncCompleted(0)
 {
 	hLogThread = CreateEvent(nullptr, TRUE, FALSE, nullptr);
 }
@@ -350,23 +422,22 @@ void xrLogger::InternalPrintRecord()
 
 	{
 		xrCriticalSectionGuard g(&logDataGuard);
+		// Re-checked under the lock: FlushLogSync may drain from a second
+		// thread while the logger thread pops the same queue.
+		if (logData->empty())
+			return;
 		theRecord = logData->front();
 		logData->pop();
 	}
 
 	xr_vector<xr_string> LogLines = theRecord.Message.Split('\n');
 
-	string256 TimeOfDay = {};
-
 	PROF_EVENT("Log: Apply Messages", PROF_CAT(IO))
-		int TimeOfDaySize = 0;
 	for (const xr_string& line : LogLines)
 	{
-		string4096 finalLine;
-		xr_strconcat(finalLine, TimeOfDay, line.c_str());
-
-		int FinalSize = TimeOfDaySize + (int)line.size();
-		// line is ready, ready up everything
+		// Lines are used as-is: a fixed-size staging buffer made any
+		// line >= 4096 bytes a Debug.fatal on this thread.
+		const char* finalLine = line.c_str();
 
 		// Output to MSVC debug output
 		if (IsDebuggerPresent() && !bFastDebugLog)
@@ -375,28 +446,33 @@ void xrLogger::InternalPrintRecord()
 			OutputDebugStringA("\n");
 		}
 
-		// demonized: add tempLogData in case the logFile initialization takes time
-		if (logFile != nullptr)
+		// demonized: add tempLogData in case the logFile initialization takes time.
+		// logFlushGuard (recursive) serializes the writer and tempLogData between
+		// the logger thread and a FlushLogSync drain on a crashing thread.
 		{
-			IWriter* mutableWritter = (IWriter*)logFile;
-
-			while (!tempLogData.empty())
+			xrCriticalSectionGuard fileGuard(&logFlushGuard);
+			if (logFile != nullptr)
 			{
-				auto line = tempLogData.front();
-				tempLogData.pop();
-				mutableWritter->w(line.c_str(), line.size());
-				mutableWritter->w("\r\n", 2);
-			}
+				IWriter* mutableWritter = (IWriter*)logFile;
 
-			// write to file
-			mutableWritter->w(finalLine, FinalSize);
-			mutableWritter->w("\r\n", 2);
-			if (bImmediateMode)
-                InternalFlushLog();
-		}
-		else
-		{
-			tempLogData.push(finalLine);
+				while (!tempLogData.empty())
+				{
+					auto pending = tempLogData.front();
+					tempLogData.pop();
+					mutableWritter->w(pending.c_str(), pending.size());
+					mutableWritter->w("\r\n", 2);
+				}
+
+				// write to file
+				mutableWritter->w(finalLine, (u32)line.size());
+				mutableWritter->w("\r\n", 2);
+				if (bImmediateMode)
+					InternalFlushLog();
+			}
+			else
+			{
+				tempLogData.push(line);
+			}
 		}
 
 		xrCriticalSectionGuard guard(&logCallbackGuard);
@@ -422,29 +498,36 @@ void xrLogger::InternalPrintAllRecords()
 
 void xrLogger::LogThreadEntry()
 {
-	auto FlushLogIfRequestedLambda = [this]()
-		{
-			if (bFlushRequested)
-			{
-				InternalFlushLog();
-				bFlushRequested = false;
-			}
-		};
+	logThreadId.store((u32)GetCurrentThreadId(), std::memory_order_release);
+	bLogThreadRunning.store(true, std::memory_order_release);
 
 	while (true)
 	{
 		if (!bIsAlive)
 		{
-			CloseHandle(hLogThread);
+			bLogThreadRunning.store(false, std::memory_order_release);
+			// hLogThread is deliberately not closed: FlushLogSync may still be
+			// between its liveness check and SetEvent on it.
 			return;
 		}
 		
 		WaitForSingleObject(hLogThread, INFINITE);
 		{
 			PROF_EVENT("Log Frame", PROF_CAT(IO));
-			InternalPrintAllRecords();
+			// Every FlushLogSync ticket issued up to here was issued before
+			// the drain below starts, so its records are covered by it.
+			const u32 syncTarget = flushSyncRequested.load(std::memory_order_acquire);
+
+			// Re-arm the wake-up BEFORE draining: resetting it afterwards
+			// lost any record enqueued (and signalled) during the drain.
 			PauseLogging();
-			FlushLogIfRequestedLambda();
+			InternalPrintAllRecords();
+
+			if (bFlushRequested.exchange(false) ||
+				syncTarget != flushSyncCompleted.load(std::memory_order_relaxed))
+				InternalFlushLog();
+
+			flushSyncCompleted.store(syncTarget, std::memory_order_release);
 		}
 	}
 }
