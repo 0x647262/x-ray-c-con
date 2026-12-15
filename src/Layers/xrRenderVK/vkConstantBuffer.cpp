@@ -237,6 +237,40 @@ void VK_ConstantBufferShadow::seta(R_constant* C, R_constant_load& L, u32 e, con
         it->set(A);
 }
 
+void VK_ConstantBufferShadow::set_bytes(R_constant* C, R_constant_load& L, const void* data, u32 bytes)
+{
+    const u32 size = L.size;
+    if (!size)
+        return;
+
+    const u32 offset = u32(L.index);
+    const u32 copied = (bytes < size) ? bytes : size;
+
+    //	Value compare first, on the shadow as it stands: the bus rewrites every
+    //	lane for every draw and a write that changes nothing must not re-upload
+    //	the block. Only valid while the shadow is the authority; a ring-direct
+    //	block goes through Access() (which pulls the ring back) and writes
+    //	unconditionally. An out-of-block offset also falls through so Access()
+    //	logs it once and drops the write.
+    if (!m_ring_direct && offset + size <= m_size && offset + size <= m_active)
+    {
+        const u8* cur = m_data.data() + offset;
+        bool same = !copied || memcmp(cur, data, copied) == 0;
+        for (u32 i = copied; same && i < size; ++i)
+            same = (cur[i] == 0);
+        if (same)
+            return;
+    }
+
+    u8* it = (u8*)Access(offset, size, C->name.c_str());
+    if (!it)
+        return;
+    if (copied)
+        CopyMemory(it, data, copied);
+    if (size > copied)
+        ZeroMemory(it + copied, size - copied);
+}
+
 void VK_ConstantBufferShadow::seta_rows(R_constant* C, R_constant_load& L, u32 e, const Fvector4* rows, u32 row_count)
 {
     VERIFY(RC_float == C->type);

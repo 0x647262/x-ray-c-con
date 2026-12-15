@@ -77,6 +77,19 @@ public:
 		seta(C, e, data);
 	}
 
+	//	Raw bytes over each active stage's declared size (Shader Bus lanes):
+	//	min(bytes, load.size) of `data`, the tail zeroed. Same six-stage fan-out
+	//	as set(); see VK_ConstantBufferShadow::set_bytes for the dirty rule.
+	ICF void set_bytes(R_constant* C, const void* data, u32 bytes)
+	{
+		if (C->destination & RC_dest_pixel) { GetCBuffer(C, BT_PixelBuffer).set_bytes(C, C->ps, data, bytes); }
+		if (C->destination & RC_dest_vertex) { GetCBuffer(C, BT_VertexBuffer).set_bytes(C, C->vs, data, bytes); }
+		if (C->destination & RC_dest_geometry) { GetCBuffer(C, BT_GeometryBuffer).set_bytes(C, C->gs, data, bytes); }
+		if (C->destination & RC_dest_hull) { GetCBuffer(C, BT_HullBuffer).set_bytes(C, C->hs, data, bytes); }
+		if (C->destination & RC_dest_domain) { GetCBuffer(C, BT_DomainBuffer).set_bytes(C, C->ds, data, bytes); }
+		if (C->destination & RC_dest_compute) { GetCBuffer(C, BT_Compute).set_bytes(C, C->cs, data, bytes); }
+	}
+
 	//	Bulk float4-array write (CBackend::set_ca_rows): row_count consecutive
 	//	elements starting at element `e`, one shadow access per active stage.
 	//	Byte-identical to calling seta(C, e + i, rows[i]) per row, including the
