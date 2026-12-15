@@ -296,6 +296,20 @@ public:
 
 #if defined(USE_DX10) || defined(USE_DX11)
 	IC void get_ConstantDirect(shared_str& n, u32 DataSize, void** pVData, void** pGData, void** pPData);
+	// Same as above for a caller that already resolved the constant (get_c) once for the
+	// bound table: skips the per-call name lookup. C must belong to the CURRENT ctable;
+	// a null C answers null like a name miss.
+	ICF void get_ConstantDirect(R_constant* C, u32 DataSize, void** pVData, void** pGData, void** pPData)
+	{
+		if (C)
+			constants.access_direct(C, DataSize, pVData, pGData, pPData);
+		else
+		{
+			if (pVData) *pVData = 0;
+			if (pGData) *pGData = 0;
+			if (pPData) *pPData = 0;
+		}
+	}
 #else	//USE_DX10
 	IC R_constant_array& get_ConstantCache_Vertex() { return constants.a_vertex; }
 	IC R_constant_array& get_ConstantCache_Pixel() { return constants.a_pixel; }

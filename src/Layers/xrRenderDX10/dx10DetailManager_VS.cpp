@@ -6,6 +6,10 @@
 
 #include "../xrRenderDX10/dx10BufferUtils.h"
 
+//	_mm_prefetch, for the instance walk in hw_Render_dump (same header
+//	DetailManager.cpp pulls in).
+#include <xmmintrin.h>
+
 // Vars to store wind prev frame data ( Motion vectors )
 static u32 prev_frame = -1;
 static float prev_time = 0;
@@ -140,6 +144,23 @@ void CDetailManager::hw_Render(light* L)
 	RCache.set_CullMode(CULL_CCW);
 }
 
+//	Dedupe stamp: a (table, dump call)
+//	pair per table whose invariant set (dump parameters, xform, grass_align,
+//	benders) hw_Render_dump has already written during that call. The values
+//	live in the constant buffer's CPU shadow (dx10ConstantBuffer::m_pBufferData,
+//	re-uploaded whole by Flush whenever dirty), so they survive the draws in
+//	between. Eight slots, round-robin; an evicted table only costs a rewrite,
+//	never a wrong value. Keyed on the call, not the frame: hw_Render runs
+//	several times a frame and prev_wave/prev_wind change between those calls.
+struct SDetailInvariantStamp
+{
+	const R_constant_table* table;
+	u32 call;
+};
+static SDetailInvariantStamp s_invariant_stamp[8];
+static u32 s_invariant_next = 0;
+static u32 s_dump_call = 0;
+
 void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave, const Fvector4& wind, 
 									const Fvector4& prev_wave, const Fvector4& prev_wind, u32 var_id, u32 lod_id, light* L)
 {
@@ -181,6 +202,20 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 
 	vis_list& list = m_visibles[var_id];
 
+	//	Once per dump: neither GMBase's sector set, pOutdoorSector nor the
+	//	light's GMLight is written from inside this function, so the per-
+	//	instance is_sector_visible tests (an SRW-locked map lookup each) all
+	//	answer the same. When either rejects, EVERY instance of every object
+	//	would `continue`: the pass loop is skipped outright. The per-object
+	//	`vis.clear_not_free()` below still runs.
+	const bool smap_light = RImplementation.phase == CRender::PHASE_SMAP && L;
+	const bool skip_batches = !RImplementation.GMBase.is_sector_visible(RImplementation.pOutdoorSector) ||
+		(smap_light && !L->GMLight.is_sector_visible(RImplementation.pOutdoorSector));
+	const float light_range_sq = smap_light ? _sqr(L->range) : 0.f;
+	const u32 dump_call = ++s_dump_call;
+	//	fade_distance is not written by anything reachable from this dump.
+	const bool fade_by_light = fade_distance <= -1;
+
 	CEnvDescriptor& desc = *g_pGamePersistent->Environment().CurrentEnv;
 	Fvector c_sun, c_ambient, c_hemi;
 	c_sun.set(desc.sun_color.x, desc.sun_color.y, desc.sun_color.z);
@@ -195,25 +230,41 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 		xr_vector<SlotItemVec*>& vis = list[O];
 		if (!vis.empty())
 		{
-			for (u32 iPass = 0; iPass < Object.shader->E[lod_id]->passes.size(); ++iPass)
+			for (u32 iPass = 0; !skip_batches && iPass < Object.shader->E[lod_id]->passes.size(); ++iPass)
 			{
 				// Setup matrices + colors (and flush it as necessary)
 				//RCache.set_Element				(Object.shader->E[lod_id]);
 				RCache.set_Element(Object.shader->E[lod_id], iPass);
 				RImplementation.apply_lmaterial();
 
-				//	This could be cached in the corresponding consatant buffer
-				//	as it is done for DX9
-				RCache.set_c(strConsts, consts);
-				RCache.set_c(strWave, wave);
-				RCache.set_c(strDir2D, wind);
-				RCache.set_c(strXForm, Device.mFullTransform);
-				RCache.set_c(strGrassAlign, ps_ssfx_terrain_grass_align);
+				//	The dump parameters, xform, grass_align and the benders are
+				//	identical for every object and pass of this call, so they are
+				//	written once per bound table per call instead of once per pass.
+				bool write_invariants = true;
+				for (const SDetailInvariantStamp& st : s_invariant_stamp)
+				{
+					if (st.table == RCache.get_ctable() && st.call == dump_call)
+					{
+						write_invariants = false;
+						break;
+					}
+				}
+				if (write_invariants)
+				{
+					s_invariant_stamp[s_invariant_next] = { RCache.get_ctable(), dump_call };
+					s_invariant_next = (s_invariant_next + 1) % 8;
 
-				RCache.set_c(strWavePrev, prev_wave);
-				RCache.set_c(strDir2DPrev, prev_wind);
+					RCache.set_c(strConsts, consts);
+					RCache.set_c(strWave, wave);
+					RCache.set_c(strDir2D, wind);
+					RCache.set_c(strXForm, Device.mFullTransform);
+					RCache.set_c(strGrassAlign, ps_ssfx_terrain_grass_align);
 
-				if (ps_ssfx_grass_interactive.y > 0)
+					RCache.set_c(strWavePrev, prev_wave);
+					RCache.set_c(strDir2DPrev, prev_wind);
+				}
+
+				if (write_invariants && ps_ssfx_grass_interactive.y > 0)
 				{
 					RCache.set_c(strGrassSetup, ps_ssfx_int_grass_params_1);
 
@@ -255,29 +306,37 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 					}
 				}
 
+				//	Handles resolved once per pass: they are valid for the table
+				//	set_Element just bound, which does not change until the next
+				//	pass. The resolved POINTERS into the shadow are never kept
+				//	across a batch: every flush needs the by-handle access again,
+				//	it is what marks the buffer dirty for the next upload.
+				R_constant* c_array_const = RCache.get_c(strArray);
+				R_constant* c_exdata_const = RCache.get_c(strExData);
+
+				//	`exdata` is an SSFX addition; whether the bound element has it
+				//	is settled here once, and the per-batch remap below is skipped
+				//	when it does not.
 				Fvector4* c_ExData = 0;
 				{
 					void* pExtraData;
-					RCache.get_ConstantDirect(strExData, hw_BatchSize * sizeof(Fvector4), &pExtraData, 0, 0);
+					RCache.get_ConstantDirect(c_exdata_const, hw_BatchSize * sizeof(Fvector4), &pExtraData, 0, 0);
 					c_ExData = (Fvector4*)pExtraData;
 				}
-				VERIFY(c_ExData);
+				const bool have_exdata = (0 != c_ExData);
 
-				//ref_constant constArray = RCache.get_c(strArray);
-				//VERIFY(constArray);
-
-				//u32			c_base				= x_array->vs.index;
-				//Fvector4*	c_storage			= RCache.get_ConstantCache_Vertex().get_array_f().access(c_base);
 				Fvector4* c_storage = 0;
 				//	Map constants to memory directly
 				{
 					void* pVData;
-					RCache.get_ConstantDirect(strArray,
+					RCache.get_ConstantDirect(c_array_const,
 					                          hw_BatchSize * sizeof(Fvector4) * 4,
 					                          &pVData, 0, 0);
 					c_storage = (Fvector4*)pVData;
 				}
 				VERIFY(c_storage);
+				if (!c_storage)
+					continue;
 
 				u32 dwBatch = 0;
 
@@ -290,29 +349,32 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 					SlotItemVecIt _iE = items->end();
 					for (; _iI != _iE; _iI++)
 					{
+						//	The list holds POINTERS into the SlotItem pool, so the
+						//	hardware prefetcher cannot see the ~180-byte objects they
+						//	name. Four ahead; the distance form keeps a debug-iterator
+						//	build from forming a past-the-end iterator.
+						if ((_iE - _iI) > 4)
+							_mm_prefetch((const char*)_iI[4], _MM_HINT_T0);
+
 						SlotItem& Instance = **_iI;
 
-						if (!RImplementation.GMBase.is_sector_visible(RImplementation.pOutdoorSector))
+						//	Sector visibility (general and shadow-pass) is per dump:
+						//	see skip_batches above. Only the range test is per instance.
+						if (smap_light && L->position.distance_to_sqr(Instance.position) >= light_range_sq)
 							continue;
-
-						if (RImplementation.phase == CRender::PHASE_SMAP && L)
-						{
-							if (!L->GMLight.is_sector_visible(RImplementation.pOutdoorSector))
-								continue;
-
-							if (L->position.distance_to_sqr(Instance.position) >= _sqr(L->range))
-								continue;
-						}
 
 						u32 base = dwBatch * 4;
 
-						Instance.alpha += GoToValue(Instance.alpha, Instance.alpha_target);
+						//	Steady-state instances are already at their target and
+						//	GoToValue would return 0 and write the same value back.
+						if (Instance.alpha != Instance.alpha_target)
+							Instance.alpha += GoToValue(Instance.alpha, Instance.alpha_target);
 
 						float scale = 1.f;
 
 						// Sort of fade using the scale
 						// fade_distance == -1 use light_position to define "fade", anything else uses fade_distance
-						if (fade_distance <= -1)
+						if (fade_by_light)
 							scale *= 1.0f - Instance.position.distance_to_xz_sqr(light_position) * 0.005f;
 						else if (Instance.distance > fade_distance)
 							scale *= 1.0f - abs(Instance.distance - fade_distance) * 0.005f;
@@ -354,20 +416,34 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 							// restart
 							dwBatch = 0;
 
-							//	Remap constants to memory directly (just in case anything goes wrong)
+							//	Remap constants to memory directly: re-arms the buffer's
+							//	dirty flag for the next upload. Must not be hoisted.
 							{
 								void* pVData;
-								RCache.get_ConstantDirect(strArray,
+								RCache.get_ConstantDirect(c_array_const,
 								                          hw_BatchSize * sizeof(Fvector4) * 4,
 								                          &pVData, 0, 0);
 								c_storage = (Fvector4*)pVData;
 							}
 							VERIFY(c_storage);
+							if (!c_storage)
+								break;
+
+							//	Null stays null: only re-arm when the element has exdata.
+							if (have_exdata)
+							{
+								void* pExtraData;
+								RCache.get_ConstantDirect(c_exdata_const, hw_BatchSize * sizeof(Fvector4),
+								                          &pExtraData, 0, 0);
+								c_ExData = (Fvector4*)pExtraData;
+							}
 						}
 					}
+					if (!c_storage)
+						break;
 				}
 				// flush if nessecary
-				if (dwBatch)
+				if (dwBatch && c_storage)
 				{
 					Device.Statistic->RenderDUMP_DT_Count += dwBatch;
 					u32 dwCNT_verts = dwBatch * Object.number_vertices;
