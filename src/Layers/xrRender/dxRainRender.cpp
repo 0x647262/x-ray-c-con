@@ -57,7 +57,7 @@ LPCSTR rain_rt_name(ID3DRenderTargetView* rt)
 	if (T.rt_Generic && rt == T.rt_Generic->pRT) return "rt_Generic";
 	if (T.rt_Color && rt == T.rt_Color->pRT) return "rt_Color";
 	if (T.rt_Position && rt == T.rt_Position->pRT) return "rt_Position";
-	if (T.rt_ssfx_prev_frame && rt == T.rt_ssfx_prev_frame->pRT) return "rt_ssfx_prev_frame";
+	if (T.rt_ssfx_taa_pv_frame && rt == T.rt_ssfx_taa_pv_frame->pRT) return "rt_ssfx_taa_pv_frame";
 	if (rt == HW.pBaseRT) return "swapchain";
 #else
 	//	R5 drops every colour view before it opens the swapchain scope
@@ -772,7 +772,7 @@ void dxRainRender::Render(CEffect_Rain& owner)
 				    (RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0.f) ? "on" : "off",
 				    rain_rt_name(taa_cur),
 #if RENDER == R_R4
-				    "rt_ssfx_prev_frame",
+				    "rt_ssfx_taa_pv_frame",
 #else
 				    "rt_prev_color",
 #endif
