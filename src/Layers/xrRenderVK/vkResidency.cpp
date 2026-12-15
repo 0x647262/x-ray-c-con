@@ -634,6 +634,16 @@ namespace
 			if (is_manual) Msg("! vk_residency: '%s' is a $user$ texture - not eligible", name);
 			return EAdmitResult::Rejected;
 		}
+		//	bNoEvict owners (sky env copy, colour-map LUTs) copy the surface
+		//	rather than apply it, so dwLastUsedFrame/demand never move and the
+		//	texture always looks cold; neither a demotion nor the emergency
+		//	Unload may touch it, same as the shared age evictor
+		//	(CResourceManager::EvictStalledTextures).
+		if (t->bNoEvict)
+		{
+			if (is_manual) Msg("! vk_residency: '%s' is marked no-evict - not eligible", name);
+			return EAdmitResult::Rejected;
+		}
 		if (t->pTheora || t->pAVI || t->is_seq() || t->is_gif())
 		{
 			if (is_manual) Msg("! vk_residency: '%s' is a video/seq/gif texture - not eligible", name);
@@ -1830,7 +1840,10 @@ namespace
 			ref_texture& r = batch[bi];
 			++scanned;
 			CTexture* t = r._get();
-			if (!t || t->flags.bUser)
+			//	bNoEvict is bucketed with $user$: both are owner-managed, never
+			//	demoted or cold-evicted by this controller (see the matching
+			//	check in r5_vk_residency_admit).
+			if (!t || t->flags.bUser || t->bNoEvict)
 			{
 				++reject_ineligible;
 				++reject_ineligible_user;
