@@ -128,7 +128,15 @@ void CDetail::Load(IReader* S)
 void CDetail::Optimize()
 {
 	xr_vector<u16> vec_indices, vec_permute;
+#if defined(USE_VK)
+	//	No CHWCaps on R5. This only feeds the post-transform-cache simulation
+	//	that picks a triangle order, so it wants a plausible cache depth rather
+	//	than a queried one - DX10 hardcodes 24 for the same reason
+	//	(HWCaps.cpp:253).
+	const int cache = 24;
+#else
 	const int cache = HW.Caps.geometry.dwVertexCache;
+#endif
 
 	// Stripify
 	vec_indices.assign(indices, indices + number_indices);

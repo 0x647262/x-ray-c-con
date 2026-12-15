@@ -206,7 +206,10 @@ void CBlender_Model_EbB::Compile(CBlender_Compile& C)
 		case 1:
 			vsname = psname = "model_env_lq";
 
-#if RENDER==R_R4
+			//	o.ssfx_glass probed identically for R4/R5 (r4.cpp:494/
+			//	r5_stubs.cpp:303, same FS.exist(r3\ssfx_glass.ps) check); a
+			//	plain by-name vs/ps technique swap, not DX11-only.
+#if RENDER==R_R4 || RENDER==R_R5
 			if (RImplementation.o.ssfx_glass && !C.HudElement)
 				vsname = psname = "ssfx_glass";
 #endif
@@ -216,7 +219,14 @@ void CBlender_Model_EbB::Compile(CBlender_Compile& C)
 			C.r_dx10Texture("s_base", C.L_textures[0]);
 			C.r_dx10Texture("s_env", oT2_Name);
 
-#if RENDER==R_R4
+			//	r2_RT_accum/"$user$generic_temp" are name-keyed shared
+			//	textures, not DX-typed handles - R5 creates both under these
+			//	exact strings (r5_rendertarget.cpp:3338 rt_Accumulator,
+			//	:3442 rt_ssfx_generic_temp, refreshed by ssfx_generic_temp_
+			//	update() before phase_ssfx_ssr) - and fx\glass_normal is a
+			//	plain file-backed texture load. R4-only was an ifdef
+			//	omission, not an R4 mechanism VK cannot reach.
+#if RENDER==R_R4 || RENDER==R_R5
 			if (RImplementation.o.ssfx_glass)
 			{
 				C.r_dx10Texture("s_accumulator", r2_RT_accum);

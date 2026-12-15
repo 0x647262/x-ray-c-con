@@ -156,6 +156,10 @@ void CDetailManager::cache_Update(int v_x, int v_z, Fvector& view, int limit)
 		}
 	}
 
+#if defined(USE_VK)
+	const u32 d3_pending = RenderDebug::Enabled() ? u32(cache_task.size()) : 0;
+#endif
+
 	// Task performer
 	if(ps_r2_ls_flags.test(R2FLAG_FAST_DETAILS_UPDATE))
 	{
@@ -211,6 +215,13 @@ void CDetailManager::cache_Update(int v_x, int v_z, Fvector& view, int limit)
 			cache_task.erase(best_id);
 		}
 	}
+
+#if defined(USE_VK)
+	//	Slots decompressed this call = tasks queued before the performer minus
+	//	tasks left after it (both performer branches remove one task per decompress).
+	if (RenderDebug::Enabled())
+		g_vk_details_d3.decomp += d3_pending - u32(cache_task.size());
+#endif
 
 	if (bNeedMegaUpdate)
 	{

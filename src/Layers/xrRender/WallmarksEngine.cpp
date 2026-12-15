@@ -524,8 +524,13 @@ void CWallmarksEngine::Render()
                 PROF_EVENT("STATIC_WALLMARKS", PROF_CAT(VFX));
                 for (auto& [sector, static_vec] : slot->static_items)
                 {
+#if defined(USE_VK)
+                    if (!RImplementation.is_sector_visible(sector))
+                        continue;
+#else
                     if (!RImplementation.GMBase.is_sector_visible(static_cast<CSector*>(sector)))
                         continue;
+#endif
 
                     for (int j = 0; j < static_vec.size(); j++)
                     {
@@ -609,8 +614,13 @@ void CWallmarksEngine::Render()
         }
     }
 	
-	// Level-wmarks
+	// Level-wmarks. R4 draws the dsgraph's mapStaticSorted.Wmark here; R5
+	// has no dsgraph and collects these visuals in CRender::m_wmarks instead,
+	// which CRenderTarget::phase_wallmarks draws in the scene phase - so the
+	// dispatch is skipped under USE_VK, not replaced in this file.
+#if !defined(USE_VK)
 	RImplementation.GMBase.r_dsgraph_render_wmarks();
+#endif
 	Device.Statistic->RenderDUMP_WM.End();
 
 	// Projection

@@ -4,7 +4,10 @@
 
 #include "tss_def.h"
 
-#if defined(USE_DX10) || defined(USE_DX11)
+//	R5 records the same tokens: they name states D3D9 has no enum for
+//	(anisotropy, comparison sampling, alpha to coverage), which Vulkan has as
+//	much as D3D11 does.
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 enum	XRDX10SAMPLERSTATETYPE
 {
 	XRDX10SAMP_ANISOTROPICFILTER	=	256,

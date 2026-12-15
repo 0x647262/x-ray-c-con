@@ -26,6 +26,10 @@ enum class ELogCategory : u8 { General, Control, Debug, Stats, Validation, Devic
 enum class ERendererLogVisibility : u8 { DedicatedOnly, MainAndDedicated, PreferDedicated };
 #endif
 
+//	Defined in RenderDebug.cpp, registered as a console cvar by the R4 and R5
+//	console tables. 0 = off. Only meaningful together with -dxdebug.
+extern int r__debug_verbose;
+
 namespace RenderDebug
 {
 	enum : u32
@@ -53,6 +57,8 @@ namespace RenderDebug
 	inline bool Enabled()           { return (Flags() & kEnabled) != 0; }
 	inline bool ValidationEnabled() { return (Flags() & kValidation) != 0; }
 	inline bool MarkersEnabled()    { return (Flags() & kMarkers) != 0; }
+	//	r__debug_verbose: extra-heavy probes, only on top of -dxdebug.
+	inline bool VerboseEnabled()    { return Enabled() && r__debug_verbose != 0; }
 
 	//	Wrap-safe throttle on the engine clock (Device.dwTimeGlobal, milliseconds).
 	//	True at most once per period_ms for a given last_ms; a zero last_ms means

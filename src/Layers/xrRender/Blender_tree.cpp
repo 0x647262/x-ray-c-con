@@ -218,7 +218,15 @@ void CBlender_Tree::Compile(CBlender_Compile& C)
 	{
 	case SE_R2_NORMAL_HQ: // deffer
 
-#if defined(USE_DX11)
+		//	Capability-gated shader variant (r5_stubs.cpp:289/r4.cpp:480 both
+		//	probe FS.exist(deffer_tree_branch_aref_bump-hq.ps) into o.
+		//	ssfx_branches identically), then uber_deffer(C, true, tvs, tps,
+		//	...) below - the same by-name shader lookup this function
+		//	already runs unconditionally for R3/R4/R5 alike ("tree"/"tree_s"
+		//	a few lines up, C.r_dx10Texture("s_waves",...) below). DX11-only
+		//	was an omission, not an R4 mechanism VK cannot reach - nothing
+		//	past this branch differs by backend.
+#if defined(USE_DX11) || defined(USE_VK)
 		// Is a branch/bush. Use a different VS
 		if (oBlend.value && !oNotAnTree.value && RImplementation.o.ssfx_branches)
 		{

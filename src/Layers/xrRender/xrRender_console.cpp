@@ -11,6 +11,35 @@
     #include "FSR3Wrapper.h"
 #endif
 
+#if defined(USE_VK)
+//	vkHW.h first: it defines VK_USE_PLATFORM_WIN32_KHR before vulkan.h, and
+//	whichever include reaches vulkan.h first fixes the platform surface for
+//	the whole translation unit.
+#include "../xrRenderVK/vkHW.h"
+#include "../xrRenderVK/vkSamplerCache.h"
+#include "../xrRenderVK/vkDraw.h"
+#include "../xrRenderVK/vkResidency.h"
+//	r__tex_lod's runtime-image half: extent/mip count/VkFormat of the resident
+//	image, which CTexture::desc cannot answer on this backend.
+#include "../xrRenderVK/vkTexture.h"
+#endif
+
+//	RenderDebug.cpp is linked into R4 and R5 only, so r__debug_verbose (its
+//	definition) can only be bound there.
+#if RENDER == R_R4 || RENDER == R_R5
+#include "RenderDebug.h"
+#endif
+
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+//	Same forward-decl convention every other consumer of these uses
+//	(ResourceManager.cpp, uber_deffer.cpp, vkResidency.cpp): defined per
+//	backend in xrRenderDX10/dx10Texture.cpp and xrRenderVK/vkSH_Texture.cpp,
+//	with no shared header to hang them on. Both are read by r__tex_lod below.
+void fix_texture_name(LPSTR fn);
+BOOL renderer_texture_source_info(LPCSTR name, u32& out_width, u32& out_height, u32& out_mips,
+                                  u32& out_format, BOOL& out_format_known);
+#endif
+
 u32 ps_Preset = 2;
 xr_token qpreset_token [ ] = {
 	{"Minimum", 0},
@@ -63,7 +92,13 @@ xr_token qssao_token [ ] = {
 	{"st_opt_low", 1},
 	{"st_opt_medium", 2},
 	{"st_opt_high", 3},
-#if defined(USE_DX10) || defined(USE_DX11)
+	//	USE_VK joins the DX10/DX11 arm: ultra selects R4's 48-valley HDAO
+	//	COMPUTE kernel, and R5 has a compute pipeline now
+	//	(vkPipeline.cpp:VK_PipelineManager::GetCompute). Without USE_VK here the
+	//	token is unreachable from the console, so ps_r_ssao could never reach 4
+	//	no matter what the renderer supported - the clamp in ssao_init was only
+	//	half the reason R5's "ultra" was silently R4's "high".
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	{"st_opt_ultra", 4},
 #endif
 	{0, 0}
@@ -74,7 +109,7 @@ xr_token qsun_quality_token [ ] = {
 	{"st_opt_low", 0},
 	{"st_opt_medium", 1},
 	{"st_opt_high", 2},
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	{"st_opt_ultra", 3},
 	{"st_opt_extreme", 4},
 #endif	//	USE_DX10
@@ -198,6 +233,11 @@ float ps_r__ssaHZBvsTEX = 96.f; //RO
 
 int ps_r__tf_Anisotropic = 8;
 float ps_r__tf_Mipbias = 0.0f;
+//	R5-only ambient-occlusion strength: 0 disables AO outright, 1 is the R4
+//	behaviour, above 1 exaggerates. Consumed by the embedded AO pass in
+//	r5_rendertarget.cpp through a local extern; R4's r2_ssao quality tokens
+//	do not map onto R5's single fixed-quality port.
+float ps_r__ssao_strength = 1.f;
 // R1
 float ps_r1_ssaLOD_A = 64.f;
 float ps_r1_ssaLOD_B = 48.f;
@@ -400,6 +440,192 @@ float ps_r4_hdr10_sun_dawn_begin   = 4.5f;  // r4-only, 24 hour format
 float ps_r4_hdr10_sun_dawn_end     = 6.0f;  // r4-only, 24 hour format
 float ps_r4_hdr10_sun_dusk_begin   = 18.5f; // r4-only, 24 hour format
 float ps_r4_hdr10_sun_dusk_end     = 21.0f; // r4-only, 24 hour format
+
+
+// VK-only: skip water draws in the forward pass. A/B toggle for the water bug:
+// with water off, a still-black lakebed region means the composite already
+// wrote black there (geometry fault), a revealed bed means the water draw
+// itself produces the black. Default off so behaviour is unchanged.
+int ps_r_vkwater_skip = 0; // r5-only, default = off
+
+//	VK-only BUFFER VISUALISER, and the single most productive instrument in
+//	this port: the composite branches on it before the tonemap, so what
+//	reaches the screen is what is IN the buffer, ungraded. It has located the
+//	black sky layer, the dead distortion mask, the wet-sheen chain and the
+//	depth-poisoned sky dome, each in one run.
+//
+//	     0  off - the lit scene
+//	G-buffer, decoded through the mounted shader closure:
+//	     1  eye depth, /100 ramp (near dark, far bright)
+//	     2  view-space normal, decoded
+//	     3  albedo, raw (no fog, no sky blend - distant geometry solidifies)
+//	     4  written-by-geometry classification: GREEN geometry, RED sky/unwritten
+//	     5  the live occlusion producer, raw (no no-occlusion substitution)
+//	     9  R hemi as stored, G material word x0.75, B nDotV
+//	   6-8  UNAVAILABLE - these reported the ambient/BRDF response, which only
+//	        the mounted combine owns; the visualiser draws a magenta hatch and
+//	        logs the reason rather than reproducing it
+//	    10  rt_Accumulator, raw (dynamic lights before the composite)
+//	    11  UNAVAILABLE - no sky-layer target exists in this renderer
+//	    12  rt_Distort: R/G |offset| off the 127/255 neutral x10, B unused
+//	    13  scene depth attachment, raw: BLUE far-clear, RED written (green
+//	        ramps how near) - the buffer no other mode can show
+//	    14  rt_spot_smap, the per-light spot shadow map, same colour key as 13
+//	    15  rt_vol_spot raw, x20 - the volumetric sum BEFORE its tonemap
+//
+//	Read by r5_rendertarget.cpp (the composite's debug arm) only. Every mode
+//	suppresses bloom, SMAA and the PP tier so an instrument never ships
+//	through a grading chain.
+int r__vkdebug_gbuffer = 0;
+//	BISECT SWITCHES. Each turns a suspicion into one console toggle instead of
+//	a build cycle; every one of them has convicted or exonerated a subsystem
+//	at least once. Defaults are always the SHIPPING behaviour.
+//	0 = record every draw fully, bypassing the per-command-buffer state memo.
+int r__vkdebug_elision = 1;
+//	Constant-ring write-through for large blocks. OFF: measured a net LOSS -
+//	it trades a cached 4 KB memcpy for an uncached read out of write-combined
+//	memory whenever the same block is touched again, which the detail path
+//	does every batch (19.9 us/batch against DX11's 3.8). The mechanism is kept
+//	behind this switch; see the gate in vkConstantBuffer.cpp:AccessDirect for
+//	what would have to change for it to pay.
+int r__vk_const_writethrough = 0;
+// RES-01 automatic residency controller (vkResidency.cpp) - default ON.
+//
+// It has to be on by default because r__vk_streaming_budget below is on by
+// default: the load-time pressure gate (VK_HW::HeapPressureSkip) inflates a
+// texture's skip when the heap is tight and CANNOT undo it, so this
+// controller is the only thing that gives those textures their mips back.
+// With it off, whichever textures happened to load late stayed blurred for
+// the whole session - observed directly in run 053309. "Off" is now a
+// diagnostic (A/B the controller), not the shipping configuration.
+//
+// The manual `vk_residency` command's exact-skip transition mechanism is
+// unchanged and always available regardless of this switch; ON layers a
+// throttled render-thread scan/rank/admit pass on the same mechanism - see
+// vkResidency.h's own header comment for the full contract.
+int r__vk_residency_auto = 1;
+// 5A-2 startup latches. r__vk_skin_bone_ubo feeds the R5_SKIN_BONE_UBO shader define,
+// so it is read at shader compile time and needs a restart to change; 0 keeps the
+// SPIR-V byte-identical. r__vk_skin_bone_cache is live (0 = per-draw shadow upload).
+// NEEDS TESTING before the default flips to 1: the A/B/A/B run (-vkdebug) showed
+// bone-block ring traffic 6-8 MB/f -> 0.33 MB/f with audit bad=0 and 0 mismatched
+// rows, but -vkdebug's palette verify reads the shadow, not the ring slices, so the
+// GPU-side data is unverified; no -vkvalidate run with 1 yet and no clean
+// -vkdebug OFF perf A/B (matched-scene Render difference was inside noise).
+int r__vk_skin_bone_ubo = 0;
+int r__vk_skin_bone_cache = 1;
+// R5 output grade (r5_output_grade.cpp) in windowed/borderless (g_screenmode != 2).
+// R4 grades through IDXGIOutput::SetGammaControl, which DXGI only honours in
+// fullscreen, so 0 (default) is DX11 parity: windowed/borderless frames are not
+// graded. 1 grades them too (the pre-W8 R5 behaviour). Fullscreen is always
+// graded regardless. Read per frame, live.
+int r__vk_grade_windowed = 0;
+// Fraction of the PHYSICAL device-local heap that bounds the residency
+// controller's effective streaming target - a CEILING, not the target
+// itself. The target's DEFAULT is the live driver budget minus an explicit
+// reserve (VK_HW::DeviceLocalStreamingBudget, vkHW.cpp), which reacts to
+// real available VRAM (other applications, the desktop compositor) instead
+// of assuming the whole physical heap is always free; this fraction only
+// stops that default from ever climbing past a fixed slice of physical
+// VRAM even if the driver briefly over-reports. 0.75 leaves a fixed 25% of
+// physical VRAM for the desktop and other applications.
+//
+// HISTORY - this default was 0.90, and an earlier 0.75 was reverted for
+// having "throttled well below memory that was genuinely available", i.e.
+// blurred textures while the live budget still had room. It is back at 0.75
+// by operator directive, on evidence that reading did not have: with
+// load-time enforcement bypassed (r__vk_pressure_skip 0) a 16368 MB heap ran
+// usage to 14276 MB against a raw budget of 14276 MB - raw-free 0 MB - and
+// GPU work per frame went from 3.55-11.41 ms to 186-194 ms (~5 fps), with the
+// frame period tracking GPU work almost exactly
+// (d031d45d9aa7e58f-r5-20260901t061134.465z.log). Saturating the driver's
+// live budget costs an order of magnitude more than reduced mips do. The
+// margin is taken against PHYSICAL heap size, so it also bounds the case
+// where the live budget itself over-reports.
+//
+// The blur cost of a lower ceiling is real and unchanged: a tighter ceiling
+// makes load-time degradation bind EARLIER. If textures are blurry while
+// `vk_residency auto` reports headroom, this fraction is the first suspect.
+// 0.80 (2026-09-04): at 0.75 a 16368 MB heap with a 14456 MB live budget
+// settled in the controller's dead band at target_headroom 28 MB with ~150
+// textures / ~500 MB of unmet promote deficit and 1.8 GB of raw headroom
+// idle (bba71989bdd042ec-xray-20260904t025755.940z.log). The reserve baked
+// into DeviceLocalStreamingBudget now protects the raw-free-0 cliff the
+// 0.75 directive was written against; 0.80 leaves ~1.3 GB of raw headroom
+// at full target on that GPU.
+//
+// A SOFT target, not a cap: render targets, static buffers, the swapchain and
+// the constant rings are not demotable, so if those alone exceed it the
+// controller holds at its demand-derived floor instead of demoting everything
+// chasing a number it cannot reach. Never set this to 1.00 to "fix" blurred
+// textures - that hides the demand/recovery problem behind an oversubscribed
+// heap; use `vk_residency auto` to read why the controller is not recovering.
+float r__vk_streaming_budget = 0.80f;
+//	Pipeline pre-warm budget in MILLISECONDS of level-load time, 0 = off.
+//	R5 builds a VkPipeline on the render thread the first time a material is
+//	drawn (vkPipeline.cpp:VK_PipelineManager::GetGraphics, reached from
+//	vkDraw.cpp:PrepareDrawVK), so every material first seen mid-traversal is a
+//	multi-millisecond stall inside the frame. CRender::PrewarmPipelines
+//	(r5_loader.cpp) spends this many ms at level load building those pipelines
+//	up front instead. Also the A/B knob: 0 restores the pre-2026-08-11 load time
+//	and the in-frame builds with it.
+int r__vk_prewarm_ms = 1500;
+//	Cap, in MB, on the decoded DDS payloads the RAM-first texture path parks in
+//	system memory between load and first bind (vkSH_Texture.cpp, the block
+//	comment above r5_ram_payload_make_room_locked). Before the cap a level's
+//	whole texture set sat there - ~25 GB observed - and was never released.
+//	Over it, the oldest payloads are freed and re-read from disk when the
+//	texture is bound. 0 = no byte cap (the low-physical-RAM headroom guard stays
+//	active either way). Live-settable; applies from the next payload publish.
+int r__vk_ram_payload_mb = 1536;
+// r5-only kill switch for the per-light accumulation scissor bound. 1 = bound
+// each light to its projected screen rect (default), 0 = every light fullscreen,
+// which is the pre-2026-08-10 behaviour. Here so a suspected missing-light bug
+// can be convicted or cleared in ONE run instead of a build cycle.
+int r__vk_light_scissor = 1;
+// r5-only A/B probe for the point-light "wedge rays" defect (six-face hull
+// seams around a shadowed point light). Default OFF: deployed behaviour is
+// unchanged until an operator flips it live at the affected light.
+// r__vk_point_unshadowed 1: every point light accumulates through the
+// single-sphere UNSHADOWED element, skipping the six per-face cube-map draws
+// entirely. Rays vanish -> the per-face shadow sampling is the mechanism.
+int r__vk_point_unshadowed = 0;
+// r5-only sun-shaft visualiser. 0 = normal blend. 1 = write the BLURRED shaft
+// texture (rt_sunshafts_1) straight to the scene, opaque, so the mask and the
+// radial fade can be read directly instead of inferred from a blown-out frame.
+int r__vk_sunshafts_debug = 0;
+// r5-only DIAGNOSTIC for the sun shadow pass. 1 = draw it (default, R4 behaviour);
+// 0 = skip it, for measuring its cost. It exists because the pass was enabled with
+// its cost UNMEASURED and the scene walk then went from 6.57 ms to 44-68 ms - and
+// with no switch there was no way to attribute that. Not a correctness switch: the
+// default is R4's behaviour and 0 is for measurement only.
+int r__vkdebug_smap = 1;
+// r5-only DIAGNOSTIC. 1 (default) = VK_HW::HeapPressureSkip's load-time mip
+// degradation is active, which is shipping behaviour. 0 = bypass it entirely
+// and let the driver decide, which is only meaningful on a device advertising
+// VK_EXT_pageable_device_local_memory (there an implementation MAY page rather
+// than fail a device-local allocation - MAY, never must, and never for
+// host-local memory).
+//
+// Exists because the gate's founding premise ("R5 cannot page") predates that
+// extension being enabled by thirteen days and was never re-tested. Read the
+// answer from hard_failures / hard_failure_first and the once-only "refused
+// both placements" error: clean plus full-resolution textures means the driver
+// paged; any hard failure or 1x1 stand-in means the premise still holds.
+//
+// NOT a shipping toggle - on a driver that does not page this trades blur for
+// missing textures. Deliberately unpersisted.
+int r__vk_pressure_skip = 1;
+
+
+
+int r__vkdebug_rainpasses = 3; // r5-only rain-pass bisect: 3 = all passes (default), 0 = off
+//	r5-only stage-bypass bitmask for the SSFX stages restored 2026-08-25
+//	(d0f920c6 + follow-ups) - convicts/exonerates one stage per console
+//	toggle instead of a build cycle, same doctrine as the switches above.
+//	Bits SKIP a stage: 1=ssfx_ssr 2=ssfx_il 4=pp blur draws 8=dof draws
+//	16=ssfx_sss_ext 32=gasmask dudv/drops. 0 = shipping behaviour.
+int r__vkdebug_ssfx_mask = 0;
 
 float ps_r2_img_exposure = 1.0f; // r2-only
 float ps_r2_img_gamma = 1.0f; // r2-only
@@ -716,12 +942,29 @@ class CCC_tf_Aniso : public CCC_Integer
 public:
 	void apply()
 	{
+#if defined(USE_VK)
+		//	R4 rebuilds every live sampler state when this changes
+		//	(dx10SamplerStateCache::SetMaxAnisotropy). R5 samplers are
+		//	immutable objects owned by the sampler cache and referenced by the
+		//	vkStates that resolved them, so they are never destroyed on a
+		//	change. Instead the cache folds the value into its lookup key and
+		//	bumps a generation: the next draw or dispatch
+		//	(r5_sync_sampler_generation, vkDraw.cpp) re-resolves every live
+		//	vkState against the new value and retires the superseded samplers
+		//	once the GPU is past them, so the change is live without a restart.
+		int val = *value;
+		clamp(val, 1, 16);
+		if (SamplerCacheVK.SetMaxAnisotropy(val))
+			Msg("* VK: r__tf_aniso=%d; applied to every live sampler state on the next draw", val);
+		return;
+#else
 		if (0 == HW.pDevice) return;
 		int val = *value;
 		clamp(val, 1, 16);
+#endif
 #if defined(USE_DX10) || defined(USE_DX11)
 		SSManager.SetMaxAnisotropy(val);
-#else	//	USE_DX10
+#elif !defined(USE_VK)	//	USE_DX10
 		for (u32 i = 0; i < HW.Caps.raster.dwStages; i++)
 			CHK_DX(HW.pDevice->SetSamplerState( i, D3DSAMP_MAXANISOTROPY, val ));
 #endif	//	USE_DX10
@@ -749,14 +992,23 @@ class CCC_tf_MipBias : public CCC_Float
 public:
 	void apply()
 	{
+#if defined(USE_VK)
+		//	Same contract as the anisotropy handler above: a generation bump
+		//	makes the next draw or dispatch re-resolve every live vkState
+		//	against the new bias, so the change is live without a restart.
+		if (SamplerCacheVK.SetMipLodBias(*value))
+			Msg("* VK: r__tf_mipbias=%g; applied to every live sampler state on the next draw", *value);
+		return;
+#else
 		if (0 == HW.pDevice) return;
+#endif
 
 #if defined(USE_DX10) || defined(USE_DX11)
 		//	TODO: DX10: Implement mip bias control
 		//VERIFY(!"apply not implmemented.");
 		//Done. Thanks for reminding me.
 		SSManager.SetMipLODBias(*value);
-#else	//	USE_DX10
+#elif !defined(USE_VK)	//	USE_DX10
 		for (u32 i = 0; i < HW.Caps.raster.dwStages; i++)
 			CHK_DX(HW.pDevice->SetSamplerState( i, D3DSAMP_MIPMAPLODBIAS, *((LPDWORD) value)));
 #endif	//	USE_DX10
@@ -850,16 +1102,13 @@ public:
 
 	virtual void Execute(LPCSTR args)
 	{
-		RImplementation.Models->dump();
+		if (RImplementation.Models)
+			RImplementation.Models->dump();
 	}
 };
 
-#if RENDER == R_R4
-//	Forward declarations: both defined in xrRenderDX10/dx10Texture.cpp, with no shared header to hang them on.
-void fix_texture_name(LPSTR fn);
-BOOL renderer_texture_source_info(LPCSTR name, u32& out_width, u32& out_height, u32& out_mips,
-                                  u32& out_format, BOOL& out_format_known);
-//	Paired texture mip/LOD evidence, R4 DX11 (paired with the R5 Vulkan backend):
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+//	Paired texture mip/LOD evidence, R4 DX11 / R3 DX10 / R5 Vulkan:
 //
 //	  r__tex_lod <texture_name>
 //
@@ -922,6 +1171,24 @@ BOOL renderer_texture_source_info(LPCSTR name, u32& out_width, u32& out_height, 
 //	dxRainRender.cpp's rain_report_pass_state is the pattern for the other
 //	question ("what does THIS pass resolve for THIS named sampler"), which
 //	starts from a known shader rather than a texture name.
+//	Substring filter for the PERIODIC per-texture records emitted from
+//	R_Backend_Runtime.cpp, so a matched cross-backend comparison does not
+//	need the operator to type one r__tex_lod per asset per backend.
+//
+//	It filters the OBSERVED set only - the textures already ranked in
+//	s_tex_ranked because a draw bound them this window. It performs no
+//	registry lookup by name, loads nothing, probes no file for a name that
+//	is not already there, and cannot keep a texture alive. A name that no
+//	draw touched simply does not appear, which is itself the honest answer
+//	to "is this asset bound on this backend".
+//
+//	Empty (the default) means the emitted record set is byte-identical to
+//	what it was before this existed. Matching is case-sensitive against
+//	CTexture::cName as stored - deliberately NOT a second normalisation,
+//	because texture-key case is already load-bearing elsewhere in this
+//	codebase (dx10SH_Texture.cpp's GetMaterial -> map_TD::find).
+char r__tex_lod_watch[128] = { 0 };
+
 class CCC_TexLod : public IConsole_Command
 {
 	//	One numeric field, or "n/a" - never a substitute value. Each call site
@@ -989,10 +1256,25 @@ public:
 		//	A DXGI_FORMAT and a VkFormat are different enumerations; the record
 		//	namespaces every format it prints so the two logs cannot be misread
 		//	as sharing one numbering.
+#if defined(USE_VK)
+		const LPCSTR fmt_space = "vk";
+#else
 		const LPCSTR fmt_space = "dxgi";
+#endif
 		u32 img_w = 0, img_h = 0, img_mips = 0, img_fmt = 0;
 		BOOL has_img = FALSE;
 		BOOL img_fmt_known = FALSE;
+#if defined(USE_VK)
+		{
+			//	Exactly the read r5_vk_residency_status performs: raw handle,
+			//	no reference, no loading wait.
+			ID3DBaseTexture* surface = t->surface_get_raw();
+			u32 layers = 0, depth = 0;
+			has_img = (nullptr != surface) &&
+				TexturesVK.Shape((VkImage)surface, img_w, img_h, img_mips, layers, depth, &img_fmt);
+			img_fmt_known = has_img;
+		}
+#else
 		{
 			//	surface_get_raw() (SH_Texture.h) so this diagnostic cannot
 			//	mutate what it reports: the balanced surface_get() would
@@ -1026,6 +1308,7 @@ public:
 				img_fmt_known = TRUE;
 			}
 		}
+#endif
 
 		//	--- texture-filter globals the sampler cache folds in --------------
 		//	No per-texture sampler is resolvable from a texture name (see this
@@ -1034,14 +1317,33 @@ public:
 		//	the whole sampler story this record tells.
 		u32 tf_aniso = 0;
 		float tf_bias = 0.f;
+#if defined(USE_VK)
+		tf_aniso = SamplerCacheVK.GetMaxAnisotropy();
+		tf_bias = SamplerCacheVK.GetMipLodBias();
+#else
 		tf_aniso = SSManager.GetMaxAnisotropy();
 		tf_bias = SSManager.GetMipLODBias();
+#endif
 
 		string32 b_srcw, b_srch, b_srcm, b_srcf;
 		string32 b_imgw, b_imgh, b_imgm, b_imgf;
 		string32 b_orig, b_req, b_want, b_res, b_pend, b_gen;
 
 		//	--- mip-skip / residency bookkeeping ------------------------------
+#if defined(USE_VK)
+		VK_ResidencySnapshot res;
+		const BOOL has_res = r5_vk_residency_snapshot(name, res);
+		const LPCSTR f_orig = field_u32(res.original_mips, has_res, b_orig);
+		const LPCSTR f_req = field_u32(res.requested_skip, has_res, b_req);
+		const LPCSTR f_want = field_u32(res.wanted_skip, has_res, b_want);
+		const LPCSTR f_res = field_u32(res.resident_skip, has_res, b_res);
+		const LPCSTR f_pend = field_u32(res.pending_skip, has_res, b_pend);
+		const LPCSTR f_gen = field_u32(res.generation, has_res, b_gen);
+		//	res.state is a static literal on success and already "?" in the
+		//	default-constructed struct; "n/a" is the record's own spelling for
+		//	a field with no value, so it wins over that placeholder.
+		const LPCSTR f_state = has_res ? res.state : "n/a";
+#else
 		//	No load-time skip record and no demote/promote pipeline on this
 		//	generation - see this class's own comment.
 		const LPCSTR f_orig = field_u32(0, FALSE, b_orig);
@@ -1051,6 +1353,7 @@ public:
 		const LPCSTR f_pend = field_u32(0, FALSE, b_pend);
 		const LPCSTR f_gen = field_u32(0, FALSE, b_gen);
 		const LPCSTR f_state = "n/a";
+#endif
 
 		//	src w/h are reported independently of src mips: on R5 a PNG payload
 		//	yields a real mip count (one) and no extent at all.
@@ -1066,7 +1369,13 @@ public:
 			" | skip orig=%s req=%s want=%s resident=%s pending=%s"
 			" | residency state=%s gen=%s";
 
+#if defined(USE_VK)
+		LPCSTR generation = "VK";
+#elif RENDER == R_R4
 		LPCSTR generation = "R4";
+#else
+		LPCSTR generation = "R3";
+#endif
 
 		RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
 		    record,
@@ -1089,6 +1398,164 @@ public:
 };
 #endif
 
+#if defined(USE_VK)
+class CCC_R5_Sentinels : public IConsole_Command
+{
+public:
+	CCC_R5_Sentinels(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; };
+
+	virtual void Execute(LPCSTR args)
+	{
+		r5_report_sentinels(TRUE);
+	}
+};
+
+
+
+//	`vk_stats` grammar (command contract):
+//	  vk_stats | dump   -> dump the latest completed window (equivalent forms)
+//	  vk_stats on | 1    -> enable automatic per-window output
+//	  vk_stats off | 0   -> disable automatic output only
+//	  vk_stats reset      -> request a clean baseline at the next render-frame
+//	This command only toggles output/reset requests; collection, baseline
+//	advancement and snapshot publication run on the render thread regardless
+//	(vkDraw.h/.cpp, VkStats' territory) - this file only calls its API.
+class CCC_VK_Stats : public IConsole_Command
+{
+public:
+	CCC_VK_Stats(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; };
+
+	virtual void Execute(LPCSTR args)
+	{
+		if (0 == args[0] || EQ(args, "dump"))
+		{
+			r5_vk_stats_dump();
+		}
+		else if (EQ(args, "on") || EQ(args, "1"))
+		{
+			r5_vk_stats_set_enabled(TRUE);
+			Msg("- vk_stats on");
+		}
+		else if (EQ(args, "off") || EQ(args, "0"))
+		{
+			r5_vk_stats_set_enabled(FALSE);
+			Msg("- vk_stats off");
+		}
+		else if (EQ(args, "reset"))
+		{
+			r5_vk_stats_request_reset();
+			Msg("- vk_stats: reset scheduled for the next render-frame boundary");
+		}
+		else
+			InvalidSyntax();
+	}
+
+	virtual void Status(TStatus& S)
+	{
+		xr_strcpy(S, r5_vk_stats_enabled() ? "on" : "off");
+	}
+
+	virtual void Info(TInfo& I)
+	{
+		xr_strcpy(I, "'on/off/dump/reset' or '1/0'");
+	}
+};
+
+//	RES-01 manual vertical slice, plus the automatic controller's status
+//	line (r__vk_residency_auto is the control - a cvar, not a command
+//	argument, per RES-01's "sane fixed defaults preferred / only essential
+//	tuning controls" - this grammar only adds a read-only report):
+//	  vk_residency <texture_name> <skip>   - request exact resident top-mip skip
+//	  vk_residency status <texture_name>   - report requested/wanted/resident/pending/state
+//	  vk_residency auto                    - report the automatic controller's status line
+//	Tokenizing and the synchronous admission result only - the whole
+//	demotion/promotion pipeline lives in vkResidency.h/.cpp.
+class CCC_VK_Residency : public IConsole_Command
+{
+public:
+	CCC_VK_Residency(LPCSTR N) : IConsole_Command(N) {};
+
+	virtual void Execute(LPCSTR args)
+	{
+		string256 tok1, tok2;
+		tok1[0] = 0;
+		tok2[0] = 0;
+		sscanf(args, "%255s %255s", tok1, tok2);
+
+		if (EQ(tok1, "auto"))
+		{
+			// RES-01 emergency-eviction telemetry follow-up: the status
+			// line now also carries per-pass scan/reject counters and the
+			// last no-action reason (vkResidency.cpp), string256 no longer
+			// fits it without truncation.
+			string1024 out;
+			r5_vk_residency_auto_status(out, sizeof(out));
+			Msg("- vk_residency auto: %s", out);
+			return;
+		}
+
+		if (0 == tok1[0] || 0 == tok2[0])
+		{
+			InvalidSyntax();
+			return;
+		}
+
+		if (EQ(tok1, "status"))
+		{
+			string256 out;
+			if (r5_vk_residency_status(tok2, out, sizeof(out)))
+				Msg("- vk_residency status: %s", out);
+			return;
+		}
+
+		u32 skip = 0;
+		if (1 != sscanf(tok2, "%u", &skip))
+		{
+			InvalidSyntax();
+			return;
+		}
+		r5_vk_residency_request(tok1, skip);
+	}
+
+	virtual void Info(TInfo& I)
+	{
+		xr_strcpy(I, "'<texture_name> <skip>', 'status <texture_name>', or 'auto'");
+	}
+};
+
+//	GATE-07 audit (docs/r5/gate07-inert-controls.md) re-derived: R3's and
+//	R4's own "consumer" of this cvar (r4_rendertarget_accum_direct.cpp:
+//	256-282, r4_rendertarget_draw_rain.cpp:201-216) computes zMin/zMax from
+//	OLES_SUN_LIMIT_27_01_07 and then never uses either value - the one call
+//	that would (`u_DBT_enable`, R2's nv-DBT early-z hint) is commented out
+//	tree-wide under "TODO: DX10: Check if DX10 has analog for NV DBT". R4
+//	itself is dead here, so an R5 consumer would add behavior neither
+//	generation has - the opposite of parity. This control has
+//	nothing to reject: R4 keeps accepting the write silently, so R5 does
+//	too, byte-identical - only a one-time log is added, so a user who types
+//	r2_sun_far learns it is a no-op on every renderer generation instead of
+//	assuming it is an R5-only gap.
+class CCC_SunFar_Inert : public CCC_Float
+{
+public:
+	CCC_SunFar_Inert(LPCSTR N, float* V) : CCC_Float(N, V, 51.f, 180.f) {};
+
+	virtual void Execute(LPCSTR args)
+	{
+		CCC_Float::Execute(args);
+		Msg("! r2_sun_far has no live consumer on any renderer generation "
+		    "(R4's nv-DBT early-z hint that reads it is dead/commented code, "
+		    "R2/R3/R4 all compute and discard the value) - accepted for "
+		    "save/replay parity, no visual effect on R5 either");
+	}
+
+	virtual void Info(TInfo& I)
+	{
+		xr_strcpy(I, "accepted, no effect on any renderer (equally inert - docs/r5/gate07-inert-controls.md)");
+	}
+};
+#endif
+
 class CCC_SSAO_Mode : public CCC_Token
 {
 public:
@@ -1098,8 +1565,27 @@ public:
 
 	virtual void Execute(LPCSTR args)
 	{
+#if defined(USE_VK)
+		//	CCC_Token::Execute's own stricmp walk leaves *value untouched
+		//	on an unmatched token and still calls InvalidSyntax, but this
+		//	class's switch below runs unconditionally afterward - on an
+		//	invalid token *value still holds the PREVIOUS mode, so the switch
+		//	silently re-applies it instead of leaving state alone as the
+		//	invalid-syntax report implies. Doing the same stricmp lookup
+		//	(get_token_id, case-insensitive, matching CCC_Token's own walk)
+		//	up front and returning before the switch on a miss keeps state
+		//	untouched on invalid input while still reaching the switch for a
+		//	valid same-value repeat.
+		const int id = get_token_id(tokens, args);
+		if (id < 0)
+		{
+			InvalidSyntax();
+			return;
+		}
+		*value = (u32)id;
+#else
 		CCC_Token::Execute(args);
-
+#endif
 		switch (*value)
 		{
 		case 0:
@@ -1200,6 +1686,12 @@ public :
 
 		Msg("memory usage  mb \t \t video    \t managed      \t system \n");
 
+#if defined(USE_VK)
+		//	No per-pool bookkeeping on R5: VMA owns the budget. Wire
+		//	vmaGetHeapBudgets in here when the numbers matter.
+		float textures_managed = (float)(m_base + m_lmaps) / 1024 / 1024;
+		Msg("textures          	 	 %f 	 %f 	 %f ", 0.f, textures_managed, 0.f);
+#else
 		float vb_video = (float)HW.stats_manager.memory_usage_summary[enum_stats_buffer_type_vertex][D3DPOOL_DEFAULT] /
 			1024 / 1024;
 		float vb_managed = (float)HW.stats_manager.memory_usage_summary[enum_stats_buffer_type_vertex][D3DPOOL_MANAGED]
@@ -1230,6 +1722,7 @@ public :
 		Msg("\nTotal             \t \t %f \t %f \t %f ", vb_video + ib_video + rt_video,
 		    textures_managed + vb_managed + ib_managed + rt_managed,
 		    vb_system + ib_system + rt_system);
+#endif
 	}
 };
 
@@ -1486,8 +1979,14 @@ public:
 #endif
 
 #if RENDER!=R_R1
+#if defined(USE_VK)
+//	r_pixel_calculator is a D3D9 surface-readback utility with no R5 port;
+//	the build_ssa command is left unregistered below.
+#else
 #include "r__pixel_calculator.h"
+#endif
 
+#if !defined(USE_VK)
 class CCC_BuildSSA : public IConsole_Command
 {
 public:
@@ -1502,6 +2001,7 @@ public:
 #endif	//	USE_DX10
 	}
 };
+#endif	// !USE_VK
 #endif
 
 class CCC_DofFar : public CCC_Float
@@ -1644,6 +2144,49 @@ public:
 	}
 };
 
+//	A DIAGNOSTIC integer that must NEVER latch into user.ltx. Same no-save idiom
+//	as CCC_DofNear/CCC_DofFar above, for the opposite reason: those own their
+//	persistence elsewhere, this one must not be persisted at all.
+//
+//	Why this exists: r__vk_pressure_skip bypasses load-time mip degradation. Left
+//	at 0 it lets the texture loader run device-local memory up to the driver's
+//	live budget - a run measured usage 14332 MB against a 14331 MB budget with an
+//	effective streaming target of 12276 MB, GPU work per frame at 186-194 ms
+//	against 3.55-11.41 ms healthy (~5 fps), and the desktop compositor stuttering
+//	alongside. The console had saved it into user.ltx, so it survived every
+//	restart while the source comment claimed it was unpersisted. A switch whose
+//	wrong setting is invisible in-game, costs ~30x frame time, and degrades the
+//	whole machine must not outlive the session that armed it.
+class CCC_IntegerNoSave : public CCC_Integer
+{
+public:
+	CCC_IntegerNoSave(LPCSTR N, int* V, int _min = 0, int _max = 999) :
+		CCC_Integer(N, V, _min, _max) { ; }
+
+	virtual void Save(IWriter* F) { ; }
+};
+
+//	r__vk_const_writethrough is locked to 0: enabling it measured a ~22 ms/frame
+//	loss (uncached write-combined readback in the detail path, see the comment
+//	at its definition above). The variable stays because vkConstantBuffer.cpp
+//	still gates on it; the console just cannot turn it on - a stale
+//	`r__vk_const_writethrough 1` in user.ltx is forced back to 0 with a warning.
+class CCC_IntegerLockedOff : public CCC_Integer
+{
+public:
+	CCC_IntegerLockedOff(LPCSTR N, int* V) : CCC_Integer(N, V, 0, 1) { ; }
+
+	virtual void Execute(LPCSTR args)
+	{
+		CCC_Integer::Execute(args);
+		if (*value)
+		{
+			*value = 0;
+			Msg("! %s is locked to 0: enabling it measured a ~22 ms/frame regression", cName);
+		}
+	}
+};
+
 class CCC_DumpResources : public IConsole_Command
 {
 public:
@@ -1651,8 +2194,9 @@ public:
 
 	virtual void Execute(LPCSTR args)
 	{
-		RImplementation.Models->dump();
-		dxRenderDeviceRender::Instance().Resources->Dump(false);
+		if (RImplementation.Models)
+			RImplementation.Models->dump();
+		DEV->Dump(false);   // spelled via DEV so the R5 arm resolves too
 	}
 };
 
@@ -1937,7 +2481,9 @@ void xrRender_initconsole()
 	CMD1(CCC_RestoreQuadIBData, "r_restore_quad_ib_data");
 #ifdef DEBUG
 #if RENDER!=R_R1
+#if !defined(USE_VK)
 	CMD1(CCC_BuildSSA,	"build_ssa"				);
+#endif
 #endif
 	CMD4(CCC_Integer,	"r__lsleep_frames",		&ps_r__LightSleepFrames,	4,		30		);
 	CMD4(CCC_Float,		"r__ssa_glod_start",	&ps_r__GLOD_ssa_start,		128,	512		);
@@ -1978,24 +2524,90 @@ void xrRender_initconsole()
 	CMD4(CCC_Vector3,	"r__d_tree_wave",		&ps_r__Tree_Wave,			tw_min, tw_max	);
 #endif // DEBUG
 
-	//no ram textures should be enabled by default on r3/r4
-	if (RENDER == R_R3 || RENDER == R_R4) ps_r__common_flags.set(RFLAG_NO_RAM_TEXTURES, TRUE);
+	// R4's default is GPU-only (RAM textures off). R5 clears the mask, so its
+	// RAM-first texture path is on by default; r__no_ram_textures 1 restores
+	// GPU-only and -noramtex is an unconditional override.
+#if defined(USE_VK)
+	ps_r__common_flags.set(RFLAG_NO_RAM_TEXTURES, FALSE);
+#else
+	// no RAM textures should be enabled by default on R3/R4
+	if (RENDER == R_R3 || RENDER == R_R4)
+		ps_r__common_flags.set(RFLAG_NO_RAM_TEXTURES, TRUE);
+#endif
 
-	CMD4(CCC_Integer, "r__occq_debug", &occq_debug, 0, 1);
+	CMD4(CCC_IntegerNoSave, "r__occq_debug", &occq_debug, 0, 1);
 
 	CMD3(CCC_Mask, "r__no_ram_textures", &ps_r__common_flags, RFLAG_NO_RAM_TEXTURES);
 	CMD3(CCC_Mask, "r__hom_dynamic", &ps_r__common_flags, RFLAG_HOM_DYNAMIC);
 	CMD2(CCC_tf_Aniso, "r__tf_aniso", &ps_r__tf_Anisotropic); //	{1..16}
 	CMD2(CCC_tf_MipBias, "r__tf_mipbias", &ps_r__tf_Mipbias); // {-3 +3}
-#if RENDER == R_R4
-	//	Paired texture mip/LOD evidence - see CCC_TexLod for the field contract.
-	//	Operator-invoked and read-only: it prints one record and returns, mutates no
-	//	render state and runs on no draw path. Not -dxdebug gated, so it is a console
-	//	command on shipping DX11 builds; kept deliberately while the texture-LOD
-	//	investigation is live, and this whole registration goes when it closes.
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+	//	Paired texture mip/LOD evidence, identical grammar and record schema on
+	//	R3/R4 and R5 - see CCC_TexLod for the field contract.
+	//
+	//	TODO (operator-approved, scheduled): DROP this registration once the
+	//	texture-LOD investigation closes. It is deliberately kept for now
+	//	because it is the only paired R3/R4-vs-R5 mip evidence we have, and the
+	//	investigation is live: the current capture shows 3,696 of 7,378 load
+	//	admissions pressure-degraded by 13,978 mip-instances with zero
+	//	promotion requests all session, and this command is how the DX side of
+	//	that comparison gets measured at all.
+	//
+	//	It is retained KNOWINGLY out of contract: every other addition to a
+	//	shared/R4-facing file is either compile-time USE_VK-gated or gated on
+	//	-dxdebug, and this one is neither - it registers a console command on
+	//	shipping DX builds. The exposure is bounded (operator-invoked,
+	//	read-only, prints and returns; it mutates no render state and runs on
+	//	no draw path), which is why it was allowed to stand rather than being
+	//	reverted with the other DX-visible divergences this audit found.
+	//	When the texture work concludes, this whole block goes.
 	CMD1(CCC_TexLod, "r__tex_lod");
+	//	Filters the periodic per-texture records (R_Backend_Runtime.cpp) to
+	//	the observed textures whose name contains this substring, in addition
+	//	to the usual worst-N. Empty = unchanged behaviour. Same command and
+	//	same semantics on both backends, so one setting makes the two logs
+	//	line-comparable for a named asset without per-asset operator typing.
+	//	Scheduled for removal with the r__tex_lod block above.
+	CMD3(CCC_String, "r__tex_lod_watch", r__tex_lod_watch, sizeof(r__tex_lod_watch));
 #endif
-
+	CMD4(CCC_Float, "r__ssao_strength", &ps_r__ssao_strength, 0.f, 2.f); // r5-only AO strength
+#if defined(USE_VK)
+	//	R5 debug / bisect switches. CCC_IntegerNoSave: a diagnostic bypass must not
+	//	survive a restart - see the class comment for the measured cost of it
+	//	latching into user.ltx. USE_VK-only: R1-R4 have no consumer for any of them
+	//	(the variables stay defined above for the shared extern declarations).
+	CMD4(CCC_IntegerNoSave, "r__vkdebug_smap", &r__vkdebug_smap, 0, 1); // r5-only: 0 = skip the sun shadow pass (cost measurement)
+	CMD4(CCC_IntegerNoSave, "r__vk_sunshafts_debug", &r__vk_sunshafts_debug, 0, 1); // r5-only: 1 = show the blurred sun-shaft texture opaque
+	CMD4(CCC_IntegerNoSave, "r__vk_pressure_skip", &r__vk_pressure_skip, 0, 1); // r5-only DIAGNOSTIC: 0 = bypass load-time mip degradation, rely on driver paging
+	CMD4(CCC_IntegerNoSave, "r__vk_light_scissor", &r__vk_light_scissor, 0, 1); // r5-only: 0 = disable the per-light scissor bound (every light fullscreen)
+	CMD4(CCC_IntegerNoSave, "r__vk_point_unshadowed", &r__vk_point_unshadowed, 0, 1); // r5-only A/B: point lights via the unshadowed sphere
+	//	Buffer visualiser: see the mode table at r__vkdebug_gbuffer's definition.
+	CMD4(CCC_IntegerNoSave, "r__vkdebug_gbuffer", &r__vkdebug_gbuffer, 0, 15);
+	CMD4(CCC_IntegerNoSave, "r__vkdebug_elision", &r__vkdebug_elision, 0, 1); // 0 = no draw-state memo
+	CMD4(CCC_IntegerNoSave, "r__vkdebug_rainpasses", &r__vkdebug_rainpasses, 0, 3); // r5-only: 0=rain passes off, 1=E1, 2=E1+E2, 3=all
+	CMD4(CCC_IntegerNoSave, "r__vkdebug_ssfx_mask", &r__vkdebug_ssfx_mask, 0, 63); // r5-only: bit SKIPS a stage - 1=ssr 2=il 4=blur 8=dof 16=sss_ext 32=gasmask
+	CMD4(CCC_IntegerNoSave, "vkwater_skip", &ps_r_vkwater_skip, 0, 1);
+	CMD1(CCC_R5_Sentinels, "r5_sentinels"); // r5-only: dump the Phase 0 failure-sentinel + validation counters on demand
+	CMD1(CCC_VK_Stats, "vk_stats"); // r5-only: one-second Vulkan draw/CPU/pipeline/ring performance window
+	CMD1(CCC_VK_Residency, "vk_residency"); // r5-only: RES-01 manual mip-residency demotion/promotion proof
+#endif
+#if RENDER == R_R4 || RENDER == R_R5
+	//	Extra-heavy -dxdebug probes (RenderDebug::VerboseEnabled); never persisted.
+	CMD4(CCC_IntegerNoSave, "r__debug_verbose", &r__debug_verbose, 0, 1);
+#endif
+	//	Persistent R5 tuning, registered in EVERY renderer EXE: R4 and R5 share
+	//	appdata/user.ltx, and an EXE that does not know a command prints
+	//	"! Unknown command" on load and drops the line when it saves, silently
+	//	wiping the other renderer's setting. The variables are plain ints/floats
+	//	defined above, so R1-R4 carry them inertly.
+	CMD4(CCC_Integer, "r__vk_residency_auto", &r__vk_residency_auto, 0, 1); // r5-only: RES-01 demand-aware residency controller, default ON (0 = A/B diagnostic)
+	CMD4(CCC_Integer, "r__vk_skin_bone_ubo", &r__vk_skin_bone_ubo, 0, 1);
+	CMD4(CCC_Integer, "r__vk_skin_bone_cache", &r__vk_skin_bone_cache, 0, 1);
+	CMD4(CCC_Integer, "r__vk_grade_windowed", &r__vk_grade_windowed, 0, 1); // r5-only: 1 = also grade windowed/borderless (0 = DX11 parity, SetGammaControl is fullscreen-only)
+	CMD4(CCC_Float, "r__vk_streaming_budget", &r__vk_streaming_budget, 0.10f, 1.00f); // r5-only: ceiling as a fraction of PHYSICAL device-local heap - see r__vk_streaming_budget's own definition comment
+	CMD2(CCC_IntegerLockedOff, "r__vk_const_writethrough", &r__vk_const_writethrough); // locked to 0: large-block write-through measured ~22 ms slower
+	CMD4(CCC_Integer, "r__vk_prewarm_ms", &r__vk_prewarm_ms, 0, 10000); // r5-only: level-load pipeline pre-warm budget in ms, 0 = off
+	CMD4(CCC_Integer, "r__vk_ram_payload_mb", &r__vk_ram_payload_mb, 0, 65536); // r5-only: cap on parked decoded-DDS payloads in MB (default 1536), 0 = no byte cap
 	CMD4(CCC_Integer, "r__blood_decals_on_objects", &r_blood_decals_on_objects, 0, 1);
 
 	// R1
@@ -2075,7 +2687,11 @@ void xrRender_initconsole()
 	CMD4(CCC_Float, "r2_sun_tsm_bias", &ps_r2_sun_tsm_bias, -0.5, +0.5);
 	CMD4(CCC_Float, "r2_sun_near", &ps_r2_sun_near, 1.f, /*50.f*/150.f); //AVO: extended from 50 to 150
 #if RENDER!=R_R1
+#if defined(USE_VK)
+	CMD2(CCC_SunFar_Inert, "r2_sun_far", &OLES_SUN_LIMIT_27_01_07); //GATE-07: equally inert on every renderer generation, log-only hide - see docs/r5/gate07-inert-controls.md
+#else
 	CMD4(CCC_Float, "r2_sun_far", &OLES_SUN_LIMIT_27_01_07, 51.f, 180.f);
+#endif
 #endif
 	CMD4(CCC_Float, "r2_sun_near_border", &ps_r2_sun_near_border, .5f, 1.0f);
 	CMD4(CCC_Float, "r2_sun_depth_far_scale", &ps_r2_sun_depth_far_scale, 0.5, 1.5);

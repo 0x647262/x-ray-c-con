@@ -479,6 +479,7 @@ CTexture* CResourceManager::_CreateTexture(LPCSTR _Name)
 		CTexture* T = xr_new<CTexture>();
 		T->dwFlags |= xr_resource_flagged::RF_REGISTERED;
 		m_textures.insert(mk_pair(T->set_name(Name), T));
+		m_texture_registry_gen.fetch_add(1, std::memory_order_release);
 		T->Preload();
 		if (Device.b_is_Ready)
 		{
@@ -505,6 +506,7 @@ void CResourceManager::_DeleteTexture(const CTexture* T)
 	if (I != m_textures.end())
 	{
 		m_textures.erase(I);
+		m_texture_registry_gen.fetch_add(1, std::memory_order_release);
 		return;
 	}
 	Msg("! ERROR: Failed to find texture surface '%s'", *T->cName);

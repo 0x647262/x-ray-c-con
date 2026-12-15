@@ -4,6 +4,8 @@
 
 #include "..\..\Include\xrRender\RainRender.h"
 
+class IRender_DetailModel;
+
 class dxRainRender : public IRainRender
 {
 public:

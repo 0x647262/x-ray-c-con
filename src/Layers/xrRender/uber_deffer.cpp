@@ -4,6 +4,13 @@ void fix_texture_name(LPSTR fn);
 
 #include "dxRenderDeviceRender.h"
 
+#ifdef USE_VK
+#include "../xrRenderVK/vkLog.h"
+#if defined(USE_VK)
+#	include "RenderDebug.h"
+#endif
+#endif
+
 void uber_deffer(CBlender_Compile& C, bool hq, LPCSTR _vspec, LPCSTR _pspec, BOOL _aref, LPCSTR _detail_replace,
                  bool DO_NOT_FINISH, bool DO_NOT_WRITE)
 {
@@ -94,9 +101,90 @@ void uber_deffer(CBlender_Compile& C, bool hq, LPCSTR _vspec, LPCSTR _pspec, BOO
 		xr_strcat(ps, "-hq");
 	}
 
+	//	Paired VARIANT CENSUS. The flat-vs-bump decision above is the one that
+	//	matters for flora: the mounted deffer_tree_branch_aref_bump-hq.ps
+	//	writes the flora G-buffer sentinel as a HARDCODED constant
+	//	(`float ms = 1.182796f;`), while deffer_tree_branch_aref_flat.ps writes
+	//	`ms = xmaterial`, i.e. a RENDERER-SUPPLIED value (L_material.w when
+	//	USE_R2_STATIC_SUN is undefined). hmodel.h then classifies on that word
+	//	against MAT_FLORA_SENTINEL 1.161290 +/- 0.020, and the flora branch has
+	//	a deliberately different ambient (amb floor 0.05 vs 0.4-0.55, env_s
+	//	-55%). So a material that selects `_flat` instead of `_bump-hq` is
+	//	shaded as a character or a HUD object rather than as foliage.
+	//
+	//	Neither renderer logged which variant it chose, so "VK and DX pick the
+	//	same variant" was an ASSUMPTION - and the operator correctly refused it.
+	//	This records the decision and its inputs on both backends in the same
+	//	schema so the two logs can be diffed directly.
+	//
+	//	Keyed on (base texture, vs, ps) so the record carries MATERIAL IDENTITY,
+	//	not just which variants exist. Without the texture the census answers
+	//	"what was constructed" but cannot answer "did the SAME tree pick a
+	//	different variant on each backend", which is the actual question - the
+	//	`_bump-hq` pixel shader hardcodes the flora G-buffer sentinel while
+	//	`_flat` writes `ms = xmaterial`, so a per-material divergence changes
+	//	shading with no shader file differing. Still not a draw trace: this
+	//	fires at blender-compile time, so it proves what each MATERIAL was
+	//	built with, not what any individual visual drew with.
+	//
+	//	Bounded: one line per distinct (texture, vs, ps) triple, not per draw.
+	//	Blender compilation is load-time work, so the set stays small and this
+	//	cannot reach a frame path. Gated per backend; emits nothing on a
+	//	default launch.
+	{
+#if defined(USE_VK)
+		const bool dbg = RenderDebug::Enabled();
+		LPCSTR who = "VK";
+#else
+		const bool dbg = !!Core.ParamsData.test(ECoreParams::dxdebug);
+		//	This file compiles into xrRender_R2, _R3 and _R4: the DX arm must
+		//	select the label from RENDER, not assume R4, or a non-R4 build's
+		//	blender-variant decisions get attributed to the wrong generation
+		//	in the paired log. #error rather than a silent default - an
+		//	unhandled generation must fail the build, not emit a wrong name.
+#	if RENDER == R_R4
+		LPCSTR who = "R4";
+#	elif RENDER == R_R3
+		LPCSTR who = "R3";
+#	elif RENDER == R_R2
+		LPCSTR who = "R2";
+#	else
+#		error "uber_deffer.cpp variant census: unhandled RENDER generation"
+#	endif
+#endif
+		if (dbg)
+		{
+			//	Load-time only and single-threaded in practice; a plain static
+			//	set is adequate here and avoids adding a lock to shared code.
+			static xr_set<xr_string> s_seen;
+			//	L_textures[0] is the material's base texture - the stable name
+			//	both backends can be matched on. Guarded: some blenders compile
+			//	with no texture list at all.
+			LPCSTR base_tex = C.L_textures.empty() ? "-" : C.L_textures[0].c_str();
+			if (!base_tex)
+				base_tex = "-";
+			xr_string key(base_tex);
+			key += "|";
+			key += vs;
+			key += "|";
+			key += ps;
+			if (s_seen.insert(key).second)
+#if defined(USE_VK)
+				VkLog(ELogCategory::Pipeline, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
+#else
+				DxLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+#endif
+				    "%s variant: tex '%s' vs '%s' ps '%s' | inputs - bump %d, hq %d, aref %d, lmap %d | "
+				    "detail_diffuse %d, detail_bump %d, has_detail_bump %d, steep_parallax %d",
+				    who, base_tex, vs, ps, int(!!bump), int(!!hq), int(!!_aref), int(lmap),
+				    int(!!C.bDetail_Diffuse), int(!!C.bDetail_Bump), int(bHasDetailBump),
+				    int(!!C.bUseSteepParallax));
+		}
+	}
+
 	// Uber-construct
-#if defined(USE_DX10) || defined(USE_DX11)
-#	ifdef USE_DX11
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+#	if defined(USE_DX11) || defined(USE_VK)
 	if (bump && hq && RImplementation.o.dx11_enable_tessellation && C.TessMethod != 0)
 	{
 		char hs[256], ds[256]; // = "DX11\\tess", ds[256] = "DX11\\tess";
@@ -220,7 +308,7 @@ void uber_deffer(CBlender_Compile& C, bool hq, LPCSTR _vspec, LPCSTR _pspec, BOO
 	if (!DO_NOT_FINISH) C.r_End();
 }
 
-#ifdef USE_DX11
+#if defined(USE_DX11) || defined(USE_VK)
 void uber_shadow(CBlender_Compile& C, LPCSTR _vspec)
 {
 	// Uber-parse

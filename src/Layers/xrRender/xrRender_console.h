@@ -43,6 +43,14 @@ extern ECORE_API Fvector4 ps_ssfx_ssr_2;
 extern ECORE_API Fvector4 ps_ssfx_terrain_quality;
 extern ECORE_API Fvector3 ps_ssfx_shadows;
 extern ECORE_API Fvector4 ps_ssfx_volumetric;
+//	Defined in xrRender_console.cpp (:510/:566) and console-registered
+//	there since the SSS-23 sync, but never declared here - R4's readers
+//	go through Blender_Recorder_StandartBinding's r_Constant registry
+//	(which lives in the same TU as the definitions), so nothing missed
+//	the externs until R5's explicit-bind ports (Phase 6 Wave 3b) became
+//	the first cross-TU readers.
+extern ECORE_API Fvector4 ps_ssfx_fog;
+extern ECORE_API int ps_ssfx_is_underground;
 
 extern ECORE_API Fvector4 ps_ssfx_wind_grass;
 extern ECORE_API Fvector4 ps_ssfx_wind_trees;
@@ -280,7 +288,9 @@ extern ECORE_API float ps_r4_hdr10_sun_dawn_begin; // r4-only
 extern ECORE_API float ps_r4_hdr10_sun_dawn_end;   // r4-only
 extern ECORE_API float ps_r4_hdr10_sun_dusk_begin; // r4-only
 extern ECORE_API float ps_r4_hdr10_sun_dusk_end;   // r4-only
-/* --- HDR10 parameters --- */
+extern ECORE_API int   ps_r_vkwater_skip;          // r5-only
+extern ECORE_API int   r__vkdebug_gbuffer;         // r5-only G-buffer visualiser
+extern ECORE_API int   r__vkdebug_rainpasses;      // r5-only rain-pass bisect
 
 extern ECORE_API float ps_r2_img_exposure; // r2-only
 extern ECORE_API float ps_r2_img_gamma; // r2-only

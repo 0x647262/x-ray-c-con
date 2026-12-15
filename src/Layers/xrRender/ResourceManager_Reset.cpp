@@ -15,7 +15,10 @@ void CResourceManager::reset_begin()
 
 	// destroy state-blocks
 	for (u32 _it = 0; _it < v_states.size(); _it++)
-	_RELEASE(v_states[_it]->state);
+		//	Under USE_VK the vkState owns no API object (samplers are the
+		//	cache's); _RELEASE frees it and nulls the pointer, and reset_end
+		//	makes the replacement. Cached pipelines are keyed on its uid.
+		_RELEASE(v_states[_it]->state);
 
 	// destroy RTs
 	for (map_RTIt rt_it = m_rtargets.begin(); rt_it != m_rtargets.end(); rt_it++)
@@ -25,8 +28,15 @@ void CResourceManager::reset_begin()
 
 	// destroy DStreams
 	RCache.old_QuadIB = RCache.QuadIB;
+#if defined(USE_VK)
+	//	QuadIBvk owns the allocation; the handle in RCache.QuadIB is not
+	//	independently released, and there is no per-buffer stats bookkeeping.
+	RCache.QuadIBvk.Destroy();
+	RCache.QuadIB = nullptr;
+#else
 	HW.stats_manager.decrement_stats_ib(RCache.QuadIB);
 	_RELEASE(RCache.QuadIB);
+#endif
 
 	RCache.Index.reset_begin();
 	RCache.Vertex.reset_begin();
@@ -86,7 +96,7 @@ void CResourceManager::reset_end()
 	// create state-blocks
 	{
 		for (u32 _it = 0; _it < v_states.size(); _it++)
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 			v_states[_it]->state = ID3DState::Create(v_states[_it]->state_code);
 #else	//	USE_DX10
 			v_states[_it]->state = v_states[_it]->state_code.record();

@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "dxThunderboltRender.h"
+#include "IRenderDetailModel.h"
 
 #include "../../xrEngine/thunderbolt.h"
 #include "dxThunderboltDescRender.h"
@@ -101,30 +102,20 @@ void dxThunderboltRender::Render(CEffect_Thunderbolt& owner)
 	RCache.set_Geometry(hGeom_gradient);
 	RCache.set_Shader(((dxFlareRender*)&*owner.current->m_GradientTop->m_pFlare)->hShader);
 
-#if defined(USE_DX10) || defined(USE_DX11)
-	//	Hack. Since lightning gradient uses sun shader override z write settings manually
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+	//	The gradient borrows the sun's shader, whose recorded element leaves
+	//	depth test off. Overriding after set_Shader is what keeps the billboard
+	//	behind geometry; set_Element would otherwise have the last word.
 	RCache.set_Z(TRUE);
 	RCache.set_ZFunc(D3DCMP_LESSEQUAL);
-#endif	//	USE_DX10
-
-#if defined(USE_DX10) || defined(USE_DX11)
-	//	Hack. Since lightning gradient uses sun shader override z write settings manually
-	RCache.set_Z(TRUE);
-	RCache.set_ZFunc(D3DCMP_LESSEQUAL);
-#endif	//	USE_DX10
+#endif
 	RCache.Render(D3DPT_TRIANGLELIST, VS_Offset, 0, 4, 0, 2);
 	RCache.set_Shader(((dxFlareRender*)&*owner.current->m_GradientCenter->m_pFlare)->hShader);
 
-#if defined(USE_DX10) || defined(USE_DX11)
-	//	Hack. Since lightning gradient uses sun shader override z write settings manually
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+	//	Same override for the centre gradient - set_Shader above reset it.
 	RCache.set_Z(TRUE);
 	RCache.set_ZFunc(D3DCMP_LESSEQUAL);
-#endif	//	USE_DX10
-
-#if defined(USE_DX10) || defined(USE_DX11)
-	//	Hack. Since lightning gradient uses sun shader override z write settings manually
-	RCache.set_Z(TRUE);
-	RCache.set_ZFunc(D3DCMP_LESSEQUAL);
-#endif	//	USE_DX10
+#endif
 	RCache.Render(D3DPT_TRIANGLELIST, VS_Offset + 4, 0, 4, 0, 2);
 }

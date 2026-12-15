@@ -842,7 +842,11 @@ void CKinematics::CalculateWallmarks()
 				// append wm to WallmarkEngine
 				if (::Render->ViewBase.testSphere_dirty(wm->m_Bounds.P, wm->m_Bounds.R))
 				{
+#if !defined(USE_VK)
 					::RImplementation.add_SkeletonWallmark(std::move(wm));
+#endif
+					//	R5 has no wallmark engine to hand the mark to, so it is
+					//	dropped here rather than accumulated forever.
 					it = wallmarks.erase(it);
 				}
 				else

@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "dxThunderboltDescRender.h"
+#include "IRenderDetailModel.h"
 
 void dxThunderboltDescRender::Copy(IThunderboltDescRender& _in)
 {

@@ -48,9 +48,19 @@ void CDetailManager::hw_Load()
 void CDetailManager::hw_Load_Geom()
 {
 	// Analyze batch-size
+#if defined(USE_VK)
+	//	R5 has no CHWCaps to ask. The batch size is a shader contract, not a
+	//	device limit: details\set declares `array` as 4 float4 per instance, so
+	//	this has to be the count that constant array was compiled for. DX10 gets
+	//	the same 61 out of its hardcoded 256-register cap (HWCaps.cpp:227).
+	hw_BatchSize = (u32(256) - c_hdr) / c_size;
+	clamp(hw_BatchSize, (u32)0, (u32)64);
+	Msg("* [DETAILS] VertexConsts(%d), Batch(%d)", 256, hw_BatchSize);
+#else
 	hw_BatchSize = (u32(HW.Caps.geometry.dwRegisters) - c_hdr) / c_size;
 	clamp(hw_BatchSize, (u32)0, (u32)64);
 	Msg("* [DETAILS] VertexConsts(%d), Batch(%d)", u32(HW.Caps.geometry.dwRegisters), hw_BatchSize);
+#endif
 
 	// Pre-process objects
 	u32 dwVerts = 0;
@@ -64,7 +74,7 @@ void CDetailManager::hw_Load_Geom()
 	u32 vSize = sizeof(vertHW);
 	Msg("* [DETAILS] %d v(%d), %d p", dwVerts, vSize, dwIndices / 3);
 
-#if !defined(USE_DX10) && !defined(USE_DX11)
+#if !defined(USE_DX10) && !defined(USE_DX11) && !defined(USE_VK)
 	// Determine POOL & USAGE
 	u32 dwUsage = D3DUSAGE_WRITEONLY;
 
@@ -80,7 +90,7 @@ void CDetailManager::hw_Load_Geom()
 	// Fill VB
 	{
 		vertHW* pV;
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 		vertHW* pVOriginal;
 		pVOriginal = xr_alloc<vertHW>(dwVerts);
 		pV = pVOriginal;
@@ -107,7 +117,7 @@ void CDetailManager::hw_Load_Geom()
 				}
 			}
 		}
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 		R_CHK(dx10BufferUtils::CreateVertexBuffer(&hw_VB, pVOriginal, dwVerts*vSize));
 		HW.stats_manager.increment_stats_vb(hw_VB);
 		xr_free(pVOriginal);
@@ -119,7 +129,7 @@ void CDetailManager::hw_Load_Geom()
 	// Fill IB
 	{
 		u16* pI;
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 		u16* pIOriginal;
 		pIOriginal = xr_alloc<u16>(dwIndices);
 		pI = pIOriginal;
@@ -137,7 +147,7 @@ void CDetailManager::hw_Load_Geom()
 				offset = u16(offset + u16(D.number_vertices));
 			}
 		}
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 		R_CHK(dx10BufferUtils::CreateIndexBuffer(&hw_IB, pIOriginal, dwIndices*2));
 		HW.stats_manager.increment_stats_ib(hw_IB);
 		xr_free(pIOriginal);
@@ -160,7 +170,7 @@ void CDetailManager::hw_Unload()
 	_RELEASE(hw_VB);
 }
 
-#if !defined(USE_DX10) && !defined(USE_DX11)
+#if !defined(USE_DX10) && !defined(USE_DX11) && !defined(USE_VK)
 void CDetailManager::hw_Load_Shaders()
 {
 	// Create shader to access constant storage

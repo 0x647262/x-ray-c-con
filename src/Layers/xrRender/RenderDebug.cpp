@@ -1,6 +1,9 @@
 #include "stdafx.h"
 #include "RenderDebug.h"
 
+//	Registered as a cvar by the renderer's console table; see RenderDebug.h.
+int r__debug_verbose = 0;
+
 namespace RenderDebug
 {
 	std::atomic<u32> g_flags{ 0 };

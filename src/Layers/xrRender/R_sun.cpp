@@ -47,6 +47,23 @@ void CRender::init_cacades()
 	float fBias = -0.0000025f;
 	//	float size = MAP_SIZE_START;
 	m_sun_cascades[0].reset_chain = true;
+#if RENDER == R_R2 || RENDER == R_R3
+	//  Origin behaviour for these two generations: the cascade extents were
+	//  hardcoded and had no console control. Kept per generation so that a
+	//  modpack or operator setting ssfx_shadow_cascades cannot silently change
+	//  DX9/DX10 shadow extents, which their content was authored against as
+	//  fixed values. The shared path below is R4's, reading that cvar - whose
+	//  default happens to be these same three numbers, so the two agree at
+	//  stock configuration and diverge only once the cvar is set.
+	m_sun_cascades[0].size = 20;
+	m_sun_cascades[0].bias = m_sun_cascades[0].size * fBias;
+
+	m_sun_cascades[1].size = 40;
+	m_sun_cascades[1].bias = m_sun_cascades[1].size * fBias;
+
+	m_sun_cascades[2].size = 160;
+	m_sun_cascades[2].bias = m_sun_cascades[2].size * fBias;
+#else
 	m_sun_cascades[0].size = ps_ssfx_shadow_cascades.x; //20
 	m_sun_cascades[0].bias = m_sun_cascades[0].size * fBias;
 
@@ -55,6 +72,7 @@ void CRender::init_cacades()
 
 	m_sun_cascades[2].size = ps_ssfx_shadow_cascades.z; //160
 	m_sun_cascades[2].bias = m_sun_cascades[2].size * fBias;
+#endif
 
 	// 	for( u32 i = 0; i < cascade_count; ++i )
 	// 	{
@@ -342,6 +360,19 @@ void CRender::render_sun_cascade(u32 cascade_ind)
                     RCache.set_xform_project(fuckingsun->X.D.combine);
                     cascade.GMCascade.r_dsgraph_render_graph(0);
 
+#if RENDER == R_R2 || RENDER == R_R3
+                    //  Origin behaviour for these two generations: the sun-shadow
+                    //  detail pass is gated on r2_sun_details and drawn for EVERY
+                    //  cascade, with no fade override. Kept per generation because
+                    //  the R4 form below enables on r__enable_grass_shadow instead
+                    //  and limits the pass to cascade <= ssfx_grass_shadows.x,
+                    //  whose default is 0. Adopting that here would silently change
+                    //  both which console flag controls grass shadows and which
+                    //  cascades draw them, for renderers whose content was authored
+                    //  against the older gate.
+                    if (ps_r2_ls_flags.test(R2FLAG_SUN_DETAILS))
+                        Details->Render();
+#else
                     if (psDeviceFlags2.test(rsGrassShadow) && cascade_ind <= ps_ssfx_grass_shadows.x)
                     {
     #if defined(USE_DX10) || defined(USE_DX11)
@@ -350,6 +381,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
                         Details->fade_distance = dm_fade * dm_fade * ps_ssfx_grass_shadows.y;
                         Details->Render();
                     }
+#endif
 
                     fuckingsun->X.D.transluent = FALSE;
                     if (bForward_Shadows)

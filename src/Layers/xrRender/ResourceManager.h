@@ -6,6 +6,7 @@
 #define ResourceManagerH
 #pragma once
 
+#include	<atomic>
 #include	"shader.h"
 #include	"tss_def.h"
 #include	"TextureDescrManager.h"
@@ -40,10 +41,10 @@ public:
 	DEFINE_MAP_PRED(const char*, CRT*, map_RT, map_RTIt, str_pred);
 	//	DX10 cut DEFINE_MAP_PRED(const char*,CRTC*,			map_RTC,		map_RTCIt,			str_pred);
 	DEFINE_MAP_PRED(const char*, SVS*, map_VS, map_VSIt, str_pred);
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	DEFINE_MAP_PRED(const char*,SGS*,			map_GS,			map_GSIt,			str_pred);
 #endif	//	USE_DX10
-#ifdef USE_DX11
+#if defined(USE_DX11) || defined(USE_VK)
 	DEFINE_MAP_PRED(const char*, SHS*,			map_HS,			map_HSIt,			str_pred);
 	DEFINE_MAP_PRED(const char*, SDS*,			map_DS,			map_DSIt,			str_pred);
 	DEFINE_MAP_PRED(const char*, SCS*,			map_CS,			map_CSIt,			str_pred);
@@ -55,13 +56,20 @@ private:
 	// data
 	map_Blender m_blenders;
 	map_Texture m_textures;
+	//	Bumped (release) under creationGuard every time m_textures gains or loses an
+	//	entry - _CreateTexture's insert and _DeleteTexture's erase. R5's descriptor
+	//	assembly cache reads it (TextureRegistryGen) to know a name-fallback lookup
+	//	it cached still names the same registry contents. Only the R5 resource
+	//	manager (vkResourceManager_Resources.cpp) and the shared
+	//	ResourceManager_Resources.cpp bump it; nothing else reads it.
+	std::atomic<u64> m_texture_registry_gen{1};
 	map_Matrix m_matrices;
 	map_Constant m_constants;
 	map_RT m_rtargets;
 	//	DX10 cut map_RTC												m_rtargets_c;
 	map_VS m_vs;
 	map_PS m_ps;
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	map_GS												m_gs;
 #endif	//	USE_DX10
 	map_TD m_td;
@@ -152,6 +160,12 @@ public:
 		return (I == m_textures.end()) ? nullptr : I->second;
 	}
 
+	//	Acquire-load of m_texture_registry_gen. A caller that caches a FindTexture
+	//	result must read this BEFORE the lookup and store that value with the
+	//	result: an insert/erase landing between the two then leaves the cached
+	//	generation behind the live one, and the cached result fails its next check.
+	u64 TextureRegistryGen() const { return m_texture_registry_gen.load(std::memory_order_acquire); }
+
 	//	RES-01 automatic controller (vkResidency.cpp, USE_VK): a bounded,
 	//	cursor-resumed batch of STRONG refs into `out`, snapshotted under
 	//	creationGuard exactly like EvictStalledTextures' own cursor/batch
@@ -185,7 +199,7 @@ public:
 	void							_DeleteInputSignature(const SInputSignature* pSignature);
 #endif	//	USE_DX10
 
-#ifdef USE_DX11
+#if defined(USE_DX11) || defined(USE_VK)
 	CRT*							_CreateRT			(LPCSTR Name, u32 w, u32 h,	D3DFORMAT f, u32 SampleCount = 1, bool useUAV=false, bool mips=false );
 #elif defined(USE_DX10)
 	CRT* _CreateRT(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, bool mips = false);
@@ -196,12 +210,12 @@ public:
 
 	//	DX10 cut CRTC*							_CreateRTC			(LPCSTR Name, u32 size,	D3DFORMAT f);
 	//	DX10 cut void							_DeleteRTC			(const CRTC*	RT	);
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	SGS*							_CreateGS			(LPCSTR Name);
 	void							_DeleteGS			(const SGS*	GS	);
 #endif	//	USE_DX10
 
-#ifdef USE_DX11
+#if defined(USE_DX11) || defined(USE_VK)
 	SHS*							_CreateHS			(LPCSTR Name);
 	void							_DeleteHS			(const SHS*	HS	);
 
@@ -280,7 +294,31 @@ public:
 	void DeferredUnload();
 	void UnloadAllTexturesOnLevelUnload();
 	void Evict();
-    void EvictStalledTextures();
+#if defined(USE_VK)
+	//	Destroys every live VkShaderModule while the device still exists. For
+	//	shutdown only: static ref_shader caches outlive DestroyHW, and their
+	//	late destructors must find null handles rather than a dead device.
+	void _ReleaseHWShaders();
+#endif
+	//	Release-mode census for the eviction pass: the DEBUG Msg block inside
+	//	the function is compiled out under NDEBUG, which left the R5/VK tick
+	//	with zero observability of WHY nothing was evicted (2026-08-18 capture
+	//	181427: enabled=1, 271 s, 0 retired). Callers pass an optional struct;
+	//	DX11's r4_R_render.cpp caller is untouched (default nullptr).
+	struct TexEvictCensus
+	{
+		u32 ran = 0;              // 1 once past the enabled/ready gates
+		u32 map_size = 0;
+		u32 scanned = 0;
+		u32 evicted = 0;
+		u32 evicted_kb = 0;      // tex->flags.MemoryUsage/1024 summed over eviction; bytes trend proof
+		u32 skip_refs = 0;
+		u32 skip_recent = 0;
+		u32 skip_unloaded = 0;
+		u32 skip_user_name = 0;
+		u32 skip_name = 0;
+	};
+    void EvictStalledTextures(TexEvictCensus* out = nullptr);
 	void StoreNecessaryTextures();
 	void DestroyNecessaryTextures();
 	void PinShader(const ref_shader& S);
@@ -288,7 +326,7 @@ public:
 	void Dump(bool bBrief);
 
 private:
-#ifdef USE_DX11
+#if defined(USE_DX11) || defined(USE_VK)
 	map_DS	m_ds;
 	map_HS	m_hs;
 	map_CS	m_cs;

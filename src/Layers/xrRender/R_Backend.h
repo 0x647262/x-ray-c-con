@@ -12,6 +12,9 @@
 
 #include "r_DStreams.h"
 #include "r_constants_cache.h"
+#if defined(USE_VK)
+#include "../xrRenderVK/vkConstantBuffer.h"
+#endif
 #include "r_backend_xform.h"
 #include "r_backend_hemi.h"
 #include "r_backend_tree.h"
@@ -83,23 +86,49 @@ public:
 	IRenderable* object() const { return drawn; }
 	ICF void apply_static() { if (count) write_defaults(); }
 };
+#if defined(USE_VK)
+// 5B: one logical draw of a grouped submission = CBackend::Render's
+// (baseV, countV, startI, PC) for a D3DPT_TRIANGLELIST indexed draw.
+struct VkDrawArgs
+{
+	u32 baseV, countV, startI, PC;
+};
+#endif
 
 #pragma warning(push)
 #pragma warning(disable:4324)
 class ECORE_API CBackend
 {
 public:
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	enum MaxTextures
 	{
+#	if defined(USE_VK)
+		//	One slot per register DXC can hand out within a class, matching
+		//	R5_VK_SHIFT_SPAN in vkConstantTable.h. fxc packed registers up from
+		//	zero, so the D3D9-era sizes below happened to cover every shader;
+		//	DXC numbers them freely and the skybox vertex shader alone lands its
+		//	tonemap at t25. A stage array narrower than the span makes the
+		//	lookup miss and hand the draw a transparent-black fallback view,
+		//	silently - a sampled image is never a validation error - so the
+		//	array MUST cover the whole span. Each stage owns 256 resource
+		//	indices, so 128 stays in range.
+		mtMaxPixelShaderTextures = 128,
+		mtMaxVertexShaderTextures = 128,
+		mtMaxGeometryShaderTextures = 128,
+		mtMaxHullShaderTextures = 128,
+		mtMaxDomainShaderTextures = 128,
+		mtMaxComputeShaderTextures = 128,
+#	else
 		//	Actually these values are 128
 		mtMaxPixelShaderTextures = 128,
 		mtMaxVertexShaderTextures = 4,
 		mtMaxGeometryShaderTextures = 16,
-#	ifdef USE_DX11
+#		if defined(USE_DX11)
 		mtMaxHullShaderTextures = 16,
 		mtMaxDomainShaderTextures = 16,
 		mtMaxComputeShaderTextures = 128,
+#		endif
 #	endif
 	};
 
@@ -107,12 +136,44 @@ public:
 	{
 		MaxCBuffers = 14
 	};
+
+#	if defined(USE_VK)
+	//	Stage windows in textures_uav below. Public because the VK layer asserts
+	//	it against R5_VK_StageOrdinal's own count (vkDraw.cpp) - the array and
+	//	that assert must be sized from one constant, and R_Backend.h cannot name
+	//	R5_VK_STAGE_COUNT without dragging spirv-reflect into every renderer.
+	enum
+	{
+		mtMaxUAVStages = 6
+	};
+#	endif
 #else	//	USE_DX10
 	enum MaxTextures
 	{
 		mtMaxPixelShaderTextures = 16,
 		mtMaxVertexShaderTextures = 4,
 	};
+#endif	//	USE_DX10
+
+	//	The widest stage window in this build. The slot-occupancy masks below
+	//	are one type across every stage and every resource class, so they are
+	//	sized from the widest window rather than per stage. Every configuration
+	//	numbers the pixel stage at least as wide as the rest.
+	enum
+	{
+		mtMaxStageTextures = mtMaxPixelShaderTextures
+	};
+	static_assert(mtMaxVertexShaderTextures <= mtMaxStageTextures,
+	              "CBackend slot-occupancy masks must cover every stage window");
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+	static_assert(mtMaxGeometryShaderTextures <= mtMaxStageTextures,
+	              "CBackend slot-occupancy masks must cover every stage window");
+#	if defined(USE_DX11) || defined(USE_VK)
+	static_assert(mtMaxHullShaderTextures <= mtMaxStageTextures &&
+	                  mtMaxDomainShaderTextures <= mtMaxStageTextures &&
+	                  mtMaxComputeShaderTextures <= mtMaxStageTextures,
+	              "CBackend slot-occupancy masks must cover every stage window");
+#	endif
 #endif	//	USE_DX10
 
 
@@ -123,6 +184,10 @@ public:
 	ID3DIndexBuffer* QuadIB;
 	ID3DIndexBuffer* old_QuadIB;
 	ID3DIndexBuffer* CuboidIB;
+#if defined(USE_VK)
+	//	Owns QuadIB's allocation; QuadIB above is its VkBuffer.
+	VK_DynBuffer QuadIBvk;
+#endif
 	R_xforms xforms;
 	R_hemi hemi;
 	R_bus_object bus_object;
@@ -131,6 +196,11 @@ public:
 	R_LOD LOD;
 #endif
 
+//	Not widened to USE_VK. ref_cbuffer is dx10ConstantBuffer, which has no
+//	Vulkan counterpart: R5 streams $Globals through VK_ConstantRing and pushes
+//	one descriptor per draw, so there is no per-slot buffer object to hold.
+//	m_pInputLayout has none either - the vertex input state is baked into the
+//	pipeline rather than bound separately.
 #if defined(USE_DX10) || defined(USE_DX11)
 	ref_cbuffer m_aVertexConstants[MaxCBuffers];
 	ref_cbuffer m_aPixelConstants[MaxCBuffers];
@@ -161,19 +231,65 @@ public:
 	//	RSSetScissorRects(0, 0). Cleared by Invalidate().
 	bool m_bScissorRectsSet;
 
-	D3D_PRIMITIVE_TOPOLOGY m_PrimitiveTopology;
 	ID3DInputLayout* m_pInputLayout;
-	DWORD dummy0; //	Padding to avoid warning	
-	DWORD dummy1; //	Padding to avoid warning	
-	DWORD dummy2; //	Padding to avoid warning	
-#endif    
+	DWORD dummy0; //	Padding to avoid warning
+	DWORD dummy1; //	Padding to avoid warning
+	DWORD dummy2; //	Padding to avoid warning
+#endif
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+	D3D_PRIMITIVE_TOPOLOGY m_PrimitiveTopology;
+#endif
+#if defined(USE_VK)
+	//	R5's replacement for the m_a*Constants arrays above: an active
+	//	pointer per (stage, block index), reseated by set_Constants
+	//	(vkR_Backend_Runtime.h) to name the CURRENTLY bound R_constant_table's
+	//	OWN persistent CPU shadow for that slot - see R_constant_table::
+	//	vk_block_record (r_constants.h), which owns the actual storage. Null
+	//	means the bound table declares no block at that (stage, index): two
+	//	shaders that both use, say, pixel block 2 each keep their own bytes in
+	//	their own table, and this array only ever points at whichever one is
+	//	currently bound - it never holds the storage itself, so there is
+	//	nothing here for two tables to alias.
+	VK_ConstantBufferShadow* m_aStageConstants[R_constants::BT_COUNT][MaxCBuffers];
+
+	//	Reflected inputs of the bound VS, borrowed from SVS::signature. D3D11
+	//	keeps an ID3DBlob here (m_pInputSignature) and hands it to
+	//	CreateInputLayout; the VK pipeline builder matches semantics instead.
+	const xr_vector<VK_VertexInput>* m_pVSSignature;
+
+	//	Scissor is dynamic pipeline state in Vulkan, so unlike blend or depth it
+	//	really is set per draw rather than baked.
+	Irect m_scissor;
+	bool m_scissor_enabled;
+
+	//	Which call site last wrote m_scissor - a string literal, so no
+	//	lifetime to manage. Read by PrepareDrawVK's clamp attribution to name
+	//	the producer instead of it being inferred after the fact. Defaults to
+	//	"?" for any caller that reaches the one-arg set_Scissor overload below
+	//	(callers outside the VK layer, such as the shared UI renderer, keep
+	//	using it).
+	LPCSTR m_scissor_who;
+
+	//	Reduced-resolution parity (AO/IL/SSR): PrepareDrawVK derives the
+	//	viewport from the bound render target's own extent every draw. This
+	//	overrides that for exactly the draws that set it, so a build pass can
+	//	rasterize into only the top-left w x h sub-rect of a full-size target -
+	//	R4's reduced-viewport trick, reproduced through Vulkan's own dynamic
+	//	viewport instead of the D3D9 TL-vertex rescale R4's mechanism depends
+	//	on. (0,0) means disabled (use the scope's own extent) -
+	//	callers MUST pair set_ViewportSizeOverride with
+	//	reset_ViewportSizeOverride before their next unrelated draw, the
+	//	same one-shot-then-clear discipline rmNear/rmNormal use for depth
+	//	range.
+	Fvector2 m_viewport_size_override = {0.f, 0.f};
+#endif
 private:
 	// Render-targets
 	ID3DRenderTargetView* pRT[4];
 	ID3DDepthStencilView* pZB;
 
 	// Vertices/Indices/etc
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	SDeclaration* decl;
 #else	//	USE_DX10
 	IDirect3DVertexDeclaration9* decl;
@@ -190,21 +306,38 @@ private:
 	ID3DState* state;
 	ID3DPixelShader* ps;
 	ID3DVertexShader* vs;
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	ID3DGeometryShader* gs;
-#	ifdef USE_DX11
+#	if defined(USE_DX11) || defined(USE_VK)
 	ID3D11HullShader* hs;
 	ID3D11DomainShader* ds;
 	ID3D11ComputeShader* cs;
 #	endif
 #endif	//	USE_DX10
 
-#ifdef DEBUG
+//	R5 keeps these outside DEBUG. Every "which shader did that?" question in the
+//	Vulkan layer - an unfed vertex input, a constant that never resolved, a
+//	pipeline that had to be rebuilt - is unanswerable in a release build without
+//	a name to print, and those are exactly the failures that produce no
+//	validation message. Two pointers and two stores per draw is nothing next to
+//	shipping a diagnostic that only works in a configuration nobody runs.
+#if defined(DEBUG) || defined(USE_VK)
 	LPCSTR							ps_name;
 	LPCSTR							vs_name;
-#if defined(USE_DX10) || defined(USE_DX11)
+#endif
+#if defined(USE_VK)
+	//	Set by set_PS(ref_ps&) from SPS::vk_compile_failed. A PS that failed to
+	//	compile has no module, and a null module reads as a valid VS-only depth
+	//	pipeline, so PrepareDrawVK skips the draw while this is set.
+	bool							ps_compile_failed = false;
+#endif
+//	The remaining stages stay DEBUG-only: nothing in the VK diagnostics prints
+//	them, and widening the members without widening their assignments below
+//	would leave them uninitialised.
+#ifdef DEBUG
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	LPCSTR							gs_name;
-#	ifdef USE_DX11
+#	if defined(USE_DX11) || defined(USE_VK)
 	LPCSTR							hs_name;
 	LPCSTR							ds_name;
 	LPCSTR							cs_name;
@@ -220,6 +353,14 @@ private:
 	u32 stencil_pass;
 	u32 stencil_zfail;
 	u32 colorwrite_mask;
+#if defined(USE_VK)
+	//	1 while colorwrite_mask is an explicit set_ColorWriteEnable, 0 while it
+	//	is seeded from vkState::write_mask[0] at set_States. The pipeline
+	//	builder cannot tell the two apart from the value - an override equal
+	//	to the seeded mask is still an override - so the distinction travels
+	//	as state, not as a value comparison.
+	u32 colorwrite_override;
+#endif
 	u32 fill_mode;
 	u32 cull_mode;
 	u32 z_enable;
@@ -236,21 +377,84 @@ private:
 	u32 textures_ps_used; // pixel stages from here up are empty
 	//CTexture*						textures_vs	[5	];	// dmap + 4 vs
 	CTexture* textures_vs [mtMaxVertexShaderTextures]; // 4 vs
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	CTexture* textures_gs [mtMaxGeometryShaderTextures]; // 4 vs
-#	ifdef USE_DX11
+#	if defined(USE_DX11) || defined(USE_VK)
 	CTexture* textures_hs [mtMaxHullShaderTextures]; // 4 vs
 	CTexture* textures_ds [mtMaxDomainShaderTextures]; // 4 vs
 	CTexture* textures_cs [mtMaxComputeShaderTextures]; // 4 vs
 	u32 textures_cs_used; // compute stages from here up are empty
+#	if defined(USE_VK)
+	//	Storage images (u#) are a resource class of their own, not a second view
+	//	of the sampled arrays above. The engine resource index a blender binds
+	//	by names class, stage and local slot (vkConstantTable.h), so within one
+	//	stage a sampled t0 and a storage u0 are two live resources: routing both
+	//	through textures_cs[0] would let whichever was recorded last overwrite
+	//	the other. Same width and stage order as the sampled arrays, indexed by
+	//	R5_VK_StageOrdinal.
+	CTexture* textures_uav [mtMaxUAVStages][mtMaxComputeShaderTextures];
+#	endif
+#	endif
+#endif	//	USE_DX10
+
+	//	Which slots of one stage/class window currently hold a texture, on VK
+	//	only. set_Textures (R_Backend_Runtime.cpp) uses this bitmask to drop
+	//	every slot the OUTGOING list populated that the incoming one does not
+	//	name, including the holes BELOW the incoming list's highest slot: VK's
+	//	draw-time unbound-slot diagnostic needs a slot's true state, and a
+	//	draw sampling an unnoticed hole would read whatever an earlier pass
+	//	bound there - never anything its own list named.
+	//
+	//	DX (DX10/DX11) deliberately does NOT use this: it keeps the pre-R5
+	//	high-water-mark algorithm's exact semantics for reference fidelity
+	//	against R4/DX11 baseline behaviour, holes and all. The one difference
+	//	between the two arms is exactly those holes below the incoming list's
+	//	highest slot - see set_Textures for the `#if defined(USE_VK)` split.
+	struct SlotOccupancy
+	{
+		enum
+		{
+			words = (mtMaxStageTextures + 63) / 64
+		};
+
+		u64 bits[words];
+
+		ICF void reset() { for (u32 i = 0; i < words; ++i) bits[i] = 0; }
+		ICF void set(u32 slot, bool occupied)
+		{
+			const u64 bit = u64(1) << (slot & 63);
+			if (occupied)
+				bits[slot >> 6] |= bit;
+			else
+				bits[slot >> 6] &= ~bit;
+		}
+		ICF void clear(u32 slot) { bits[slot >> 6] &= ~(u64(1) << (slot & 63)); }
+	};
+
+	SlotOccupancy occupied_ps;
+	SlotOccupancy occupied_vs;
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+	SlotOccupancy occupied_gs;
+#	if defined(USE_DX11) || defined(USE_VK)
+	SlotOccupancy occupied_hs;
+	SlotOccupancy occupied_ds;
+	SlotOccupancy occupied_cs;
+#	if defined(USE_VK)
+	SlotOccupancy occupied_uav [mtMaxUAVStages];
+#	endif
 #	endif
 #endif	//	USE_DX10
 #ifdef _EDITOR
 	CMatrix*						matrices	[8	];	// matrices are supported only for FFP
 #endif
 
-	void Invalidate();
 public:
+	// Public so device-lifecycle code outside CBackend (swapchain recreate,
+	// device/level teardown - r5_stubs.cpp, r5_loader.cpp) can drop every raw
+	// binding and active constant-shadow pointer without waiting for the next
+	// OnFrameBegin/OnFrameEnd pair, which would double-count that frame
+	// boundary.
+	void Invalidate();
 	struct _stats
 	{
 		u32 polys;
@@ -299,7 +503,7 @@ public:
 		return T;
 	}
 
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	IC void get_ConstantDirect(shared_str& n, u32 DataSize, void** pVData, void** pGData, void** pPData);
 	// Same as above for a caller that already resolved the constant (get_c) once for the
 	// bound table: skips the per-call name lookup. C must belong to the CURRENT ctable;
@@ -334,6 +538,15 @@ public:
 	IC const Fmatrix& get_xform_view();
 	IC const Fmatrix& get_xform_project();
 
+#if defined(USE_VK)
+	//	The whole of what D3D11 does spread across its setters, done at once
+	//	because a VkPipeline is immutable: select the pipeline for the recorded
+	//	state, push the descriptor set, and set the dynamic state and buffers.
+	//	FALSE means the draw must be skipped - no rendering scope is open, or no
+	//	pipeline could be built. Defined in xrRenderVK/vkDraw.cpp.
+	BOOL PrepareDrawVK(BOOL indexed);
+#endif
+
 	IC void set_RT(ID3DRenderTargetView* RT, u32 ID = 0);
 	IC void set_ZB(ID3DDepthStencilView* ZB);
 	IC ID3DRenderTargetView* get_RT(u32 ID = 0);
@@ -348,12 +561,14 @@ public:
 
 	void set_Textures(STextureList* T);
 	IC void set_Textures(ref_texture_list& T) { set_Textures(&*T); }
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	// drops a texture from every stage it is bound to before a copy writes it
+	// (USE_VK: declared here, defined by the R5 backend)
 	void unbind_texture(CTexture* t);
 #endif
-#ifdef USE_DX11
+#if defined(USE_DX11) || defined(USE_VK)
 	// unbinds every compute shader view through the cache
+	// (USE_VK: declared here, defined by the R5 backend)
 	void clear_cs_resources();
 #endif
 
@@ -371,20 +586,26 @@ public:
 	ICF void set_States(ID3DState* _state);
 	ICF void set_States(ref_state& _state) { set_States(_state->state); }
 
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	ICF void set_Format(SDeclaration* _decl);
 #else	//	USE_DX10
 	ICF void set_Format(IDirect3DVertexDeclaration9* _decl);
 #endif	//	USE_DX10
 
 	ICF void set_PS(ID3DPixelShader* _ps, LPCSTR _n = 0);
-	ICF void set_PS(ref_ps& _ps) { set_PS(_ps->ps, _ps->cName.c_str()); }
+	ICF void set_PS(ref_ps& _ps)
+	{
+		set_PS(_ps->ps, _ps->cName.c_str());
+#if defined(USE_VK)
+		ps_compile_failed = _ps->vk_compile_failed;
+#endif
+	}
 
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	ICF void set_GS(ID3DGeometryShader* _gs, LPCSTR _n = 0);
 	ICF void set_GS(ref_gs& _gs) { set_GS(_gs->gs, _gs->cName.c_str()); }
 
-#	ifdef USE_DX11
+#	if defined(USE_DX11) || defined(USE_VK)
 	ICF void set_HS(ID3D11HullShader* _hs, LPCSTR _n = 0);
 	ICF void set_HS(ref_hs& _hs) { set_HS(_hs->sh, _hs->cName.c_str()); }
 
@@ -397,19 +618,19 @@ public:
 
 #endif	//	USE_DX10
 
-#ifdef USE_DX11
+#if defined(USE_DX11) || defined(USE_VK)
 	ICF bool is_TessEnabled();
 #else
 	ICF bool is_TessEnabled() { return false; }
 #endif
 
 	ICF void set_VS(ref_vs& _vs);
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	ICF void set_VS(SVS* _vs);
 protected: //	In DX10 we need input shader signature which is stored in ref_vs
 #endif	//	USE_DX10
 	ICF void set_VS(ID3DVertexShader* _vs, LPCSTR _n = 0);
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 public:
 #endif	//	USE_DX10
 
@@ -423,6 +644,7 @@ public:
 	IC void set_Z(u32 _enable);
 	IC void set_ZFunc(u32 _func);
 	IC void set_AlphaRef(u32 _value);
+	IC u32 get_AlphaRef() { return alpha_ref; }
 	IC void set_ColorWriteEnable(
 		u32 _mask = D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE |
 			D3DCOLORWRITEENABLE_ALPHA);
@@ -432,6 +654,19 @@ public:
 	void set_ClipPlanes(u32 _enable, Fplane* _planes = NULL, u32 count = 0);
 	void set_ClipPlanes(u32 _enable, Fmatrix* _xform = NULL, u32 fmask = 0xff);
 	IC void set_Scissor(Irect* rect = NULL);
+#if defined(USE_VK)
+	//	Tagged overload: every VK-side producer (r5_light_scissor, ImGui, the
+	//	stock UI path where it can reach one) should call this one instead, so
+	//	a clamp can be attributed to its writer rather than inferred. The
+	//	untagged overload above forwards here with who="?" and stays the only
+	//	one dx9/dx10 implement, so R1-R4 need no change.
+	IC void set_Scissor(Irect* rect, LPCSTR who);
+	//	See m_viewport_size_override's own declaration for the full
+	//	citation and the one-shot-then-clear contract.
+	IC void set_ViewportSizeOverride(float w, float h) { m_viewport_size_override.set(w, h); }
+	IC void reset_ViewportSizeOverride() { m_viewport_size_override.set(0.f, 0.f); }
+	IC const Fvector2& get_ViewportSizeOverride() const { return m_viewport_size_override; }
+#endif
 
 	// constants
 	ICF R_constant* get_c(LPCSTR n)
@@ -458,25 +693,50 @@ public:
 	}
 	//	Bulk form of `for i: set_ca(C, start_row + i, rows[i])` - writes row_count
 	//	consecutive float4 array elements. Same result byte for byte, including the
-	//	drop of any row that would land past the reflected block. DX10/DX11 do one
-	//	shadow compare/copy for the whole run; the other renderers keep the
-	//	per-row loop, so their behaviour is unchanged.
+	//	drop of any row that would land past the reflected block. R5 (USE_VK) does
+	//	one shadow access per stage instead of one per row; every other renderer
+	//	keeps the per-row loop, so their behaviour is unchanged.
+#if defined(USE_VK)
+	ICF void set_ca_rows(R_constant* C, u32 start_row, const Fvector4* rows, u32 row_count)
+	{
+		if (!C || !rows || !row_count)
+			return;
+		constants.seta_rows(C, start_row, rows, row_count);
+	}
+	//	-vkdebug verify of set_ca_rows (1-in-64 frames, CSkeletonX::_Render): compares
+	//	the shadow bytes with `legacy_rows` as the per-row path would have left them.
+	//	Returns the number of mismatching rows; read-only.
+	ICF u32 vk_verify_ca_rows(R_constant* C, u32 start_row, const Fvector4* legacy_rows, u32 row_count)
+	{
+		if (!C || !legacy_rows || !row_count)
+			return 0;
+		return constants.verify_seta_rows(C, start_row, legacy_rows, row_count);
+	}
+#else
 	ICF void set_ca_rows(R_constant* C, u32 start_row, const Fvector4* rows, u32 row_count)
 	{
 		if (!C || !rows)
 			return;
 #if defined(USE_DX10) || defined(USE_DX11)
+		//	One compare/copy over the whole run; same bytes as the loop below.
 		constants.seta_rows(C, start_row, rows, row_count);
 #else
 		for (u32 i = 0; i < row_count; ++i)
 			set_ca(C, start_row + i, rows[i]);
 #endif
 	}
-#if defined(USE_DX10) || defined(USE_DX11)
+#endif
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	ICF void set_c(R_constant* C, float A) { if (C) constants.set(C, A); }
 	ICF void set_c(R_constant* C, int A) { if (C) constants.set(C, A); }
-	ICF void set_c_bytes(R_constant* C, const void* data, u32 bytes) { if (C) constants.set_bytes(C, data, bytes); }
 #endif	//	USE_DX10
+#if defined(USE_DX10) || defined(USE_DX11)
+	ICF void set_c_bytes(R_constant* C, const void* data, u32 bytes) { if (C) constants.set_bytes(C, data, bytes); }
+#elif defined(USE_VK)
+	// Declared here for the shader bus; defined by the R5 backend (xrRenderVK). R5's
+	// R_constants has no set_bytes yet, so no inline body can live in this header.
+	void set_c_bytes(R_constant* C, const void* data, u32 bytes);
+#endif
 
 
 	// constants - LPCSTR (slow)
@@ -489,7 +749,7 @@ public:
 	{
 		if (ctable) set_ca(ctable->get(n), e, x, y, z, w);
 	}
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	ICF void set_c(LPCSTR n, float A) { if (ctable) set_c(ctable->get(n), A); }
 	ICF void set_c(LPCSTR n, int A) { if (ctable) set_c(ctable->get(n), A); }
 #endif	//	USE_DX10
@@ -508,15 +768,19 @@ public:
 	{
 		if (ctable) set_ca(ctable->get(n), e, x, y, z, w);
 	}
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	ICF void set_c(shared_str& n, float A) { if (ctable) set_c(ctable->get(n), A); }
 	ICF void set_c(shared_str& n, int A) { if (ctable) set_c(ctable->get(n), A); }
 #endif	//	USE_DX10
 
 	ICF void Render(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC);
 	ICF void Render(D3DPRIMITIVETYPE T, u32 startV, u32 PC);
+#if defined(USE_VK)
+	// 5B: n >= 1 indexed TRIANGLELIST draws sharing one pass + geometry, one prepare.
+	ICF void RenderGroupVK(const VkDrawArgs* a, u32 n);
+#endif
 
-#ifdef USE_DX11
+#if defined(USE_DX11) || defined(USE_VK)
 	ICF void Compute(UINT ThreadGroupCountX, UINT ThreadGroupCountY, UINT ThreadGroupCountZ);
 	ICF void ComputeIndirect(ID3D11Buffer* args, UINT offset);
 #endif
@@ -532,8 +796,10 @@ public:
 	// Debug render
 	void dbg_DP(D3DPRIMITIVETYPE pt, ref_geom geom, u32 vBase, u32 pc);
 	void dbg_DIP(D3DPRIMITIVETYPE pt, ref_geom geom, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC);
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK) || defined(USE_VK)
 	//	TODO: DX10: Implement this.
+	//	Vulkan has no free-standing render state either: everything these two set
+	//	is baked into a pipeline, so there is nothing to poke at draw time.
 	IC void dbg_SetRS(D3DRENDERSTATETYPE p1, u32 p2)
 	{
 		VERIFY(!"Not implemented");
@@ -572,7 +838,7 @@ private:
 	void DestroyDebugDraw();
 
 	// DX9 doesn't need this
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	ref_geom vs_L;
 	ref_geom vs_TL;
 #endif
@@ -583,13 +849,63 @@ private:
 	//void CreateConstantBuffers();
 	//void DestroyConstantBuffers();
 	void ApplyVertexLayout();
-	void ApplyRTandZB();
-	void ApplyPrimitieTopology(D3D_PRIMITIVE_TOPOLOGY Topology);
 
 private:
 	ID3DBlob* m_pInputSignature;
+#endif	//	USE_DX10
+
+#if defined(USE_VK)
+public:
+	//	Closes whatever attachment scope is open and reopens the frame's
+	//	swapchain scope, so the render layer can composite after a target phase.
+	//	Needed because ApplyRTandZB is draw-driven and private: there is no draw
+	//	between the last scene triangle and the first composite one that would
+	//	otherwise trigger the switch.
+	void set_RT_present();
+
+	//	Opens the scope for the targets already bound, without waiting for a
+	//	draw to trigger it. Same reason set_RT_present exists - ApplyRTandZB is
+	//	draw-driven and private - but for the other failure shape: a phase whose
+	//	draw count can legitimately be zero still owes its target the load-op
+	//	clear it armed, and no draw means no scope open means no clear. See
+	//	CRenderTarget::phase_accumulate.
+	void set_RT_apply();
+#if defined(USE_VK)
+	//	Force the next set_RT_apply to re-open the rendering scope even though
+	//	the bound target set has not changed. Needed after anything that ENDS
+	//	the scope without rebinding - a mid-frame readback has to end it to
+	//	record its barriers, and re-staging the same targets afterwards is
+	//	inert because set_RT only raises the change flag on an actual change.
+	//	Without this the scope stays closed and the next draw is dropped by
+	//	the backend with "no rendering scope open".
+	void invalidate_RT();
+
+	//	How many layers of the bound colour targets the next opened rendering
+	//	scope renders into: the depth of a layered 3D target whose slices a
+	//	geometry shader routes with SV_RenderTargetArrayIndex. 1 for every
+	//	ordinary 2D target, which is why no existing pass calls this.
+	//
+	//	Staged exactly like set_RT/set_ZB and applied by the same draw-driven
+	//	switch, so a change to the layer count ALONE still restarts the scope.
+	//	A caller that raises it MUST restore 1 when its layered phase ends -
+	//	nothing else lowers it.
+	void set_RT_Layers(u32 n);
+#endif
+#endif
+
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+private:
+	//	Both backends defer the attachment/topology switch to the next draw
+	//	rather than acting on the set_RT/set_ZB call.
+	void ApplyRTandZB();
+	void ApplyPrimitieTopology(D3D_PRIMITIVE_TOPOLOGY Topology);
 
 	bool m_bChangedRTorZB;
+#if defined(USE_VK)
+	//	Staged counterpart of pRT/pZB for the rendering scope's layer count -
+	//	see set_RT_Layers. Reset to 1 by Invalidate() alongside pRT.
+	u32 m_rt_layers = 1;
+#endif
 #endif	//	USE_DX10
 };
 #pragma warning(pop)

@@ -24,6 +24,12 @@ CROS_impl::CROS_impl()
 {
 	approximate.set(0, 0, 0);
 	dwFrame = u32(-1);
+	//	Was left uninitialized. update_smooth's first act is to compare it with
+	//	Device.dwFrame and return early on a match, so a garbage value that
+	//	happened to equal the current frame skipped the object's first update -
+	//	and get_hemi_cube then handed out an uninitialized hemi_cube_smooth.
+	//	u32(-1) for the same reason dwFrame above uses it: no real frame number.
+	dwFrameSmooth = u32(-1);
 	shadow_recv_frame = u32(-1);
 	shadow_recv_slot = -1;
 
@@ -71,6 +77,34 @@ void CROS_impl::add(light* source)
 	L.test = 0.f;
 	L.energy = 0.f;
 }
+
+#if RENDER==R_R5
+//	add()'s SHemiLight-typed twin (LIGHT-07). Identical shape - keyed on the
+//	record's own address, which is stable for the level's lifetime (v_hemi,
+//	r5.h, is filled once at load and never reallocated mid-level: the only
+//	writer is r5_loader.cpp::level_Load, and level_Unload clears it only
+//	after b_loaded drops).
+void CROS_impl::add_hemi(const SHemiLight* source)
+{
+	for (HemiItem& item : hemi_track)
+	{
+		if (source == item.source)
+		{
+			item.frame_touched = Device.dwFrame;
+			return;
+		}
+	}
+
+	HemiItem& L = hemi_track.emplace_back();
+	L.frame_touched = Device.dwFrame;
+	L.source = source;
+	L.cache.verts[0].set(0, 0, 0);
+	L.cache.verts[1].set(0, 0, 0);
+	L.cache.verts[2].set(0, 0, 0);
+	L.test = 0.f;
+	L.energy = 0.f;
+}
+#endif
 
 
 //////////////////////////////////////////////////////////////////////////
@@ -228,6 +262,43 @@ void CROS_impl::update(IRenderable* O)
 #if RENDER!=R_R1
 		float hemi_cube_light[NUM_FACES] = {0, 0, 0, 0, 0, 0};
 #endif
+		//	R5 (LIGHT-07): `lights` (light*-typed) is still always empty here -
+		//	prepare_lights' R5 arm now populates `hemi_lights` (SHemiLight*-typed)
+		//	instead, restoring the static-hemi bounce without ever typing this
+		//	loop to `light*`, which under RENDER==R_R5 xrRender/light.h declares
+		//	with no attenuation0/1/2 or falloff at all.
+#if RENDER==R_R5
+		for (u32 lit = 0; lit < hemi_lights.size(); lit++)
+		{
+			const SHemiLight* L = hemi_lights[lit].source;
+			float d = L->position.distance_to(position);
+
+			//	R4's `bStatic ? 1.f : 2.f` factor (kept verbatim in the #else
+			//	arm below, unchanged for R1/R2/R3/R4) exists because non-static
+			//	lights are also allowed into this term - R1's tail-appended sun,
+			//	R2-R4 under R2FLAG_R1LIGHTS. R5's set is hemi-only, and hemi
+			//	records are always the bStatic case (Light_DB.cpp:134's own
+			//	hard-code, mirrored at load in r5_loader.cpp), so the factor is
+			//	always 1.f here - spelled out as a literal `* 1.f` so the next
+			//	reader sees the term was kept, not silently dropped.
+			float a = (1 / (L->attenuation0 + L->attenuation1 * d + L->attenuation2 * d * d) - d * L->falloff) * 1.f;
+			a = (a > 0) ? a : 0.0f;
+
+			Fvector3 dir;
+			dir.sub(L->position, position);
+			dir.normalize_safe();
+
+			//multiply intensity on attenuation and accumulate result in hemi cube face
+			float koef = (hemi_lights[lit].color.r + hemi_lights[lit].color.g + hemi_lights[lit].color.b) / 3.0f * a
+				* ps_r2_dhemi_light_scale;
+
+			accum_hemi(hemi_cube_light, dir, koef);
+
+			lacc.x += hemi_lights[lit].color.r * a;
+			lacc.y += hemi_lights[lit].color.g * a;
+			lacc.z += hemi_lights[lit].color.b * a;
+		}
+#else
 		for (u32 lit = 0; lit < lights.size(); lit++)
 		{
 			light* L = lights[lit].source;
@@ -255,6 +326,7 @@ void CROS_impl::update(IRenderable* O)
 			lacc.y += lights[lit].color.g * a;
 			lacc.z += lights[lit].color.b * a;
 		}
+#endif	//	RENDER==R_R5
 #if RENDER!=R_R1
 		const float minHemiValue = 1 / 255.f;
 
@@ -374,10 +446,19 @@ void CROS_impl::update_smooth(IRenderable* O)
 
 void CROS_impl::calc_sun_value(Fvector& position, CObject* _object)
 {
-#if RENDER==R_R1
-	light* sun = (light*)RImplementation.L_DB->sun_adapted._get();
+#if RENDER==R_R5
+	//	R5 has no CLight_DB, so there is no `sun_adapted` light to read a
+	//	direction off. xrRenderPC_R5/r5.cpp:CRender::GetSunDirection recomputes
+	//	exactly what xrRender/Light_DB.cpp:CLight_DB::Update writes into that
+	//	light's `direction` - the adapted sun_dir when the sun is static, the raw
+	//	one when it is not - and both point the way the light TRAVELS, downward
+	//	(Light_DB asserts E.sun_dir.y < 0). The invert below is what turns it
+	//	into the ray toward the sun; sign is therefore unchanged from R4.
+	const Fvector sun_direction = RImplementation.GetSunDirection();
+#elif RENDER==R_R1
+	const Fvector sun_direction = ((light*)RImplementation.L_DB->sun_adapted._get())->direction;
 #else
-	light* sun = (light*)RImplementation.Lights.sun_adapted._get();
+	const Fvector sun_direction = ((light*)RImplementation.Lights.sun_adapted._get())->direction;
 #endif
 	if (MODE & IRender_ObjectSpecific::TRACE_SUN)
 	{
@@ -385,7 +466,7 @@ void CROS_impl::calc_sun_value(Fvector& position, CObject* _object)
 		{
 			result_sun += ::Random.randI(lt_hemisamples / 4, lt_hemisamples / 2);
 			Fvector direction;
-			direction.set(sun->direction).invert().normalize();
+			direction.set(sun_direction).invert().normalize();
 			sun_value = !(g_pGameLevel->ObjectSpace.RayTest(position, direction, 500.f, collide::rqtBoth, &cache_sun,
 			                                                _object))
 				            ? 1.f
@@ -447,6 +528,92 @@ void CROS_impl::calc_sky_hemi_value(Fvector& position, CObject* _object)
 
 void CROS_impl::prepare_lights(Fvector& position, IRenderable* O)
 {
+#if RENDER==R_R5
+	//	LIGHT-07 (docs/r5/light07-hemi-contract.md, option (b)). Every line in
+	//	the #else arm below needs a real `light` (xrRender/light.h): the
+	//	spatial query casts `spatial->dcast_Light()` straight to `light*`, then
+	//	reads position/range/color/flags off it. R5's lights are CLight_R5
+	//	(r5.h) - an IRender_Light that is NOT a `light`, so that cast is type
+	//	confusion, not a shortcut. R5 also has no CLight_DB, and no `light`
+	//	registered in g_SpatialSpaceLights to STYPE_LIGHTSOURCEHEMI-query in
+	//	the first place - so this arm does not query it. Instead it scans
+	//	RImplementation.v_hemi (r5.h) directly: a plain POD array loaded once
+	//	per level (r5_loader.cpp's level_Load), a few hundred records on real
+	//	levels (contract doc's counts), so a linear range test per touched
+	//	object is cheap enough not to need a spatial structure.
+	//
+	//	What was lost before this: the bounce of nearby STATIC lamps into an
+	//	object's ambient and hemi cube (accum_hemi with
+	//	ps_r2_dhemi_light_scale, consumed in update() above). What was always
+	//	kept: the 26-ray sky trace and the sun ray, which is where the visible
+	//	occlusion lives - an NPC stepping under a roof still darkens. Restored
+	//	here: the per-light term, reproducing R4's ray-test / lt_inc-lt_dec /
+	//	.9-.1 energy smoothing against SHemiLight records instead of `light*`.
+	CObject* _object = O->dcast_CObject();
+	float dt = Device.fTimeDelta;
+
+	vis_data& vis = O->renderable.visual->getVisData();
+	float radius = vis.sphere.R;
+
+	BOOL bTraceLights = MODE & IRender_ObjectSpecific::TRACE_LIGHTS;
+	if ((!O->renderable_ShadowGenerate()) && (!O->renderable_ShadowReceive())) bTraceLights = FALSE;
+	if (bTraceLights)
+	{
+		// Select nearest hemi lights - bounded scan, see comment above
+		for (const SHemiLight& source : RImplementation.v_hemi)
+		{
+			float R = radius + source.range;
+			if (position.distance_to(source.position) < R)
+				add_hemi(&source);
+		}
+
+		// Trace visibility
+		hemi_lights.clear();
+		for (s32 id = 0; id < s32(hemi_track.size()); id++)
+		{
+			// remove untouched lights
+			xr_vector<CROS_impl::HemiItem>::iterator I = hemi_track.begin() + id;
+			if (I->frame_touched != Device.dwFrame)
+			{
+				hemi_track.erase(I);
+				id--;
+				continue;
+			}
+
+			// Trace visibility
+			Fvector P, D;
+			float amount = 0;
+			const SHemiLight* xrL = I->source;
+			const Fvector& LP = xrL->position;
+			P = position;
+
+			// point/spot
+			float f = D.sub(P, LP).magnitude();
+			if (g_pGameLevel->ObjectSpace.RayTest(LP, D.div(f), f, collide::rqtStatic, &I->cache, _object))
+				amount -= lt_dec;
+			else amount += lt_inc;
+			I->test += amount * dt;
+			clamp(I->test, -.5f, 1.f);
+			I->energy = .9f * I->energy + .1f * I->test;
+
+			//
+			float E = I->energy * xrL->color.intensity();
+			if (E > EPS)
+			{
+				//	Select light. R4's `if (!xrL->flags.bStatic) { *.5f again }`
+				//	does not apply - hemi records are always the static case
+				//	(same reasoning as the `* 1.f` in update() above).
+				CROS_impl::HemiLight& L = hemi_lights.emplace_back();
+				L.source = xrL;
+				L.color.mul_rgb(xrL->color, I->energy * .5f);
+				L.energy = I->energy * .5f;
+			}
+		}
+
+		// Sort lights by importance
+		std::sort(hemi_lights.begin(), hemi_lights.end(), [](const CROS_impl::HemiLight& L1, const CROS_impl::HemiLight& L2) { return L1.energy > L2.energy; });
+	}
+#else
 	CObject* _object = O->dcast_CObject();
 	float dt = Device.fTimeDelta;
 
@@ -551,4 +718,5 @@ void CROS_impl::prepare_lights(Fvector& position, IRenderable* O)
 		// Sort lights by importance - important for R1-shadows
 		std::sort(lights.begin(), lights.end(), [](const CROS_impl::Light & L1, const CROS_impl::Light & L2) { return L1.energy > L2.energy; });
 	}
+#endif	//	RENDER==R_R5
 }

@@ -26,10 +26,10 @@ R_constant_table::~R_constant_table()
 }
 
 
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_VK) || defined(USE_DX10) || defined(USE_DX11)
 // Starts at 1 so a table's zero-initialised m_HandlerGen always rebuilds once.
 ECORE_API std::atomic<u32> g_handler_gen{1};
-#endif	//	USE_DX10
+#endif	//	USE_VK || USE_DX10 || USE_DX11
 
 void R_constant_table::fatal(LPCSTR S, LPCSTR name)
 {
@@ -39,9 +39,13 @@ void R_constant_table::fatal(LPCSTR S, LPCSTR name)
 void R_constant_table::_copy(const R_constant_table& Other)
 {
 	table = Other.table;
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_VK) || defined(USE_DX10) || defined(USE_DX11)
 	++g_handler_gen;
+#endif	//	USE_VK || USE_DX10 || USE_DX11
+#if defined(USE_DX10) || defined(USE_DX11)
 	m_CBTable = Other.m_CBTable;
+#elif defined(USE_VK)
+	m_VKBlocks = Other.m_VKBlocks;
 #endif
 }
 
@@ -69,7 +73,7 @@ R_constant* R_constant_table::get(shared_str& S)
 	return nullptr;
 }
 
-#if !defined(USE_DX10) && !defined(USE_DX11)
+#if !defined(USE_DX10) && !defined(USE_DX11) && !defined(USE_VK)
 BOOL R_constant_table::parse(void* _desc, u32 destination)
 {
 	D3DXSHADER_CONSTANTTABLE* desc = (D3DXSHADER_CONSTANTTABLE*)_desc;
@@ -219,9 +223,9 @@ BOOL R_constant_table::parse(void* _desc, u32 destination)
 void R_constant_table::merge(R_constant_table* T)
 {
 	if (0 == T) return;
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_VK) || defined(USE_DX10) || defined(USE_DX11)
 	++g_handler_gen;
-#endif	//	USE_DX10
+#endif	//	USE_VK || USE_DX10 || USE_DX11
 
 	// Real merge
 	xr_vector<ref_constant> table_tmp;
@@ -238,9 +242,9 @@ void R_constant_table::merge(R_constant_table* T)
 			C->type = src->type;
 			C->ps = src->ps;
 			C->vs = src->vs;
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 			C->gs = src->gs;
-#	ifdef USE_DX11
+#	if defined(USE_DX11) || defined(USE_VK)
 			C->hs = src->hs;
 			C->ds = src->ds;
 			C->cs = src->cs;
@@ -251,6 +255,9 @@ void R_constant_table::merge(R_constant_table* T)
 			C->return_type = src->return_type;
 			C->components = src->components;
 			C->used = src->used;
+#if defined(USE_VK)
+			C->vk_dim = src->vk_dim;
+#endif
 			table_tmp.push_back(C);
 		}
 		else
@@ -279,6 +286,13 @@ void R_constant_table::merge(R_constant_table* T)
 			dL.index = sL.index;
 			dL.cls = sL.cls;
 			dL.size = sL.size;
+#if defined(USE_VK)
+			//	A slot declared in more than one stage keeps the dimension a
+			//	stage actually declared: the 2D default is what a stage that
+			//	never mentioned the slot contributes, and it must not win.
+			if (R_constant::VK_DIM_2D != src->vk_dim)
+				C->vk_dim = src->vk_dim;
+#endif
 		}
 	}
 
@@ -296,20 +310,39 @@ void R_constant_table::merge(R_constant_table* T)
 	m_CBTable.reserve(m_CBTable.size() + T->m_CBTable.size());
 	for (u32 i = 0; i < T->m_CBTable.size(); ++i)
 		m_CBTable.push_back(T->m_CBTable[i]);
+#elif defined(USE_VK)
+	//	Same append, deduped by key: each record carries its own persistent
+	//	shadow (Reserve()'d in vkConstantTable.cpp), so merging one in also
+	//	transfers the storage CBackend::set_Constants will later point at -
+	//	nothing downstream re-sizes or re-shares it.
+	for (const vk_block_record& b : T->m_VKBlocks)
+	{
+		bool seen = false;
+		for (const vk_block_record& mine : m_VKBlocks)
+			if (mine.key == b.key)
+			{
+				seen = true;
+				break;
+			}
+		if (!seen)
+			m_VKBlocks.push_back(b);
+	}
 #endif	//	USE_DX10
 }
 
 void R_constant_table::clear()
 {
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_VK) || defined(USE_DX10) || defined(USE_DX11)
 	++g_handler_gen;
-#endif	//	USE_DX10
+#endif	//	USE_VK || USE_DX10 || USE_DX11
 	//.
 	for (u32 it = 0; it < table.size(); it++)
 		table[it] = 0; //.g_constant_allocator.destroy(table[it]);
 	table.clear();
 #if defined(USE_DX10) || defined(USE_DX11)
 	m_CBTable.clear();
+#elif defined(USE_VK)
+	m_VKBlocks.clear();
 #endif	//	
 }
 

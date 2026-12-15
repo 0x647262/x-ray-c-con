@@ -74,7 +74,7 @@ class cl_texgen : public R_constant_setup
 	{
 		Fmatrix mTexgen;
 
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 		Fmatrix mTexelAdjust =
 		{
 			0.5f, 0.0f, 0.0f, 0.0f,
@@ -110,7 +110,7 @@ class cl_VPtexgen : public R_constant_setup
 	{
 		Fmatrix mTexgen;
 
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 		Fmatrix mTexelAdjust =
 		{
 			0.5f, 0.0f, 0.0f, 0.0f,
@@ -901,7 +901,12 @@ static class ssfx_wpn_dof_2 : public R_constant_setup
 {
 	virtual void setup(R_constant* C)
 	{
+#if defined(USE_VK)
+		// scalar constant (RC_1x1): a 4-float write is dropped on R5
+		RCache.set_c(C, ps_ssfx_wpn_dof_2);
+#else
 		RCache.set_c(C, ps_ssfx_wpn_dof_2, 0, 0, 0);
+#endif
 	}
 }    ssfx_wpn_dof_2;
 
@@ -1181,7 +1186,7 @@ static class ssfx_jitter : public R_constant_setup
 	{
         Fvector2 Jitter = {0,0}, Jitter_Prev = {0,0};
 
-#if defined(USE_DX11)
+#if defined(USE_DX11) || defined(USE_VK)
 		if (ps_ssfx_upscaler > 0)
 		{
 			Jitter.x = (Device.HaltonJittering[Device.dwFrame % 72].x * 2) / Device.Real_Width;
@@ -1862,7 +1867,7 @@ void CBlender_Compile::SetMapping()
 				bus_object_binders[lane->index] = xr_new<bus_object_binder>(lane);
 
 			C->handler = bus_object_binders[lane->index];
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 			++g_handler_gen;
 #endif
 			continue;
@@ -1888,7 +1893,7 @@ void CBlender_Compile::SetMapping()
 			bus_binders[lane->index] = xr_new<bus_binder>(lane);
 
 		C->handler = bus_binders[lane->index];
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 		++g_handler_gen;
 #endif
 	}
@@ -1916,4 +1921,37 @@ void CBlender_Compile::SetMapping()
 	r_Constant("hdr10_parameters10", &binder_hdr10_parameters10);
 
 	r_Constant("vignette_control", &vignette_control);
+}
+
+// The SAME registry above, applied to a table no blender recorded. The table's
+// entry vector is MOVED into a scratch compiler and moved back, so no constant
+// is copied, no refcount is touched, and there is exactly one name->handler
+// list in the engine. Only R_constant::handler fields change; entries, order,
+// block records and cbuffer records are left as found.
+void CBlender_Compile::ApplyStandardMapping(R_constant_table& t)
+{
+	// The borrow must be undone on every exit path, including an unwind out of
+	// SetMapping: leaving the caller's table owning the scratch compiler's
+	// empty vector would silently erase a reflected table.
+	struct borrowed_entries
+	{
+		R_constant_table::c_table& mine;
+		R_constant_table::c_table& theirs;
+
+		borrowed_entries(R_constant_table::c_table& m, R_constant_table::c_table& o) : mine(m), theirs(o)
+		{
+			mine.swap(theirs);
+		}
+
+		~borrowed_entries() { mine.swap(theirs); }
+	};
+
+	CBlender_Compile c;
+	// CBlender_Compile's constructor leaves this uninitialised and SetMapping
+	// reads it. A reflected table has no blender behind it, so dt_params stays
+	// unbound - exactly what R4 does for a blender that supplies no scaler.
+	c.detail_scaler = nullptr;
+
+	borrowed_entries borrow(c.ctable.table, t.table);
+	c.SetMapping();
 }

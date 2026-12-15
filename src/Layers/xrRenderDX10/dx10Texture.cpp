@@ -424,7 +424,8 @@ IC u32 it_height_rev_base(u32 d, u32 s)	{	return	color_rgba	(
 	(color_get_R(s)+color_get_G(s)+color_get_B(s))/3	);	// height
 }
 */
-ID3DBaseTexture* CRender::texture_load(LPCSTR fRName, u32& ret_msize, bool bStaging)
+ID3DBaseTexture* CRender::texture_load(LPCSTR fRName, u32& ret_msize, bool bStaging,
+    u32* out_src_width, u32* out_src_height, u32* out_src_mips, u32* out_src_format, BOOL* out_src_format_known)
 {
 	//	Moved here just to avoid warning
 #ifdef USE_DX11
@@ -446,6 +447,21 @@ ID3DBaseTexture* CRender::texture_load(LPCSTR fRName, u32& ret_msize, bool bStag
 	int img_loaded_lod = 0;
 	//D3DFORMAT				fmt;
 	u32 mip_cnt = u32(-1);
+	//	TRUE only for the "can't find this texture at all" catch-all fallback
+	//	below (ed_not_existing_texture) - NOT for the intentional "_bump"
+	//	dummy substitutions, which a real load truly reads and which
+	//	renderer_texture_source_info (xrRender_console.cpp/dx10Texture.cpp's
+	//	own r__tex_lod pairing) already reports as genuine source facts for
+	//	the same reason. Gates out_src_* below: the stand-in's own header
+	//	must never be reported as if it were the REQUESTED name's source.
+	bool src_is_missing_stand_in = false;
+	//	TRUE once IMG has actually been parsed from a file. The _DDS: label
+	//	below parses it before falling into _DDS_2D/_DDS_CUBE; the bump-
+	//	dummy substitution gotos (no_bump_mode1/2, _BUMP_from_base) skip
+	//	_DDS: entirely and jump straight into _DDS_2D with IMG still the
+	//	zeroed struct from function entry - _DDS_2D's own guard below parses
+	//	it from the SAME already-open stream in that case.
+	bool img_parsed = false;
 	// validation
 	R_ASSERT(fRName);
 	R_ASSERT(fRName[0]);
@@ -500,6 +516,7 @@ ID3DBaseTexture* CRender::texture_load(LPCSTR fRName, u32& ret_msize, bool bStag
 
 	Msg("! Can't find texture '%s'", fname);
 	R_ASSERT(FS.exist(fn,"$game_textures$", "ed\\ed_not_existing_texture",".dds"));
+	src_is_missing_stand_in = true;
 	goto _DDS;
 
 	//	Debug.fatal(DEBUG_INFO,"Can't find texture '%s'",fname);
@@ -522,6 +539,7 @@ _DDS:
 #else
 		R_CHK2(D3DX10GetImageInfoFromMemory(S->pointer(),S->length(), 0, &IMG, 0), fn);
 #endif
+		img_parsed = true;
 		//if (IMG.ResourceType	== D3DRTYPE_CUBETEXTURE)			goto _DDS_CUBE;
 		if (IMG.MiscFlags & D3D_RESOURCE_MISC_TEXTURECUBE) goto _DDS_CUBE;
 		else goto _DDS_2D;
@@ -589,10 +607,39 @@ _DDS:
 			// OK
 			mip_cnt = IMG.MipLevels;
 			ret_msize = calc_texture_size(img_loaded_lod, mip_cnt, img_size);
+			//	Same header fields calc_texture_size just read above, handed
+			//	back for free - see this function's own declaration comment.
+			//	Never for the missing-texture stand-in: its header is not a
+			//	fact about the requested name.
+			if (!src_is_missing_stand_in)
+			{
+				if (out_src_width) *out_src_width = IMG.Width;
+				if (out_src_height) *out_src_height = IMG.Height;
+				if (out_src_mips) *out_src_mips = IMG.MipLevels;
+				if (out_src_format) *out_src_format = u32(IMG.Format);
+				if (out_src_format_known) *out_src_format_known = TRUE;
+			}
+			else if (out_src_format_known)
+				*out_src_format_known = FALSE;
 			return pTexture2D;
 		}
 	_DDS_2D:
 		{
+			//	Bump-dummy substitution reached this label directly (see
+			//	img_parsed's own comment) - parse IMG now, from the SAME
+			//	already-open in-memory stream (S->pointer()/length(): no new
+			//	file open, no extra disk I/O), before anything below reads
+			//	it. The normal path already set img_parsed at _DDS: above
+			//	and never pays for this twice.
+			if (!img_parsed)
+			{
+#ifdef USE_DX11
+				R_CHK2(D3DX11GetImageInfoFromMemory(S->pointer(), S->length(), 0, &IMG, 0), fn);
+#else
+				R_CHK2(D3DX10GetImageInfoFromMemory(S->pointer(), S->length(), 0, &IMG, 0), fn);
+#endif
+				img_parsed = true;
+			}
 			// Check for LMAP and compress if needed
 			strlwr(fn);
 
@@ -676,6 +723,20 @@ _DDS:
 			mip_cnt = IMG.MipLevels;
 			// OK
 			ret_msize = calc_texture_size(img_loaded_lod, mip_cnt, img_size);
+			//	Same header fields calc_texture_size just read above, handed
+			//	back for free - see this function's own declaration comment.
+			//	Never for the missing-texture stand-in: its header is not a
+			//	fact about the requested name.
+			if (!src_is_missing_stand_in)
+			{
+				if (out_src_width) *out_src_width = IMG.Width;
+				if (out_src_height) *out_src_height = IMG.Height;
+				if (out_src_mips) *out_src_mips = IMG.MipLevels;
+				if (out_src_format) *out_src_format = u32(IMG.Format);
+				if (out_src_format_known) *out_src_format_known = TRUE;
+			}
+			else if (out_src_format_known)
+				*out_src_format_known = FALSE;
 			return pTexture2D;
 		}
 	}

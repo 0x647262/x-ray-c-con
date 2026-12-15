@@ -9,7 +9,37 @@
 #include "../../xrCore/xrpool.h"
 #include "detailformat.h"
 #include "detailmodel.h"
+#if defined(USE_VK)
+//	`light` is only ever passed through here (hw_Render takes one so the shadow
+//	pass can reject by range) and never dereferenced. Including light.h would
+//	drag in the dsgraph manager and the light package, neither of which R5
+//	builds, so the declaration is all that is wanted.
+class light;
+
+//	W5-D3 details-split window counters (-dxdebug only). Defined and flushed in
+//	xrRenderVK/vkDetailManager_VS.cpp (the VK-only file), written from here
+//	and from DetailManager.cpp / DetailManager_CACHE.cpp, all behind RenderDebug::Enabled().
+//	Render thread, except cell_*/decomp which the MT_CALC worker may bump
+//	(serialised by m_mt_calc_guard; the window flush does not lock it, so a
+//	count can land one window late - acceptable for a diagnostic).
+#if defined(USE_VK)
+#	include "RenderDebug.h"
+#endif
+struct SVkDetailsD3
+{
+	u64 mt_ticks = 0; // QPC ticks of Render()'s MT_CALC() call
+	u32 frames = 0; // Render() calls that reached the MT_CALC bracket (window denominator)
+	u32 mt_hit = 0, mt_wait = 0, mt_inline = 0, mt_skip = 0; // exclusive per-frame classes
+	u32 cell_stay = 0, cell_move = 0; // computed frames: eye cell == cache_cx/cz, or not
+	u32 decomp = 0; // slots decompressed by cache_Update
+	u64 pack_ticks = 0; // hw_Render_dump instance pack + get_ConstantDirect, submit excluded
+	u64 submit_ticks = 0; // hw_Render_dump RCache.Render() calls
+	u64 ring_bytes = 0; // ConstantRingVK bytes written across hw_Render_dump calls
+};
+extern SVkDetailsD3 g_vk_details_d3;
+#else
 #include "light.h"
+#endif
 
 #ifdef _EDITOR
 //.	#include	"ESceneClassList.h"
@@ -68,6 +98,28 @@ public:
 
 	float fade_distance = 99999;
 	Fvector light_position;
+	//	LIGHT-03a: carries the casting light's range
+	//	alongside light_position, so a per-instance reject can compare against
+	//	the real range instead of guessing from fade_distance. Additive-only -
+	//	default leaves every existing (non-R5) caller's behaviour untouched,
+	//	since nothing else ever writes or reads this field.
+	float light_range = 99999;
+	//	Rank 41: the sector-visible counterpart of light_range immediately
+	//	above - R4's dx10DetailManager_VS.cpp:298-305 rejects a shadow-pass
+	//	instance when `!L->GMLight.is_sector_visible(pOutdoorSector)`
+	//	(is pOutdoorSector portal-reachable from this light's own traverse
+	//	seed, not merely equal to it), in addition to the per-instance
+	//	range test. R5 has no GMLight to dereference (rule 13, same reason
+	//	light_range exists instead of `light*`) - the caller resolves the
+	//	light's own seed sector (CLight_R5::resolve_smap_sector()), runs
+	//	the SAME TraverseSectors walk it already pays for the static-
+	//	caster gather, and writes whether that walk actually reached
+	//	pOutdoorSector here (r5.cpp's render_smap_static_cached /
+	//	m_static_caster_sector_visible). Defaults true: every existing
+	//	(non-R5) caller's behaviour is unchanged, and a caller that never
+	//	sets this (R5's non-shadow scene pass) still admits every instance
+	//	exactly as before.
+	bool light_sector_visible = true;
 
 	void details_clear();
 
@@ -215,7 +267,13 @@ public:
 	virtual ObjectList* 			GetSnapList		()=0;
 #endif
 
+#if defined(USE_VK)
+	//	R5 carries no CHWCaps, and there is no fixed-function path to fall back
+	//	to anyway - the constant-driven batched path is the only one it has.
+	IC bool UseVS() { return true; }
+#else
 	IC bool UseVS() { return HW.Caps.geometry_major >= 1; }
+#endif
 
 	// Software processor
 	ref_geom soft_Geom;
@@ -240,7 +298,7 @@ public:
 	void hw_Load_Shaders();
 	void hw_Unload();
 	void hw_Render(light* L = nullptr);
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	void hw_Render_dump(const Fvector4 &consts, const Fvector4 &wave, const Fvector4 &wind, const Fvector4& prev_wave, const Fvector4& prev_wind, u32 var_id, u32 lod_id, light* L = nullptr);
 #else	//	USE_DX10
 	void hw_Render_dump(ref_constant array, u32 var_id, u32 lod_id, u32 c_base, light* L = nullptr);

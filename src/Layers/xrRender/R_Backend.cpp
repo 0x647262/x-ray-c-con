@@ -55,6 +55,53 @@ void CBackend::CreateQuadIB()
 	HW.stats_manager.increment_stats_ib(QuadIB);
 }
 
+#elif defined(USE_VK)
+
+//	Written once at device create and never again, so it needs neither the
+//	per-frame slicing the dynamic streams use nor a staging copy: a mapped
+//	host-visible buffer filled in place is the whole job. Move it to
+//	device-local with a transfer if index fetch ever shows up in a profile.
+static void r5_fill_quad_ib(u16* Indices, u32 dwTriCount)
+{
+	int Cnt = 0;
+	int ICnt = 0;
+	for (u32 i = 0; i < dwTriCount; i++)
+	{
+		Indices[ICnt++] = u16(Cnt + 0);
+		Indices[ICnt++] = u16(Cnt + 1);
+		Indices[ICnt++] = u16(Cnt + 2);
+
+		Indices[ICnt++] = u16(Cnt + 3);
+		Indices[ICnt++] = u16(Cnt + 2);
+		Indices[ICnt++] = u16(Cnt + 1);
+
+		Cnt += 4;
+	}
+}
+
+void CBackend::RestoreQuadIBData()
+{
+	//	No device-loss path in Vulkan the way D3D9 had one; the contents are
+	//	still there. Refill anyway if the buffer exists, so a caller that
+	//	expects this to be authoritative is not surprised.
+	if (u16* Indices = (u16*)QuadIBvk.MappedAt(0))
+		r5_fill_quad_ib(Indices, 4 * (4096 * 8));
+}
+
+void CBackend::CreateQuadIB()
+{
+	constexpr u32 dwTriCount = 4 * (4096 * 8);
+	constexpr u32 dwIdxCount = dwTriCount * 2 * 3;
+
+	if (!QuadIBvk.Create(dwIdxCount * 2, TRUE, "QuadIB", 1))
+		return;
+	QuadIB = QuadIBvk.Buffer();
+
+	u16* Indices = (u16*)QuadIBvk.MappedAt(0);
+	R_ASSERT(Indices);
+	r5_fill_quad_ib(Indices, dwTriCount);
+}
+
 #else	//	USE_DX11
 
 void CBackend::RestoreQuadIBData()
@@ -130,6 +177,15 @@ void CBackend::OnDeviceCreate()
 
 void CBackend::OnDeviceDestroy()
 {
+#if defined(USE_VK)
+	//	ctable and every active m_aStageConstants pointer name objects the
+	//	teardown below is about to invalidate (constant tables and textures
+	//	die with the device). Drop them here rather than leaving CBackend
+	//	holding addresses into torn-down objects until whatever runs next
+	//	happens to call set_Constants/set_Textures first.
+	Invalidate();
+#endif
+
 	// streams
 	Index.Destroy();
 	Vertex.Destroy();
@@ -137,8 +193,13 @@ void CBackend::OnDeviceDestroy()
 	DestroyDebugDraw();
 
 	// Quad
+#if defined(USE_VK)
+	QuadIBvk.Destroy();
+	QuadIB = NULL;
+#else
 	HW.stats_manager.decrement_stats_ib(QuadIB);
 	_RELEASE(QuadIB);
+#endif
 }
 
 void R_bus_object::map(R_constant* C, ShaderBus::lane* l)

@@ -4,6 +4,10 @@
 #include "dxUIShader.h"
 #include "dxRenderDeviceRender.h"
 
+#if defined(USE_VK)
+#	include "../xrRenderVK/vkRenderTarget.h"
+#endif
+
 dxUIRender UIRenderImpl;
 
 void dxUIRender::CreateUIGeom()
@@ -178,9 +182,15 @@ bool dxUIRender::GetTextureResolution(LPCSTR name, Fvector2& res)
 LPCSTR dxUIRender::UpdateShaderName(LPCSTR tex_name, LPCSTR sh_name)
 {
 	string_path buff;
+#if defined(USE_VK)
+	//	The SM2.0 gate is a DX9-era check; every R5 device clears it. The .ogm
+	//	probe stays: it is what routes video textures to the movie shader.
+	if (FS.exist(buff, "$game_textures$", tex_name, ".ogm"))
+#else
 	u32 v_dev = CAP_VERSION(HW.Caps.raster_major, HW.Caps.raster_minor);
 	u32 v_need = CAP_VERSION(2, 0);
 	if ((v_dev >= v_need) && FS.exist(buff, "$game_textures$", tex_name, ".ogm"))
+#endif
 		return "hud\\movie";
 	else
 		return sh_name;
@@ -290,6 +300,14 @@ void dxUIRender::FlushPrimitive()
 	default:
 		NODEFAULT;
 	}
+
+#if defined(USE_VK)
+	++DrawStatsVK.ui_flushes;
+	if (0 == primCount)
+		++DrawStatsVK.ui_empty_flushes;
+	else if (!RenderScopeVK.IsOpen())
+		++DrawStatsVK.ui_flushes_no_scope;
+#endif
 
 	if (primCount > 0)
 		RCache.Render(d3dPrimType, vOffset, primCount);

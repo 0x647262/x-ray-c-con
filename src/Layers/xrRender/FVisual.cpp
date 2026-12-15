@@ -132,7 +132,7 @@ void Fvisual::Load(const char* N, IReader* data, u32 dwFlags)
 			vCount = data->r_u32();
 			u32 vStride = D3DXGetFVFVertexSize(fvf);
 
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 			VERIFY(NULL==p_rm_Vertices);
 			R_CHK(dx10BufferUtils::CreateVertexBuffer(&p_rm_Vertices, data->pointer(), vCount*vStride));
 			HW.stats_manager.increment_stats_vb(p_rm_Vertices);
@@ -174,7 +174,7 @@ void Fvisual::Load(const char* N, IReader* data, u32 dwFlags)
 			iCount = data->r_u32();
 			dwPrimitives = iCount / 3;
 
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 			//BOOL	bSoft		= HW.Caps.geometry.bSoftware || (dwFlags&VLOAD_FORCESOFTWARE);
 			//u32		dwUsage		= /*D3DUSAGE_WRITEONLY |*/ (bSoft?D3DUSAGE_SOFTWAREPROCESSING:0);	// indices are read in model-wallmarks code
 			//BYTE*	bytes		= 0;
@@ -209,6 +209,7 @@ void Fvisual::Load(const char* N, IReader* data, u32 dwFlags)
 		rm_geom.create(vFormat, p_rm_Vertices, p_rm_Indices);
 }
 
+// KEEP IN SYNC with Fvisual::vk_resolve_draw (USE_VK): it mirrors the argument computation below.
 void Fvisual::Render(float)
 {
 #if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4)
@@ -231,6 +232,19 @@ void Fvisual::Render(float)
 #endif // (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4)
 }
 
+#if defined(USE_VK)
+// KEEP IN SYNC with Fvisual::Render: mirrors its non-m_fast arm (the only arm R5 compiles):
+//   RCache.Render(D3DPT_TRIANGLELIST, vBase, 0, vCount, iBase, dwPrimitives);
+// The m_fast arm is R2/R3/R4 only and m_fast is never created for R5.
+void Fvisual::vk_resolve_draw(float, u32& baseV, u32& countV, u32& startI, u32& PC)
+{
+	baseV = vBase;
+	countV = vCount;
+	startI = iBase;
+	PC = dwPrimitives;
+}
+#endif // defined(USE_VK)
+
 #define PCOPY(a)	a = pFrom->a
 
 void Fvisual::Copy(dxRender_Visual* pSrc)
@@ -252,5 +266,33 @@ void Fvisual::Copy(dxRender_Visual* pSrc)
 	PCOPY(iCount);
 	PCOPY(dwPrimitives);
 
-	PCOPY(m_fast);
+	//	m_fast is owned per-visual: Fvisual::~Fvisual runs xr_delete(m_fast) on
+	//	every instance, so a shallow pointer copy makes the original and the
+	//	clone free the same IRender_Mesh (heap double-free), and each
+	//	~IRender_Mesh also _RELEASEs the fast mesh's own vertex/index buffers
+	//	against the single AddRef Fvisual::Load took - a refcount underflow that
+	//	surfaces as a use-after-free in whatever owns the wrapper.
+	//	Clone member-wise rather than with operator=: IRender_Mesh declares
+	//	copy-construction and assignment private precisely so that nobody does
+	//	this by accident.
+	if (pFrom->m_fast)
+	{
+		m_fast = xr_new<IRender_Mesh>();
+		m_fast->rm_geom = pFrom->m_fast->rm_geom;
+
+		m_fast->p_rm_Vertices = pFrom->m_fast->p_rm_Vertices;
+		if (m_fast->p_rm_Vertices) m_fast->p_rm_Vertices->AddRef();
+		m_fast->vBase = pFrom->m_fast->vBase;
+		m_fast->vCount = pFrom->m_fast->vCount;
+
+		m_fast->p_rm_Indices = pFrom->m_fast->p_rm_Indices;
+		if (m_fast->p_rm_Indices) m_fast->p_rm_Indices->AddRef();
+		m_fast->iBase = pFrom->m_fast->iBase;
+		m_fast->iCount = pFrom->m_fast->iCount;
+		m_fast->dwPrimitives = pFrom->m_fast->dwPrimitives;
+	}
+	else
+	{
+		m_fast = nullptr;
+	}
 }

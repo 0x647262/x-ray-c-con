@@ -19,7 +19,7 @@ public:
 		{
 		case 0:
 			C.r_Pass("sky2", "sky2", FALSE, TRUE, FALSE);
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 			//C.r_Sampler_clf		("s_sky0",		"$null"			);
 			//C.r_Sampler_clf		("s_sky1",		"$null"			);
 			C.r_dx10Texture("s_sky0", "$null");
@@ -27,6 +27,13 @@ public:
 			C.r_dx10Sampler("smp_rtlinear");
 			//C.r_Sampler_rtf		("s_tonemap",	"$user$tonemap"	);	//. hack
 			C.r_dx10Texture("s_tonemap", "$user$tonemap"); //. hack
+			//	Z-test OFF (ZFUNC=ALWAYS) so the sky fills the combine
+			//	destination everywhere, including behind geometry. The deferred
+			//	combine writes alpha=fog^3 and blends INV_SRC_ALPHA/SRC_ALPHA,
+			//	so a fully fogged pixel converges onto the sky pixel already in
+			//	the destination (see r5.cpp's sky_layer comment). Leaving the
+			//	test on rejected the sky behind geometry, so distant geometry
+			//	kept a black destination and rendered near-black on VK.
 			C.PassSET_ZB(FALSE, FALSE);
 #else	//	USE_DX10
 			C.r_Sampler_clf("s_sky0", "$null");
@@ -37,7 +44,7 @@ public:
 			break;
 
 		case 1:
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 			C.r_Pass("ssfx_sky_mv", "ssfx_sky_mv", FALSE, TRUE, FALSE);
 			C.PassSET_ZB(FALSE, FALSE);
 			C.r_End();

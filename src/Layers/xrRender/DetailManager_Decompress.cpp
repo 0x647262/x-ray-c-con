@@ -228,11 +228,23 @@ RDEVICE.Statistic->TEST0.End		();
 				if (mtl->Flags.test(SGameMtl::flPassable))
 					continue;
 
-				//Detect sector
+				//	Detect sector: R4's exact reject, kept renderer-agnostic
+				//	by comparing through the shared IRender_Sector* base
+				//	(CSector : public IRender_Sector, r__sector.h:49; CSector_R5
+				//	: public IRender_Sector, r5_sectors.h:92) instead of casting
+				//	to the DX-only CSector type - RImplementation.getSector(int)
+				//	is a virtual on the common CRender interface and R5's own
+				//	override (r5.h:1097, `return sector_at(id);`) has answered
+				//	real CSector_R5* since P5-01/P5-03 landed sector/portal
+				//	storage + pOutdoorSector (r5_sectors.cpp). The comment this
+				//	replaced ("R5 loads no sector graph") predates that work and
+				//	was stale - detail slots on indoor terrain (a sector other
+				//	than pOutdoorSector) are now rejected on R5 exactly as R4
+				//	rejects them, instead of unconditionally treated as outdoor.
 				if (RImplementation.pOutdoorSector)
 				{
-					CSector* sector = (CSector*)RImplementation.getSector(T.sector);
-					if (sector != RImplementation.pOutdoorSector)
+					IRender_Sector* sector = RImplementation.getSector(T.sector);
+					if (sector != static_cast<IRender_Sector*>(RImplementation.pOutdoorSector))
 					{
 						no_push = true;
 						break;

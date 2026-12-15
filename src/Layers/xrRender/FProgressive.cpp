@@ -68,6 +68,8 @@ void FProgressive::Load(const char* N, IReader* data, u32 dwFlags)
 #endif
 }
 
+// KEEP IN SYNC with FProgressive::vk_resolve_draw (USE_VK): it mirrors the non-m_fast arm below,
+// including the `last_lod = lod_id` side effect and the slide-window slicing.
 void FProgressive::Render(float LOD)
 {
 #if RENDER!=R_R1
@@ -110,6 +112,38 @@ void FProgressive::Render(float LOD)
 	RCache.stat.r.s_static.add(SW.num_verts);
 #endif
 }
+
+#if defined(USE_VK)
+// KEEP IN SYNC with FProgressive::Render: mirrors its non-m_fast arm (the `else` branch of the
+// `#if RENDER!=R_R1` block; the m_fast arm is never taken for R5 because m_fast is only created
+// for R2/R3/R4). Same lod_id selection, same `last_lod = lod_id` side effect (the main pass reads
+// it later through Render(-1)), same slide-window slicing. The draw itself is left to the caller.
+void FProgressive::vk_resolve_draw(float LOD, u32& baseV, u32& countV, u32& startI, u32& PC)
+{
+	if (!nSWI.count || !nSWI.sw)
+	{
+		// degenerate mesh: nothing to draw, last_lod untouched
+		baseV = vBase;
+		countV = 0;
+		startI = iBase;
+		PC = 0;
+		return;
+	}
+	int lod_id = last_lod;
+	if (LOD >= 0.f)
+	{
+		clamp(LOD, 0.f, 1.f);
+		lod_id = iFloor((1.f - LOD) * float(nSWI.count - 1) + 0.5f);
+		last_lod = lod_id;
+	}
+	VERIFY(lod_id>=0 && lod_id<int(nSWI.count));
+	FSlideWindow& SW = nSWI.sw[lod_id];
+	baseV = vBase;
+	countV = SW.num_verts;
+	startI = iBase + SW.offset;
+	PC = SW.num_tris;
+}
+#endif // defined(USE_VK)
 
 #define PCOPY(a)	a = pFrom->a
 

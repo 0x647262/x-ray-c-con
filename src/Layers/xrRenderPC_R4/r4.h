@@ -328,7 +328,16 @@ public:
 	virtual void level_Load(IReader*);
 	virtual void level_Unload();
 
-	ID3DBaseTexture* texture_load(LPCSTR fname, u32& msize, bool bStaging = false);
+	//	out_src_* (all optional, default nullptr): the SAME D3DX*_IMAGE_INFO
+	//	this function already parses out of the file header, handed back to
+	//	the caller instead of making it reopen and reparse the file for the
+	//	paired texture mip/LOD diagnostic (R_Backend_Runtime.cpp's automatic
+	//	census, xrRender_console.cpp's r__tex_lod). Populated on every
+	//	successful load, unconditionally - it is free (already-parsed
+	//	fields), never gated on a debug switch. See dx10Texture.cpp.
+	ID3DBaseTexture* texture_load(LPCSTR fname, u32& msize, bool bStaging = false,
+	    u32* out_src_width = nullptr, u32* out_src_height = nullptr, u32* out_src_mips = nullptr,
+	    u32* out_src_format = nullptr, BOOL* out_src_format_known = nullptr);
 	virtual HRESULT shader_compile(
 		LPCSTR name,
 		DWORD const* pSrcData,
