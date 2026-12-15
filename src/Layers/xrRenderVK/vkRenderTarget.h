@@ -19,6 +19,18 @@
 
 #include "vkHW.h"
 
+// One regeneration of a target's mip levels 1.., captured under the
+// registry lock so the blits can be recorded without it. image is
+// VK_NULL_HANDLE when there is nothing to regenerate.
+struct VK_MipChainJob
+{
+	VkImage image = VK_NULL_HANDLE;
+	VkExtent2D extent{};
+	u32 levels = 1;
+	VkFilter filter = VK_FILTER_NEAREST;
+	VkImageLayout prior_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+};
+
 class VK_RenderTargets
 {
 public:
@@ -41,8 +53,41 @@ public:
 	// opens it with DONT_CARE load/store on the stencil plane instead of
 	// preserving it. FALSE for every other target, and meaningless for a
 	// colour one.
+	//
+	// `mip_levels` > 1 asks for a mip chain (CRT::create's `mips` / the
+	// `samples == -1` request, vkSH_RT.cpp). Only a single-sample colour
+	// target can carry one; for a depth or multisampled target it is ignored
+	// (answered with 1, like every other degrade here) and it is clamped to
+	// the full chain for the extent. The attachment view still covers mip 0
+	// alone (a render scope needs levelCount 1); the SAMPLED view covers the
+	// whole chain. Barriers and the tracked layout always cover the whole
+	// chain, so one Record::layout still describes every level. Mips 1.. hold
+	// no defined contents until GenerateMips() runs: the target is born
+	// "mips dirty" and every later write to mip 0 marks it dirty again.
+	// 1 (the default) is byte-identical to the single-mip path.
 	VkImageView Create(LPCSTR debug_name, u32 width, u32 height, VkFormat format, BOOL depth, BOOL uav,
-	                   VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT, BOOL shadow_map = FALSE);
+	                   VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT, BOOL shadow_map = FALSE,
+	                   u32 mip_levels = 1);
+
+	// Mip levels the target actually has (1 for an unknown view or any target
+	// created without a chain).
+	u32 MipsOf(VkImageView view) const;
+
+	// TRUE while a mip-chained target's levels 1.. are stale: never generated,
+	// or mip 0 written (attachment, compute or CopyColor destination) since.
+	// FALSE for a single-mip or unknown view.
+	BOOL MipsDirty(VkImageView view) const;
+
+	// Regenerates levels 1.. of a mip-chained colour target from level 0 with
+	// vkCmdBlitImage (LINEAR where the format filters linearly, NEAREST
+	// otherwise), leaving the whole image in SHADER_READ_ONLY_OPTIMAL and the
+	// target no longer dirty. Returns FALSE with nothing recorded and the
+	// record untouched when the view is unknown, has no chain, is already
+	// clean, has no defined mip 0 (UNDEFINED layout) or the format cannot be
+	// blitted. Same legality as CopyColor: illegal inside a rendering scope,
+	// and the caller MUST invalidate its staged RT bindings afterwards
+	// (RCache.invalidate_RT()).
+	BOOL GenerateMips(VkCommandBuffer cmd, VkImageView view);
 
 	// A 3D colour-attachment volume: ONE image reachable both as a layered
 	// attachment and as a volume texture. Two views are required, not a
@@ -304,6 +349,19 @@ private:
 		BOOL shadow_map = FALSE;
 		VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
 
+		//	Mip chain (Create()'s mip_levels). `mips` is the image's level
+		//	count: 1 for every target without a chain, every Create3D volume and
+		//	every resolve/multisample image. `layout` above is ONE value for the
+		//	whole chain - barriers always span all `mips` levels. `mips_dirty`
+		//	is only ever TRUE when mips > 1 (see MipsDirty). `can_blit` /
+		//	`blit_linear` are the format's optimal-tiling BLIT_SRC+BLIT_DST
+		//	support and whether it also filters linearly, probed once at
+		//	creation for GenerateMips.
+		u32 mips = 1;
+		BOOL mips_dirty = FALSE;
+		BOOL can_blit = FALSE;
+		BOOL blit_linear = FALSE;
+
 		//	Create3D only. `layers` is the volume's depth, which is exactly
 		//	the layerCount its 2D_ARRAY attachment view covers, and
 		//	`sampled_view_type` is VK_IMAGE_VIEW_TYPE_3D because
@@ -361,6 +419,11 @@ private:
 	// into, so the free logic exists exactly once.
 	static void FreeRetired(Retired& r);
 
+	// Claims a stale mip chain for regeneration: marks the target clean and
+	// resting in SHADER_READ_ONLY_OPTIMAL, which is where the recorded blits
+	// leave it. Returns an empty job when GenerateMips has nothing to do.
+	VK_MipChainJob TakeDirtyMipChain(VkImageView view);
+
 	// Appends this record's attachment<->shader-read barriers to `out` (0, 1,
 	// or 2 for an MSAA target entering attachment layout: the multisample
 	// image and its resolve companion) and advances the record's tracked
@@ -382,8 +445,11 @@ private:
 	// cleared, so undefined contents there are visible garbage rather than
 	// the fixed boundary condition a solver reads. A 2D target does not ask
 	// for it - its contents are simply undefined at creation.
+	//
+	// `mips` is the image's level count; the barrier and the optional clear
+	// cover every level, so the whole chain starts in the resting layout.
 	static void InitialTransition(VkImage image, VkFormat format, VkImageLayout& out_layout,
-	                             BOOL zero_first = FALSE);
+	                             BOOL zero_first = FALSE, u32 mips = 1);
 
 	xr_unordered_map<VkImageView, Record> m_records;
 	xr_unordered_map<VkImage, VkImageView> m_by_image;

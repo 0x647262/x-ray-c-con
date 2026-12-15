@@ -42,6 +42,7 @@ public:
 	// rebuilds the same target (a compute-written RT must stay storage-capable).
 	u32 m_sample_count;
 	bool m_use_uav;
+	bool m_mip_chain;
 #endif
 
 	u64 _order;

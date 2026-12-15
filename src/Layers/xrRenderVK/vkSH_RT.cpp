@@ -108,6 +108,7 @@ CRT::CRT()
 	fmt = D3DFMT_UNKNOWN;
 	m_sample_count = 1;
 	m_use_uav = false;
+	m_mip_chain = false;
 	_order = CPU::GetCLK();
 }
 
@@ -120,28 +121,36 @@ CRT::~CRT()
 		DEV->_DeleteRT(this);
 }
 
+//	SSS24 and the shader bus ask for a mip chain through the sample count
+//	(dx10SH_RT.cpp): this sentinel means "one sample, full chain".
+static constexpr u32 k_mip_chain_request = u32(-1);
+
+//	RenderTargetsVK.Create clamps a request to the chain the extent allows.
+static constexpr u32 k_full_mip_chain = 32;
+
 void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, bool useUAV, bool mips)
 {
 	if (pRT || pZRT)
 		return;
 
-	//	R4's `mips` asks for a full mip chain on the target. R5 targets are
-	//	single-mip images (RenderTargetsVK.Create has no chain), so the request
-	//	is reported rather than silently dropped.
-	if (mips)
-		RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-			"VK RT: '%s' asked for mips, R5 creates single-mip targets", Name ? Name : "?");
-
 	R_ASSERT(HWVK.device && Name && Name[0] && w && h);
 	_order = CPU::GetCLK();
+
+	if (k_mip_chain_request == SampleCount)
+	{
+		SampleCount = 1;
+		mips = true;
+	}
 
 	dwWidth = w;
 	dwHeight = h;
 	fmt = f;
 	//	Remembered for reset_end(). The image itself is still single-sampled:
 	//	MSAA targets are a later milestone, so SampleCount is carried, not used.
+	//	Like D3D11, only a single-sample target gets a chain.
 	m_sample_count = SampleCount;
 	m_use_uav = useUAV;
+	m_mip_chain = mips && SampleCount <= 1;
 
 	BOOL is_depth = FALSE;
 	BOOL is_shadow = FALSE;
@@ -152,7 +161,8 @@ void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, bool u
 		return;
 	}
 
-	VkImageView view = RenderTargetsVK.Create(Name, w, h, vkfmt, is_depth, useUAV, VK_SAMPLE_COUNT_1_BIT, is_shadow);
+	VkImageView view = RenderTargetsVK.Create(Name, w, h, vkfmt, is_depth, useUAV, VK_SAMPLE_COUNT_1_BIT, is_shadow,
+		m_mip_chain ? k_full_mip_chain : 1);
 	if (VK_NULL_HANDLE == view)
 		return;
 
@@ -199,7 +209,7 @@ void CRT::reset_begin()
 
 void CRT::reset_end()
 {
-	create(*cName, dwWidth, dwHeight, fmt, m_sample_count, m_use_uav);
+	create(*cName, dwWidth, dwHeight, fmt, m_sample_count, m_use_uav, m_mip_chain);
 }
 
 void resptrcode_crt::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, bool useUAV, bool mips)

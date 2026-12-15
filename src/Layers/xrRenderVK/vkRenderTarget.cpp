@@ -287,6 +287,13 @@ static VkResolveModeFlags r5_depth_resolve_modes()
 	return p12.supportedDepthResolveModes;
 }
 
+//	Extent of one mip level: halved per level, never below one texel.
+static u32 r5_mip_extent(u32 base, u32 level)
+{
+	const u32 v = base >> level;
+	return v ? v : 1;
+}
+
 //	The usage every Create3D volume carries, named once so the capability
 //	probe and the image it is meant to validate can never disagree.
 //	TRANSFER_DST is what the creation-time zero-clear needs; SAMPLED is what
@@ -295,7 +302,8 @@ static constexpr VkImageUsageFlags k_3d_target_usage = VK_IMAGE_USAGE_COLOR_ATTA
 	VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
 VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, VkFormat format,
-                                     BOOL depth, BOOL uav, VkSampleCountFlagBits samples, BOOL shadow_map)
+                                     BOOL depth, BOOL uav, VkSampleCountFlagBits samples, BOOL shadow_map,
+                                     u32 mip_levels)
 {
 	if (0 == width || 0 == height || VK_FORMAT_UNDEFINED == format)
 	{
@@ -387,6 +395,19 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 	}
 	const BOOL have_resolve = (VK_NULL_HANDLE != resolve_image);
 
+	//	Mip chain: single-sample colour targets only (a depth target and a
+	//	multisample attachment/resolve pair stay one level, same degrade idiom
+	//	as the sample count above), clamped to the full chain for the extent -
+	//	1 + floor(log2(max(w, h))), the most Vulkan allows for a 2D image.
+	u32 levels = 1;
+	if (mip_levels > 1 && !depth && !have_resolve && VK_SAMPLE_COUNT_1_BIT == use_samples)
+	{
+		u32 full = 1;
+		for (u32 m = (width > height ? width : height); m > 1; m >>= 1)
+			++full;
+		levels = (mip_levels < full) ? mip_levels : full;
+	}
+
 	Record rec;
 	rec.name = debug_name;
 	rec.format = format;
@@ -395,12 +416,14 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 	rec.depth = depth;
 	rec.shadow_map = depth ? shadow_map : FALSE;
 	rec.samples = use_samples;
+	rec.mips = levels;
+	rec.mips_dirty = (levels > 1) ? TRUE : FALSE;
 
 	VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
 	ici.imageType = VK_IMAGE_TYPE_2D;
 	ici.format = format;
 	ici.extent = {width, height, 1};
-	ici.mipLevels = 1;
+	ici.mipLevels = levels;
 	ici.arrayLayers = 1;
 	ici.samples = use_samples;
 	ici.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -465,6 +488,30 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 	}
 
 	rec.sampled_view = rec.view;
+	if (levels > 1)
+	{
+		//	The attachment view above covers mip 0 only (a render scope needs
+		//	levelCount 1), so a chained target samples through a second view
+		//	spanning every level. Failure degrades to the mip-0 view: the
+		//	target still samples, just without its chain.
+		VkImageViewCreateInfo mci = vci;
+		mci.subresourceRange.levelCount = levels;
+		VkImageView chain_view = VK_NULL_HANDLE;
+		if (VK_SUCCESS == vkCreateImageView(HWVK.device, &mci, nullptr, &chain_view))
+			rec.sampled_view = chain_view;
+		else
+			VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+			    "VK RT: mip-chain sampled view failed for '%s', it will sample mip 0 only", debug_name);
+
+		VkFormatProperties fp{};
+		vkGetPhysicalDeviceFormatProperties(HWVK.physical_device, format, &fp);
+		const VkFormatFeatureFlags blit_need = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+		rec.can_blit = (blit_need == (fp.optimalTilingFeatures & blit_need)) ? TRUE : FALSE;
+		if (!rec.can_blit)
+			VkLog(ELogCategory::Resource, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+			    "VK RT: format %u of '%s' cannot be blitted, GenerateMips will refuse its chain", format, debug_name);
+		rec.blit_linear = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? TRUE : FALSE;
+	}
 	if (have_resolve)
 	{
 		//	Full-aspect attachment view on the resolve image - what
@@ -545,7 +592,7 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 	if (have_resolve)
 		InitialTransition(rec.resolve_image, rec.format, rec.resolve_layout);
 	else
-		InitialTransition(rec.image, rec.format, rec.layout);
+		InitialTransition(rec.image, rec.format, rec.layout, FALSE, levels);
 
 	//	Every handle this record owns carries the target's own name, so a
 	//	layer message about it prints '<name>' instead of a handle. Same name
@@ -574,8 +621,8 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 	m_idle_pending = true;
 	if (RenderDebug::Enabled())
 		VkLog(ELogCategory::Resource, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-		    "VK RT: '%s' %ux%u fmt %u%s%s", debug_name, width, height, format, depth ? " (depth)" : "",
-		    have_resolve ? " (MSAA+resolve)" : "");
+		    "VK RT: '%s' %ux%u fmt %u%s%s%s", debug_name, width, height, format, depth ? " (depth)" : "",
+		    have_resolve ? " (MSAA+resolve)" : "", levels > 1 ? " (mip chain)" : "");
 	return rec.view;
 }
 
@@ -744,7 +791,7 @@ VkImageView VK_RenderTargets::Create3D(LPCSTR debug_name, u32 width, u32 height,
 }
 
 void VK_RenderTargets::InitialTransition(VkImage image, VkFormat format, VkImageLayout& out_layout,
-                                         BOOL zero_first)
+                                         BOOL zero_first, u32 mips)
 {
 	//	Load-time one-shot joining the shared upload batch. Allocate, record
 	//	and submit are one span under the batch's own guard (the pool is
@@ -759,8 +806,9 @@ void VK_RenderTargets::InitialTransition(VkImage image, VkFormat format, VkImage
 
 	//	A 3D image's slices are covered by layerCount 1: arrayLayers is 1 for
 	//	VK_IMAGE_TYPE_3D and a barrier/clear range counts array layers, not
-	//	depth slices.
-	const VkImageSubresourceRange whole = {r5_aspect_of(format), 0, 1, 0, 1};
+	//	depth slices. levelCount covers the whole mip chain (1 for every image
+	//	but a Create() that asked for one).
+	const VkImageSubresourceRange whole = {r5_aspect_of(format), 0, mips, 0, 1};
 
 	VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
 	b.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
@@ -989,7 +1037,7 @@ void VK_RenderTargets::DumpTargets()
 	{
 		shared_str name;
 		ER5RTFamily family = ER5RTFamily::Other;
-		u32 width = 0, height = 0, layers = 1;
+		u32 width = 0, height = 0, layers = 1, mips = 1;
 		VkFormat format = VK_FORMAT_UNDEFINED;
 		VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
 		VkImageAspectFlags aspect = 0;
@@ -1026,16 +1074,15 @@ void VK_RenderTargets::DumpTargets()
 			row.width = r.width;
 			row.height = r.height;
 			row.layers = r.layers;
+			row.mips = r.mips;
 			row.format = r.format;
 			row.samples = r.samples;
 			row.aspect = r5_aspect_of(r.format);
 			row.has_stencil = 0 != (row.aspect & VK_IMAGE_ASPECT_STENCIL_BIT);
 
-			// Dimension-derived: mips is always 1 for every target this
-			// registry creates (Create()/Create3D() both set mipLevels = 1 -
-			// nothing here streams a mip chain), so the per-mip loop
-			// RecordBytes-style helpers use collapses to one term: texel
-			// size * width * height * samples * layers. PLUS the resolve
+			// Dimension-derived: texel size * samples * layers * the summed
+			// extent of every level (one term for a single-mip target, the
+			// only kind apart from a Create() mip chain). PLUS the resolve
 			// companion's own single-sample WxH image when one exists
 			// (r.resolve_image != VK_NULL_HANDLE) - the multisample
 			// attachment and its resolve target are two distinct GPU
@@ -1043,7 +1090,10 @@ void VK_RenderTargets::DumpTargets()
 			// them would silently undercount the exact MSAA case Create()
 			// already supports even though nothing requests it yet.
 			const u64 texel = u64(r5_rt_texel_size(r.format));
-			u64 dim = texel * u64(r.width) * u64(r.height) * u64(r.samples) * u64(r.layers);
+			u64 level_texels = 0;
+			for (u32 level = 0; level < r.mips; ++level)
+				level_texels += u64(r5_mip_extent(r.width, level)) * r5_mip_extent(r.height, level);
+			u64 dim = texel * level_texels * u64(r.samples) * u64(r.layers);
 			if (VK_NULL_HANDLE != r.resolve_image)
 				dim += texel * u64(r.width) * u64(r.height); // resolve: always 1x, 1 layer
 			row.dim_bytes = dim;
@@ -1089,10 +1139,10 @@ void VK_RenderTargets::DumpTargets()
 		const char* aspect_str = (has_depth && has_stencil) ? "depth+stencil"
 			: has_depth ? "depth" : has_stencil ? "stencil" : "colour";
 		VkLog(ELogCategory::Memory, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-		    "VK RT census #%u/%u: %s | '%s' | %ux%u | fmt %u | mips 1 | layers %u | %ux MSAA | %s "
+		    "VK RT census #%u/%u: %s | '%s' | %ux%u | fmt %u | mips %u | layers %u | %ux MSAA | %s "
 		    "| dim %llu B | VMA-actual %llu B",
 		    i + 1, n, r5_rt_family_name(row.family), row.name.c_str(), row.width, row.height,
-		    u32(row.format), row.layers, u32(row.samples), aspect_str,
+		    u32(row.format), row.mips, row.layers, u32(row.samples), aspect_str,
 		    (unsigned long long)row.dim_bytes, (unsigned long long)row.alloc_bytes);
 	}
 
@@ -1302,7 +1352,8 @@ static void r5_src_scope(VkImageLayout layout, VkPipelineStageFlags2& stage, VkA
 //	leaves `b` untouched when the image is already where it needs to be - so a
 //	caller owning N slots of storage needs exactly N, never N+1.
 static bool r5_transition_barrier(VkImageMemoryBarrier2& b, VkImage image, VkFormat format, BOOL depth,
-                                  VkImageLayout& layout, BOOL to_attachment, BOOL discard_old = FALSE)
+                                  VkImageLayout& layout, BOOL to_attachment, BOOL discard_old = FALSE,
+                                  u32 mips = 1)
 {
 	const VkImageLayout want = to_attachment
 		? (depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
@@ -1350,7 +1401,7 @@ static bool r5_transition_barrier(VkImageMemoryBarrier2& b, VkImage image, VkFor
 	b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	b.image = image;
-	b.subresourceRange = {r5_aspect_of(format), 0, 1, 0, 1};
+	b.subresourceRange = {r5_aspect_of(format), 0, mips, 0, 1};
 
 	layout = want;
 	return true;
@@ -1372,12 +1423,18 @@ u32 VK_RenderTargets::AppendTransition(Record& rec, BOOL to_attachment, VkImageM
 		//	shader-read barrier a plain single-sample target would.
 		if (to_attachment && r5_transition_barrier(out[n], rec.image, rec.format, rec.depth, rec.layout, TRUE, discard_old))
 			++n;
+		//	A resolve pair never carries a chain (Create() keeps it at 1 level).
 		if (r5_transition_barrier(out[n], rec.resolve_image, rec.format, rec.depth, rec.resolve_layout, to_attachment, discard_old))
 			++n;
 		return n;
 	}
 
-	if (r5_transition_barrier(out[n], rec.image, rec.format, rec.depth, rec.layout, to_attachment, discard_old))
+	//	Entering attachment layout means mip 0 is about to be written, which
+	//	stales any chain below it. Set even if the transition below no-ops
+	//	(already attachment-optimal): the scope that bound it is still writing.
+	if (to_attachment && rec.mips > 1)
+		rec.mips_dirty = TRUE;
+	if (r5_transition_barrier(out[n], rec.image, rec.format, rec.depth, rec.layout, to_attachment, discard_old, rec.mips))
 		++n;
 	return n;
 }
@@ -1497,10 +1554,12 @@ BOOL VK_RenderTargets::CopyColor(VkCommandBuffer cmd, VkImageView src_view, VkIm
 		if (!r5_prior_scope(s.layout, s_stage, s_access) || !r5_prior_scope(d.layout, d_stage, d_access))
 			return FALSE;
 
-		const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-		auto fill = [&range](VkImageMemoryBarrier2& b, VkImage image, VkImageLayout from, VkImageLayout to,
-		                     VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
-		                     VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access)
+		//	The barriers move the WHOLE image (every level of a mip chain), so
+		//	the tracked layout stays one value per image; the copy itself
+		//	touches mip 0 only.
+		auto fill = [](VkImageMemoryBarrier2& b, VkImage image, u32 levels, VkImageLayout from, VkImageLayout to,
+		               VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
+		               VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access)
 		{
 			b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
 			b.srcStageMask = src_stage;
@@ -1512,25 +1571,25 @@ BOOL VK_RenderTargets::CopyColor(VkCommandBuffer cmd, VkImageView src_view, VkIm
 			b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 			b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 			b.image = image;
-			b.subresourceRange = range;
+			b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
 		};
 		const VkPipelineStageFlags2 read_stages = HWVK.UploadConsumerStages();
-		fill(pre[0], s.image, s.layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		fill(pre[0], s.image, s.mips, s.layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 		     s_stage, s_access, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
 		//	The copy overwrites every texel of the destination (extent matched
 		//	above), so its prior contents are dead and oldLayout can be
 		//	UNDEFINED. The source stage and access stay the prior scope's: a
 		//	destination last written as a colour attachment still needs that
 		//	write ordered before the transfer write (WAW).
-		fill(pre[1], d.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+		fill(pre[1], d.image, d.mips, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
 		     d_stage, d_access, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
 		//	The source was only read by the transfer, so nothing needs making
 		//	available: a read-to-read dependency needs the execution and layout
 		//	ordering alone, no source-side access flush.
-		fill(post[0], s.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		fill(post[0], s.image, s.mips, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 		     VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
 		     read_stages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-		fill(post[1], d.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		fill(post[1], d.image, d.mips, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 		     VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 		     read_stages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
@@ -1543,6 +1602,9 @@ BOOL VK_RenderTargets::CopyColor(VkCommandBuffer cmd, VkImageView src_view, VkIm
 		//	valid for the commands recorded below once the lock drops.
 		s.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 		d.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		//	Mip 0 of the destination was overwritten: its chain is stale.
+		if (d.mips > 1)
+			d.mips_dirty = TRUE;
 	}
 
 	VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
@@ -1559,6 +1621,138 @@ BOOL VK_RenderTargets::CopyColor(VkCommandBuffer cmd, VkImageView src_view, VkIm
 
 	di.pImageMemoryBarriers = post;
 	vkCmdPipelineBarrier2(cmd, &di);
+	return TRUE;
+}
+
+u32 VK_RenderTargets::MipsOf(VkImageView view) const
+{
+	xrCriticalSectionGuard guard(m_guard);
+	auto it = m_records.find(view);
+	return (it != m_records.end()) ? it->second.mips : 1;
+}
+
+BOOL VK_RenderTargets::MipsDirty(VkImageView view) const
+{
+	xrCriticalSectionGuard guard(m_guard);
+	auto it = m_records.find(view);
+	return (it != m_records.end()) ? it->second.mips_dirty : FALSE;
+}
+
+VK_MipChainJob VK_RenderTargets::TakeDirtyMipChain(VkImageView view)
+{
+	VK_MipChainJob job;
+	xrCriticalSectionGuard guard(m_guard);
+	auto it = m_records.find(view);
+	if (it == m_records.end())
+		return job;
+
+	Record& rec = it->second;
+	const bool regenerable = rec.mips > 1 && rec.mips_dirty && rec.can_blit &&
+		VK_IMAGE_LAYOUT_UNDEFINED != rec.layout;
+	if (!regenerable)
+		return job;
+
+	job.image = rec.image;
+	job.extent = {rec.width, rec.height};
+	job.levels = rec.mips;
+	job.filter = rec.blit_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+	job.prior_layout = rec.layout;
+
+	rec.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	rec.mips_dirty = FALSE;
+	return job;
+}
+
+static VkImageMemoryBarrier2 r5_mip_barrier(VkImage image, u32 first_level, u32 level_count,
+                                            VkImageLayout from, VkImageLayout to,
+                                            VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
+                                            VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access)
+{
+	VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+	b.srcStageMask = src_stage;
+	b.srcAccessMask = src_access;
+	b.dstStageMask = dst_stage;
+	b.dstAccessMask = dst_access;
+	b.oldLayout = from;
+	b.newLayout = to;
+	b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	b.image = image;
+	b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, first_level, level_count, 0, 1};
+	return b;
+}
+
+static void r5_record_barriers(VkCommandBuffer cmd, const VkImageMemoryBarrier2* barriers, u32 count)
+{
+	VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+	di.imageMemoryBarrierCount = count;
+	di.pImageMemoryBarriers = barriers;
+	vkCmdPipelineBarrier2(cmd, &di);
+}
+
+static VkImageBlit r5_mip_blit(VkExtent2D base, u32 src_level)
+{
+	const u32 dst_level = src_level + 1;
+	VkImageBlit blit{};
+	blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, src_level, 0, 1};
+	blit.srcOffsets[1] = {s32(r5_mip_extent(base.width, src_level)), s32(r5_mip_extent(base.height, src_level)), 1};
+	blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, dst_level, 0, 1};
+	blit.dstOffsets[1] = {s32(r5_mip_extent(base.width, dst_level)), s32(r5_mip_extent(base.height, dst_level)), 1};
+	return blit;
+}
+
+//	Level i is written as a blit destination, then becomes the source for
+//	level i + 1; the last level is the only one still a destination at the end.
+static void r5_record_mip_chain(VkCommandBuffer cmd, const VK_MipChainJob& job)
+{
+	constexpr VkPipelineStageFlags2 transfer = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+	const VkPipelineStageFlags2 read_stages = HWVK.UploadConsumerStages();
+	const u32 last = job.levels - 1;
+
+	VkPipelineStageFlags2 prior_stage;
+	VkAccessFlags2 prior_access;
+	r5_src_scope(job.prior_layout, prior_stage, prior_access);
+
+	//	Levels 1.. are dead contents about to be overwritten, so they leave UNDEFINED.
+	const VkImageMemoryBarrier2 begin[2] = {
+		r5_mip_barrier(job.image, 0, 1, job.prior_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		               prior_stage, prior_access, transfer, VK_ACCESS_2_TRANSFER_READ_BIT),
+		r5_mip_barrier(job.image, 1, last, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+		               prior_stage, prior_access, transfer, VK_ACCESS_2_TRANSFER_WRITE_BIT)};
+	r5_record_barriers(cmd, begin, 2);
+
+	for (u32 src = 0; src < last; ++src)
+	{
+		const VkImageBlit blit = r5_mip_blit(job.extent, src);
+		vkCmdBlitImage(cmd, job.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, job.image,
+		               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, job.filter);
+		const bool is_last_blit = (src + 1 == last);
+		if (is_last_blit)
+			continue;
+		const VkImageMemoryBarrier2 next_source = r5_mip_barrier(job.image, src + 1, 1,
+			VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+			transfer, VK_ACCESS_2_TRANSFER_WRITE_BIT, transfer, VK_ACCESS_2_TRANSFER_READ_BIT);
+		r5_record_barriers(cmd, &next_source, 1);
+	}
+
+	const VkImageMemoryBarrier2 finish[2] = {
+		r5_mip_barrier(job.image, 0, last, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		               transfer, 0, read_stages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT),
+		r5_mip_barrier(job.image, last, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+		               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		               transfer, VK_ACCESS_2_TRANSFER_WRITE_BIT, read_stages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT)};
+	r5_record_barriers(cmd, finish, 2);
+}
+
+BOOL VK_RenderTargets::GenerateMips(VkCommandBuffer cmd, VkImageView view)
+{
+	if (VK_NULL_HANDLE == cmd)
+		return FALSE;
+	const VK_MipChainJob job = TakeDirtyMipChain(view);
+	if (VK_NULL_HANDLE == job.image)
+		return FALSE;
+	r5_record_mip_chain(cmd, job);
 	return TRUE;
 }
 
@@ -1621,8 +1815,11 @@ u32 VK_RenderTargets::AppendTransitionForCompute(VkImage image, BOOL writing, Vk
 	b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	b.image = rec.image;
-	b.subresourceRange = {r5_aspect_of(rec.format), 0, 1, 0, 1};
+	b.subresourceRange = {r5_aspect_of(rec.format), 0, rec.mips, 0, 1};
 
+	//	A compute write may land on any level; treat the chain as stale.
+	if (rec.mips > 1)
+		rec.mips_dirty = TRUE;
 	rec.layout = want;
 	return 1;
 }
