@@ -11685,7 +11685,10 @@ void CRender::RenderUI3DDirect()
 {
 	if (m_ui3d_queue.empty())
 		return;
-	if (Target && Target->Valid())
+	//	Without a recording frame (minimized/skipped) the scope switch is a
+	//	no-op, and ui3d_begin's depth-clear latch would leak into the next
+	//	unrelated pass.
+	if (Target && Target->Valid() && FrameLoopVK.m_frame_valid)
 	{
 		r5_sort_ui3d_queue(m_ui3d_queue);
 		R5Ui3dPass pass(*Target);
