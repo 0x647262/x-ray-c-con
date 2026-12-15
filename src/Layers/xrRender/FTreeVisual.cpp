@@ -148,6 +148,45 @@ struct FTreeVisual_setup
 	}
 };
 
+#if RENDER == R_R4 || RENDER == R_R3
+//	Frame stamp for the tree constants that do not change between two trees.
+//	Frame-invariant constants (consts, wave, wind, prev_wave, prev_wind,
+//	benders_*) live in the bound table's constant-buffer CPU shadow, which
+//	Flush re-uploads whole, so they survive the draws between two trees. Any
+//	table switch the stamp sees rewrites them (a table A -> B -> A run is
+//	rewritten, never skipped). Two tables only share a buffer object when the
+//	reflected layouts are identical, and then both want the same values, so a
+//	shared object cannot carry a different tree value. DX9 (R1/R2) is excluded:
+//	its constant registers are indexed, not per buffer, so another shader can
+//	overwrite them between two trees.
+//
+//	The table is held by reference: a freed table's address can be handed to
+//	the next one, and a bare pointer compare would then accept it. The holder
+//	is allocated once and never destroyed (a file-scope resptr would release
+//	the table during exit, after the shared_str pool may be gone).
+static bool tree_invariants_due()
+{
+	static ref_ctable* hold = nullptr;
+	static R_constant_table* table = nullptr;
+	static u32 invariant_frame = u32(-1);
+	R_constant_table* cur = RCache.get_ctable();
+	if (!cur)
+		return true;
+	if (table != cur || !hold)
+	{
+		if (!hold)
+			hold = xr_new<ref_ctable>();
+		*hold = ref_ctable(cur);
+		table = cur;
+		invariant_frame = u32(-1);
+	}
+	if (invariant_frame == Device.dwFrame)
+		return false;
+	invariant_frame = Device.dwFrame;
+	return true;
+}
+#endif
+
 void FTreeVisual::Render(float LOD)
 {
 	static FTreeVisual_setup tvs, prev_tvs;
@@ -164,12 +203,27 @@ void FTreeVisual::Render(float LOD)
 #endif
 	float s = ps_r__Tree_SBC;
 	RCache.tree.set_m_xform(xform); // matrix
+#if RENDER == R_R4 || RENDER == R_R3
+	//	Per-tree matrices every draw; the frame-invariant set once per table and
+	//	frame (see tree_invariants_due).
+	const bool invariants_due = tree_invariants_due();
+	if (invariants_due)
+	{
+		RCache.tree.set_consts(tvs.scale, tvs.scale, 0, 0); // consts/scale
+		RCache.tree.set_wave(tvs.wave); // wave
+		RCache.tree.set_wind(tvs.wind); // wind
+
+		RCache.set_c(c_prev_wave, prev_tvs.wave);
+		RCache.set_c(c_prev_wind, prev_tvs.wind);
+	}
+#else
 	RCache.tree.set_consts(tvs.scale, tvs.scale, 0, 0); // consts/scale
 	RCache.tree.set_wave(tvs.wave); // wave
 	RCache.tree.set_wind(tvs.wind); // wind
 
 	RCache.set_c(c_prev_wave, prev_tvs.wave);
 	RCache.set_c(c_prev_wind, prev_tvs.wind);
+#endif
 
 #if RENDER!=R_R1
 	s *= 1.3333f;
@@ -185,7 +239,8 @@ void FTreeVisual::Render(float LOD)
 
 #if RENDER==R_R4 || RENDER==R_R3
 
-	if (ps_ssfx_grass_interactive.y > 0)
+	//	Frame-invariant (see tree_invariants_due), so once per table and frame.
+	if (invariants_due && ps_ssfx_grass_interactive.y > 0)
 	{
 		// Inter grass Settings
 		RCache.set_c(c_c_BendersSetup, ps_ssfx_int_grass_params_1);
