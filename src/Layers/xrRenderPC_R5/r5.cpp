@@ -1504,6 +1504,12 @@ void CRender::OnFrame()
 	if (Details)
 		g_pGamePersistent->GrassBendersUpdateAnimations();
 
+	//	Rain.cpp (xrEngine) reads this to pick the SSFX drop length/width/speed
+	//	and particle budget; R4 publishes it at the end of its OnFrame (r4.cpp),
+	//	where o.ssfx_rain is the same file-probe result r5_setup_shader_options
+	//	computes.
+	g_pGamePersistent->ssfx_rain = o.ssfx_rain;
+
 	//	Wall-clock-throttled visual and buffer accounting. Printed every ~1 s
 	//	so live values appear rather than a one-shot main-menu snapshot. The
 	//	first four fields are the paired set - same names, same order as R4's
@@ -1582,7 +1588,7 @@ void CRender::models_Prefetch()
 }
 void CRender::models_PrefetchOne(LPCSTR name, bool assert) { Models->Prefetch_One(name, assert); }
 void CRender::models_Clear(BOOL b_complete) { Models->ClearPool(b_complete); }
-bool CRender::models_Exists(LPCSTR name) { return Models->Exists(name); }
+bool CRender::models_Exists(LPCSTR name, bool no_prefetch) { return Models->Exists(name, no_prefetch); }
 
 void CRender::model_Delete(IRenderVisual*& V, BOOL bDiscard)
 {
@@ -4787,7 +4793,13 @@ void CRender::build_spot_xform(CLight_R5* L, Fmatrix& xform, CFrustum& frustum)
 	const float tan_shift = 0.0610865f; // deg2rad(3.5f), R4's non-point value
 	const float far_plane = _max(L->get_range(), 1.f) + EPS_S;
 	const float near_plane = _max(L->get_virtual_size(), 0.01f);
-	P.build_projection(_max(L->get_cone(), deg2rad(1.f)) + tan_shift, 1.f, near_plane, far_plane);
+	const float fov = _max(L->get_cone(), deg2rad(1.f)) + tan_shift;
+	//	dev-mt light::export_: an ortho light gets build_projection_ortho(cone+shift,
+	//	cone+shift, near, far) instead of the perspective frustum.
+	if (L->m_ortho)
+		P.build_projection_ortho(fov, fov, near_plane, far_plane);
+	else
+		P.build_projection(fov, 1.f, near_plane, far_plane);
 	xform.mul(P, V);
 	frustum.CreateFromMatrix(xform, FRUSTUM_P_ALL);
 }
@@ -5358,7 +5370,7 @@ bool CRender::light_occq_visible(const CLight_R5* L, u32 face) const
 		return true;
 	if (light_occq_state_visible(L, face))
 		return true;
-	return L->get_volumetric() || L->m_hud || L->get_is_playerlight() || !L->m_occq;
+	return L->get_volumetric() || L->m_hud || L->m_is_playerlight || !L->m_occq;
 }
 
 
@@ -7866,6 +7878,9 @@ void CRender::render_scene_emissive()
 void CRender::render_scene_forward()
 {
 	PROF_EVENT("render_scene_forward");
+	//	R4's r_dsgraph_render_sorted opens with the renderable UI drain, ahead of
+	//	the strict-sorted geometry; the same slot here, ahead of m_forward.
+	render_renderable_ui();
 	m_forward_water_skipped = 0;
 	if (m_forward.empty())
 	{
@@ -8556,6 +8571,7 @@ void CRender::render_scene_flat()
 	m_water.clear();
 	m_distort.clear();
 	m_forward.clear();
+	m_renderable_ui.clear();
 	m_wmarks.clear();
 	m_lods.clear();
 	m_particles_forward.clear();
@@ -10895,8 +10911,12 @@ IRender_ObjectSpecific* CRender::ros_create(IRenderable*) { return xr_new<CROS_i
 //	and the HUD lamp. Feeding it into o_sun was the standing divergence.
 void CRender::apply_object(IRenderable* O)
 {
+	//	Shader Bus obj_ lanes: first, before every early-out, as dev-mt r4.h does -
+	//	a null or ROS-less object still has to restore the lanes' defaults.
+	RCache.bus_object.apply(O);
 	if (!O || !O->renderable_ROS())
 	{
+		o_hotness_own = false;
 		//	Restore the r5.h defaults rather than early-return: o_hemi, o_sun
 		//	and o_hemi_cube are STICKY - the arm below is the only other writer
 		//	- and every static drawn afterwards reads them through
@@ -10922,7 +10942,11 @@ void CRender::apply_object(IRenderable* O)
 	//	terms. NOT sticky like o_hemi/o_sun/o_hemi_cube above - apply_lmaterial
 	//	clears both on any material the object's own texture did not flag hot/
 	//	glowing, so they never need a restore-on-null-O branch here.
-	RCache.hemi.set_hotness(O->GetHotness(), O->GetTransparency(), 0.f, 0.f);
+	//	obj_hotness (Shader Bus) may replace the engine's value; `hotness` is
+	//	in/out, and the return is true only for the object's own lane value.
+	float hotness = O->GetHotness();
+	o_hotness_own = ShaderBus::object_hotness(O->renderable.bus_values, hotness);
+	RCache.hemi.set_hotness(hotness, O->GetTransparency(), 0.f, 0.f);
 	RCache.hemi.set_glowing(sil_glow_color.x, sil_glow_color.y, sil_glow_color.z, O->GetGlowing());
 }
 
@@ -11126,6 +11150,13 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 	Fvector center;
 	xform->transform_tiny(center, V->vis.sphere.P);
 	const float distSQ = Device.vCameraPosition.distance_to_sqr(center) + EPS;
+	//	First: an icon must never fall through to the immediate draw below, which
+	//	would put it into the bound target under the world camera.
+	if (get_UI3D())
+	{
+		queue_ui3d_icon(V, *xform, distSQ);
+		return;
+	}
 	if (V->shader && !r5_ssa_discard_dynamic(V, distSQ))
 	{
 		ShaderElement* E = rimp_select_sh_dynamic(V, distSQ);
@@ -11534,6 +11565,127 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 			}
 		}
 	}
+}
+
+//	R4's icon classification and SSA test (r_dsgraph_insert_dynamic), which sit
+//	outside the world's HOM culling.
+void CRender::queue_ui3d_icon(dxRender_Visual* visual, const Fmatrix& xform, float distSQ)
+{
+	if (!visual->shader)
+		return;
+	if (visual->vis.sphere.R / distSQ <= r_ssaDISCARD)
+		return;
+	ShaderElement* element = rimp_select_sh_dynamic(visual, distSQ);
+	if (!element)
+		return;
+	m_ui3d_queue.push_back({visual, xform, distSQ, element->flags.bStrictB2F ? element : nullptr});
+}
+
+//	Per-pass state that RenderUI3DDirect borrows from the scene and gives back:
+//	the icon camera, and the colour/depth set the icons draw into.
+class R5Ui3dPass
+{
+public:
+	explicit R5Ui3dPass(CRenderTarget& target)
+	    : m_target(target),
+	      m_world(RCache.get_xform_world()),
+	      m_view(RCache.get_xform_view()),
+	      m_project(RCache.get_xform_project()),
+	      m_full(Device.mFullTransform)
+	{
+		Device.mFullTransform = Device.mFullTransform3DIcons;
+		RCache.set_xform_view(Device.mView);
+		RCache.set_xform_project(Device.mProject3DIcons);
+		m_previous_target = m_target.ui3d_begin();
+	}
+	~R5Ui3dPass()
+	{
+		m_target.ui3d_end(m_previous_target);
+		Device.mFullTransform = m_full;
+		RCache.set_xform_world(m_world);
+		RCache.set_xform_view(m_view);
+		RCache.set_xform_project(m_project);
+	}
+	R5Ui3dPass(const R5Ui3dPass&) = delete;
+	R5Ui3dPass& operator=(const R5Ui3dPass&) = delete;
+
+private:
+	CRenderTarget& m_target;
+	const Fmatrix m_world, m_view, m_project, m_full;
+	CRenderTarget::Ui3dBindings m_previous_target;
+};
+
+//	Plain icons first, strict back-to-front materials last (R4 draws
+//	mapUI3DSorted after mapUI3D); each group far to near.
+template <class IconQueue>
+static void r5_sort_ui3d_queue(IconQueue& queue)
+{
+	const auto far_first = [](const auto& a, const auto& b) { return a.distSQ > b.distSQ; };
+	const auto materials_begin =
+	    std::stable_partition(queue.begin(), queue.end(), [](const auto& icon) { return !icon.material; });
+	std::sort(queue.begin(), materials_begin, far_first);
+	std::sort(materials_begin, queue.end(), far_first);
+}
+
+//	Binds the visual's own textures under the "ui_icons" element of its
+//	skinning mode. False when this visual cannot be drawn as an icon.
+static bool r5_bind_ui_icons_shader(CRenderTarget& target, dxRender_Visual* visual)
+{
+	if (visual->skinning < -1 || visual->skinning > 4)
+		return false;
+	Shader* icons = target.ui_icons_shader(visual->skinning);
+	ShaderElement* own = visual->shader->E[0]._get();
+	if (!icons || !own || own->passes.empty() || !own->passes[0])
+		return false;
+	RCache.set_Shader(icons);
+	RCache.set_Textures(own->passes[0]->T);
+	return true;
+}
+
+void CRender::draw_ui3d_icon(const Ui3dIcon& icon)
+{
+	dxRender_Visual* visual = icon.visual;
+	const float ssa = visual->vis.sphere.R * visual->vis.sphere.R / icon.distSQ;
+	//	World before element, see render_scene_distort.
+	RCache.set_xform_world(icon.xform);
+	if (icon.material)
+		RCache.set_Element(icon.material);
+	else if (!r5_bind_ui_icons_shader(*Target, visual))
+		return;
+	apply_object(nullptr);
+	apply_lmaterial();
+	ShaderElement* drawn = icon.material ? icon.material : visual->shader->E[0]._get();
+	r5_vk_demand_touch_element0(drawn, ssa, r5_vk_demand_flags_for(visual, drawn), EVkDemandPath::Dynamic);
+	visual->Render(icon.material ? calcLOD(ssa, visual->vis.sphere.R) : 0.f);
+}
+
+void CRender::RenderUI3DDirect()
+{
+	if (m_ui3d_queue.empty())
+		return;
+	if (Target && Target->Valid())
+	{
+		r5_sort_ui3d_queue(m_ui3d_queue);
+		R5Ui3dPass pass(*Target);
+		for (const Ui3dIcon& icon : m_ui3d_queue)
+			draw_ui3d_icon(icon);
+	}
+	m_ui3d_queue.clear();
+}
+
+//	Only the main scene pass queues: R4's graphs for shadow captures leave the
+//	normal mask off.
+void CRender::add_RenderableUI(IRenderable* object)
+{
+	if (PHASE_NORMAL == phase)
+		m_renderable_ui.push_back(object);
+}
+
+void CRender::render_renderable_ui()
+{
+	for (IRenderable* object : m_renderable_ui)
+		object->renderable_RenderUI();
+	m_renderable_ui.clear();
 }
 
 void CRender::set_Object(IRenderable* O)

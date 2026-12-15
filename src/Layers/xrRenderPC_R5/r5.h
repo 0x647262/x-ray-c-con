@@ -1067,6 +1067,12 @@ private:
 	//	accum_volumetric.
 	bool m_is_playerlight = false;
 
+	//	IRender_Light::set_ortho/get_ortho. dev-mt's light::export_ builds the
+	//	spot shadow projection with build_projection_ortho when this is set;
+	//	build_spot_xform reads it directly (CRender is a friend) to do the same.
+	//	Nothing in xrGame calls set_ortho today, so the default stays false.
+	bool m_ortho = false;
+
 	//	Reflected/GI photon-mapped bounce samples. Mirrors shared light.h's
 	//	indirect vector and photon count minus the IRender_Sector* field: R5's
 	//	synthetic reflected draw needs no sector, unlike R4's, because it never
@@ -1463,15 +1469,19 @@ public:
 	//	Accumulation accessors. The shader reads the view-space position whose
 	//	transform R4 does in accum_point/accum_spot via Device.mView; R5 does
 	//	the same transform in phase_accumulate before upload.
-	const Fvector& get_position() const { return stored_position; }
+	virtual const Fvector& get_position() const { return stored_position; }
 	const Fvector& get_direction() const { return stored_direction; }
+	//	IRender_Light::get_rotation: dev-mt's light::get_rotation returns
+	//	direction_internal, the unit direction passed to set_rotation - the same
+	//	value stored_direction holds - NOT the roll vector (that is get_right).
+	virtual const Fvector& get_rotation() const { return stored_direction; }
 	//	Unit, or exactly zero when the owner supplied none - see the field. Pass
 	//	it to any basis builder whose result must carry the light's roll; pass a
 	//	zero vector where the hull is roll-invariant, so the fallback branch is
 	//	selected on purpose rather than by accident.
-	const Fvector& get_right() const { return stored_right; }
+	virtual const Fvector& get_right() const { return stored_right; }
 	float get_range() const { return stored_range; }
-	float get_cone() const { return stored_cone; }
+	virtual const float& get_cone() const { return stored_cone; }
 	const Fcolor& get_color() const { return stored_color; }
 	//	The seed sector for this light's shadow-caster gather - m_smap_sector's
 	//	lazy resolution, out-of-line since it needs RImplementation. Called
@@ -1587,7 +1597,17 @@ public:
 		m_hud_xformed = false;
 	}
 	virtual void set_is_playerlight(bool b) { m_is_playerlight = b; }
-	bool get_is_playerlight() const { return m_is_playerlight; }
+	virtual bool get_is_playerlight() { return m_is_playerlight; }
+	virtual void set_ortho(bool b)
+	{
+		if (m_ortho == b)
+			return;
+		//	The shadow frustum changes shape, so any cached static casters were
+		//	gathered against the old one (same reset set_cone does).
+		for (u8& f : m_static_caster_frames) f = 0;
+		m_ortho = b;
+	}
+	virtual bool get_ortho() { return m_ortho; }
 	virtual vis_data& get_homdata() { return m_hom; }
 	virtual void set_occq_mode(bool b) { m_occq = b; }
 	virtual bool get_occq_mode() { return m_occq; }
@@ -2027,6 +2047,13 @@ public:
 	float o_sun = 0.75f;
 	float o_hemi_cube[6] = {0.540f, 0.809f, 0.538f, 0.540f, 1.f / 255.f, 0.538f};
 
+	//	Shader Bus: apply_object sets this when the object's OWN obj_hotness
+	//	lane value (ShaderBus::object_hotness) replaced the engine hotness, so
+	//	the draw right after it skips the per-material hot-texture test below.
+	//	Consumed (cleared) by the next apply_lmaterial/apply_lmaterial_tracked,
+	//	exactly as dev-mt r4.h's o_hotness_own.
+	bool o_hotness_own = false;
+
 	//	Out of line: IRenderable is only forward-declared here.
 	void apply_object(IRenderable* O);
 
@@ -2133,9 +2160,16 @@ public:
 
 	void apply_lmaterial()
 	{
+		//	Shader Bus obj_ lanes: a material step right after apply_object keeps
+		//	that object's values, any other one restores the lanes' defaults
+		//	(R_bus_object::apply_static; a single branch when the table has no
+		//	obj_ lane). First, like dev-mt r4.h, ahead of every early-out.
+		RCache.bus_object.apply_static();
+		const bool hotness_own = o_hotness_own;
+		o_hotness_own = false;
 		CTexture* T = lmat_base_texture();
 		const float mtl = T ? T->m_material : 0.f;
-		lmat_write(lmat_mtl_w(mtl), T && T->m_is_hot, T && T->m_is_glowing);
+		lmat_write(lmat_mtl_w(mtl), hotness_own || (T && T->m_is_hot), T && T->m_is_glowing);
 		if (RenderDebug::Enabled())
 			lmat_note(T, mtl);
 	}
@@ -2149,10 +2183,20 @@ public:
 	//	input, so it cannot be skipped. Returns TRUE if it wrote.
 	bool apply_lmaterial_tracked(const void* ct, LmatTrack& last)
 	{
+		//	Shader Bus: NOT covered by the elision below. The bus write is
+		//	per material step and depends on R_bus_object's own state (whether
+		//	an object draw just ran, the lane set of the table now bound), none
+		//	of which is among the four inputs the elision keys on, so it runs
+		//	on every call, before the test. It is one branch when the table
+		//	declares no obj_ lane; with lanes it rewrites their defaults, which
+		//	is what a run following an object draw or a table switch needs.
+		RCache.bus_object.apply_static();
+		const bool hotness_own = o_hotness_own;
+		o_hotness_own = false;
 		CTexture* T = lmat_base_texture();
 		const float mtl = T ? T->m_material : 0.f;
 		const float mtl_w = lmat_mtl_w(mtl);
-		const bool hot = T && T->m_is_hot;
+		const bool hot = hotness_own || (T && T->m_is_hot);
 		const bool glow = T && T->m_is_glowing;
 		//	Float compare on purpose: a NaN material never matches and so
 		//	always writes.
@@ -2253,7 +2297,7 @@ public:
 	virtual void models_Prefetch();
 	virtual void models_PrefetchOne(LPCSTR name, bool assert = true);
 	virtual void models_Clear(BOOL b_complete);
-	virtual bool models_Exists(LPCSTR name);
+	virtual bool models_Exists(LPCSTR name, bool no_prefetch = false);
 
 	//	Lua level.take_screenshot. Implemented in r5_stubs.cpp, the same
 	//	out-of-line convention as Screenshot()/ScreenshotImpl() below.
@@ -3330,6 +3374,33 @@ public:
 	virtual void add_Static(IRenderVisual*, CFrustum&, u32) {}
 	virtual void add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform);
 	virtual void set_Object(IRenderable* O = nullptr);
+
+	//	3D UI icons (xrGame's CUI3dStatic). There is no separate icon graph: the
+	//	renderer is its own UI3D graph, and add_Dynamic diverts into
+	//	m_ui3d_queue while get_UI3D() is set, so nothing reaches the bound
+	//	target under the world camera. RenderUI3DDirect draws and empties it.
+	struct Ui3dIcon
+	{
+		dxRender_Visual* visual;
+		//	Copied: the caller's matrix does not outlive its add_Dynamic call.
+		Fmatrix xform;
+		float distSQ;
+		//	Non-null for a strict back-to-front material, drawn with its own
+		//	element instead of the ui_icons shader (R4's mapUI3DSorted).
+		ShaderElement* material;
+	};
+	xr_vector<Ui3dIcon> m_ui3d_queue;
+	virtual IDSGraphManager* GetUI3DGraph() override { return this; }
+	virtual void RenderUI3DDirect() override;
+	void queue_ui3d_icon(dxRender_Visual* visual, const Fmatrix& xform, float distSQ);
+	void draw_ui3d_icon(const Ui3dIcon& icon);
+
+	//	World-attached script UI (script_attachment::RenderUI), queued while the
+	//	scene walk runs and drawn in the forward block, where R4 drains
+	//	renderable_ui in r_dsgraph_render_sorted.
+	xr_vector<IRenderable*> m_renderable_ui;
+	virtual void add_RenderableUI(IRenderable* object) override;
+	void render_renderable_ui();
 	// Which of a visual's shader elements to draw with, by distance and phase.
 	// The shared dsgraph calls these by name, so the spelling matches R4's.
 	ShaderElement* rimp_select_sh_static(dxRender_Visual* pVisual, float cdist_sq);

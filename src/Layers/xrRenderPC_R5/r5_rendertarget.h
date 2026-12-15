@@ -1302,6 +1302,30 @@ public:
 	BOOL ssfxwater_final_init();
 	BOOL m_ssfxwater_final_tried = FALSE;
 
+	//	R4's s_ui_icons[skinning + 1] (r4_rendertarget.cpp): the "ui_icons"
+	//	material built once per skinning mode, because the vertex shader is
+	//	compiled per mode. Resolved on first use for the reason s_ssfx_water
+	//	above is: the constant-handler list is registered after Create().
+	//	A failed resolve latches and leaves ui_icons_shader() null.
+	ref_shader s_ui_icons[6];
+	BOOL m_ui_icons_tried = FALSE;
+	BOOL m_ui_icons_ready = FALSE;
+	BOOL ui_icons_init();
+	//	Null when the "ui_icons" script is absent from this install.
+	Shader* ui_icons_shader(s32 skinning);
+
+	//	Attachment bindings of the colour/depth set UI3D icons draw into.
+	struct Ui3dBindings
+	{
+		ID3DRenderTargetView* rt[4];
+		ID3DDepthStencilView* zb;
+	};
+	//	Re-targets the draw at the colour image the UI is drawing into, with
+	//	rt_Depth cleared on top of it (R4's ClearDepthStencilView on the base
+	//	depth). Returns what was bound, for ui3d_end.
+	Ui3dBindings ui3d_begin();
+	void ui3d_end(const Ui3dBindings& previous);
+
 	//	Post-process half of the water arm (see phase_ssfx_water_ssr's own
 	//	header comment just above for the build half and the shared clear/
 	//	Save-Frame ownership split). Reads whatever phase_ssfx_water_ssr
