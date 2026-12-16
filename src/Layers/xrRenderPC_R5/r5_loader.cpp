@@ -1390,6 +1390,9 @@ void CRender::level_Unload()
 	xr_delete(m_wallmarks_engine);
 
 	Shaders.clear_and_free();
+	//	3fe34d561, as R1-R4: FBasicVisual PinShader()s shaders the level's
+	//	visuals share; drop those references with the level or they live on.
+	DEV->ReleasePinnedShaders();
 
 	const bool clearResources = psDeviceFlags2.test(rsClearAllResources);
 	if (psDeviceFlags2.test(rsClearModels) || clearResources)
