@@ -4057,6 +4057,18 @@ static void r5_reset_episode_emit(ER5ResetPhase phase, u32 ordinal, u64 entry_ti
 	    s.residency.pending_worker_textures);
 }
 
+//	Device_CalcUpscaling() (device.h) returns early outside R_R4, so on R5
+//	nothing else fills the sizes the shared binders and jitter code read
+//	(Real_Width/Height in Blender_Recorder_StandartBinding.cpp, Target_* in
+//	ui_base.cpp). R5 has no engine-side upscaler: the render size is the
+//	engine size, so Real == Target == the size the device was just given.
+static void r5_publish_device_size(u32 w, u32 h)
+{
+	Device.Target_Width = Device.Real_Width = w;
+	Device.Target_Height = Device.Real_Height = h;
+	Device.Current_RenderScale = 1.0f;
+}
+
 class CRenderDeviceRenderR5 : public IRenderDeviceRender
 {
 	HWND m_hwnd = nullptr;
@@ -4271,6 +4283,7 @@ class CRenderDeviceRenderR5 : public IRenderDeviceRender
 			Device.dwHeight = h;
 			Device.fWidth_2 = float(w / 2);
 			Device.fHeight_2 = float(h / 2);
+			r5_publish_device_size(w, h);
 		}
 		// else: the preflight above already ruled out minimized, so this is
 		// some other transient failure - leave w/h/Device.dwWidth/dwHeight
@@ -4576,6 +4589,7 @@ public:
 		    scaled ? " - render-scale ACTIVE (upscaled to fill)" : "");
 		fWidth_2 = float(dwWidth / 2);
 		fHeight_2 = float(dwHeight / 2);
+		r5_publish_device_size(dwWidth, dwHeight);
 
 		// needs the physical device (vendor id) and the mounted VFS
 		r5_setup_shader_options();
