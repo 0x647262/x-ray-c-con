@@ -25,8 +25,11 @@ void bus_alias(LPSTR out, u32 size, LPCSTR id, bool buffer, bool uint_rows);
 
 namespace
 {
+// STORAGE_TEXEL_BUFFER is added only for a lane a compute pass writes (buffer_gpu): the bit makes every
+// view of the buffer need the storage texel feature of its format (VUID-VkBufferViewCreateInfo-buffer-00934),
+// which r5_bus_buffers_gpu_supported checks and r5_bus_buffers_supported does not.
 constexpr VkBufferUsageFlags k_buffer_usage = VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
-	VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+	VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 constexpr u32 k_row_bytes = 16;
 // vkCmdUpdateBuffer takes at most 65536 bytes a call
 constexpr u32 k_update_chunk = 65536;
@@ -217,7 +220,8 @@ bool create_buffer(bus_buffer_slot& s, const ShaderBus::lane* l)
 
 	VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
 	bci.size = VkDeviceSize(rows) * k_row_bytes;
-	bci.usage = k_buffer_usage | (l->buffer_args ? VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT : 0);
+	bci.usage = k_buffer_usage | (l->buffer_gpu ? VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT : 0) |
+	            (l->buffer_args ? VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT : 0);
 	bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 	VmaAllocationCreateInfo aci{};
 	aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
@@ -239,9 +243,10 @@ bool create_buffer(bus_buffer_slot& s, const ShaderBus::lane* l)
 	VkBufferView view_scalar = VK_NULL_HANDLE;
 	const char* view_failure = "a texel buffer view could not be created";
 	bool ok = VK_SUCCESS == vkCreateBufferView(HWVK.device, &vci, nullptr, &view);
-	if (ok && uint_rows)
+	if (ok && uint_rows && l->buffer_gpu)
 	{
-		// the one-uint-an-element view of RWBuffer<uint>, four elements a row
+		// the one-uint-an-element view of RWBuffer<uint>, four elements a row: only a compute pass
+		// writes through it, so only a gpu lane has it
 		if (u64(rows) * 4 > limit)
 		{
 			view_failure = "four elements a row exceed maxTexelBufferElements";
@@ -330,6 +335,10 @@ bool bus_buffer_resolve(LPCSTR alias_name, LPCSTR hlsl_name, VkDescriptorType ty
 	// lane, Buffer<uint4> a uint lane, nothing reads an int lane
 	const bool uint_lane = s->kind == ShaderBus::kind_uint;
 	if (elem != (uint_lane ? u32(R5_VK_ELEM_UINT) : u32(R5_VK_ELEM_FLOAT)))
+		return false;
+
+	// a lane no compute pass writes has no storage texel usage, so no storage view
+	if (VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER == type && !s->gpu)
 		return false;
 
 	VkBufferView view = s->view;
@@ -488,7 +497,7 @@ void r5_bus_buffers_destroy()
 bool r5_bus_buffer_uav(const shared_str& id, bool scalar, u32& rows)
 {
 	const bus_buffer_slot* s = find_slot(id);
-	if (!slot_ready(s) || (scalar ? VK_NULL_HANDLE == s->view_scalar : VK_NULL_HANDLE == s->view))
+	if (!slot_ready(s) || !s->gpu || (scalar ? VK_NULL_HANDLE == s->view_scalar : VK_NULL_HANDLE == s->view))
 		return false;
 	rows = s->rows;
 	return true;
