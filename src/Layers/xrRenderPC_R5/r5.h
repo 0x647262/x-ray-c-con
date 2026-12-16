@@ -3265,6 +3265,9 @@ public:
 		u32 frame;
 		float vp_zmin, vp_zmax;
 		u32 depth_format;
+		//	r__vk_light_occq_precise as the issuing frame's queries began (the cvar
+		//	may have changed by harvest time, a frame or more later).
+		u8 precise;
 	};
 	OccqIssueProbe m_occq_probe[R5_FRAMES_IN_FLIGHT] = {};
 	u8 m_occq_regime = 0;
