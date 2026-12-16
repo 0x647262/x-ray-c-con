@@ -345,9 +345,13 @@ static void bus_passes_rebuild(u32 serial)
 			blender.image = bus_image_name(p.stage);
 			r.shader.create(&blender, p.ps.c_str());
 			reason = blender.reason;
-			ShaderElement* e = r.shader ? r.shader->E[0]._get() : nullptr;
-			if (!reason.size() && (!e || 0 == e->passes.size() || !e->passes[0]->ps || e->passes[0]->ps->vk_compile_failed))
-				reason = "its pixel shader could not be created";
+			// element 0 is the output; a pingpong pass binds element 1 on its alternate runs
+			for (u32 el = 0; el < (p.pingpong.size() ? 2u : 1u) && !reason.size(); ++el)
+			{
+				ShaderElement* e = r.shader ? r.shader->E[el]._get() : nullptr;
+				if (!e || 0 == e->passes.size() || !e->passes[0]->ps || e->passes[0]->ps->vk_compile_failed)
+					reason = "its pixel shader could not be created";
+			}
 			r.reads_image = blender.reads_image;
 			for (u32 o = 0; o < p.output_count && !reason.size(); ++o)
 			{
@@ -436,29 +440,33 @@ void r5_bus_phase(u32 stage)
 				continue;
 		}
 
+		// every output must be a live target before anything is copied or bound
 		CRT* out[4] = {nullptr, nullptr, nullptr, nullptr};
+		bool outputs_ok = true;
 		for (u32 o = 0; o < r.spec.output_count; ++o)
 		{
-			r5_bus_target_rotate(r.spec.outputs[o]);
 			out[o] = r5_bus_target_rt(r.spec.outputs[o], false);
+			outputs_ok = outputs_ok && out[o] && out[o]->pRT;
 		}
+		if (!outputs_ok)
+			continue;
+		for (u32 o = 0; o < r.spec.output_count; ++o)
+			r5_bus_target_rotate(r.spec.outputs[o]);
 
 		// a pingpong pass alternates its output with the partner, an odd count starts the partner as a copy of the output
 		CRT* const own = out[0];
 		CRT* pong = nullptr;
 		if (r.spec.pingpong.size())
 		{
-			r5_bus_target_rotate(r.spec.pingpong);
 			pong = r5_bus_target_rt(r.spec.pingpong, false);
-			if (!pong)
+			if (!pong || !pong->pRT)
 				continue;
+			r5_bus_target_rotate(r.spec.pingpong);
 			if ((r.spec.runs & 1) &&
 			    (!r5_bus_close_scope() ||
 			     !RenderTargetsVK.CopyColor(FrameLoopVK.current().cmd, (VkImageView)own->pRT, (VkImageView)pong->pRT)))
 				continue;
 		}
-		if (!own || !own->pRT)
-			continue;
 
 		Fvector4 t;
 		bus_pass_time(r, t);
