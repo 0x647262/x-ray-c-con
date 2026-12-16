@@ -30,6 +30,7 @@
 #include "r5_ui3d_atlas.h"
 #include "r5_fluid.h" // r5_fluid_update/r5_fluid_volumes - CRender::Render() below
 #include "r5_bus_passes.h" // r5_bus_phase - the shader bus pass slots in CRender::Render() below
+#include "r5_bus_mask.h" // r5_bus_mask_* - the shader bus object masks: tag stamp, draw capture and replay
 #include "r5_bus_readback.h" // r5_bus_readback_capture - the shader bus readback taps in CRender::Render() below
 #include "r5_ssfx_special_pos.h"
 #include "r5_ssfx_terrain.h"
@@ -374,6 +375,8 @@ namespace
 		CMD4(CCC_R5IntNoSave, "r__vk_smap_dyn_apply", &r__vk_smap_dyn_apply, 0, 2);
 		CMD4(CCC_R5IntNoSave, "r__vk_shadow_mdi", &r__vk_shadow_mdi, 0, 2);
 		CMD4(CCC_R5IntNoSave, "r__vk_shadow_mdi_indirect", &r__vk_shadow_mdi_indirect, 0, 1);
+		//	S2.5 developer gate of the shader bus object masks (r5_bus_mask.h), until the engine switch lands.
+		CMD4(CCC_R5IntNoSave, "r__vk_bus_mask_dev", &r__vk_bus_mask_dev, 0, 2);
 	}
 
 	constexpr u32 R5_FULLY_MASK = u32(-1);
@@ -10572,7 +10575,10 @@ void CRender::render_scene_dynamic()
 			++dyn_frustum;
 			continue;
 		}
-		if (!hom_dynamic_visible(s.get(), s->spatial.sphere, dyn_hom_tests, dyn_hom_rasters))
+		//	An object on a mask layer draws into the layer target with no depth test, so
+		//	occlusion culling must not drop it (R4's HOM exemption, r_dsgraph_insert_dynamic).
+		if (!hom_dynamic_visible(s.get(), s->spatial.sphere, dyn_hom_tests, dyn_hom_rasters) &&
+		    !r5_bus_mask_layer_bypass(r))
 		{
 			++dyn_occluded;
 			continue;
@@ -11217,9 +11223,13 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 			//	icon is no world surface to mark. An icon's pose is computed
 			//	here, exactly (R4's CalculateBones(TRUE)): nothing else ticks
 			//	the skeleton of a CUI3dStatic model.
-			if (ui3d)
+			//	A tagged object's pose is computed here too while the object mask runs (HUD-only
+			//	tags excluded), and an object only the mask draws takes no wallmarks - R4's
+			//	pair of gates, r__dsgraph_build.cpp.
+			const bool bus_pose = !smap && (val_busTag & ~ShaderBus::hud_mask_bits) && r5_bus_mask_runs();
+			if (ui3d || bus_pose)
 				pV->CalculateBones(TRUE);
-			else if (!smap)
+			if (!ui3d && !smap && !m_bus_mask_only)
 				pV->CalculateWallmarks();
 			for (IRenderVisual* rv : pV->children)
 				add_Dynamic(rv, xform);
@@ -11516,6 +11526,12 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 					//	split above, not an expected true outcome. See
 					//	r5_report_scope_mismatch's own header comment.
 					const bool forward_class = !is_particle && (E->flags.iPriority / 2 != 0);
+					//	Shader bus object mask: a tagged opaque draw is recorded for the replay into
+					//	the mask targets (r5_bus_mask.h). Not under a shadow capture; a forward-class
+					//	particle drains after the replay site.
+					if (!smap && !m_in_hud && !m_particles_draining && r5_bus_mask_wants(val_busTag))
+						r5_bus_mask_capture(V, E, *xform, val_pObject, calcLOD(ssa, V->vis.sphere.R), val_fCustomFOV,
+						                    val_busTag);
 					//	R4 files dynamic visuals into mapDynamicPasses per pass and
 					//	renders every pass bucket (r__dsgraph_build.cpp,
 					//	r__dsgraph_render.cpp); drawing all passes here is the
@@ -11863,6 +11879,8 @@ void CRender::drop_ui_queues()
 void CRender::set_Object(IRenderable* O)
 {
 	val_pObject = O;
+	//	The object's live shader bus mask bits (R4's set_Object); one load while none is live.
+	val_busTag = (O && g_r5_bus_live) ? r5_bus_mask_tag(O) : 0;
 }
 
 //	Screen-space-area discard threshold, in the units every ssa test in the
@@ -12002,6 +12020,9 @@ void CRender::Render()
 	//	at End() and gives CRenderDeviceRenderR5::End() (r5_stubs.cpp) a single
 	//	source of truth instead of a second direct Device read.
 	m_svp_frame = Device.m_SecondViewport.IsSVPFrame();
+
+	//	Shader bus object masks: this Render's latch of the live bits (R4's top of Render()).
+	r5_bus_mask_frame(m_svp_frame);
 
 	//	ContractReview2 finding 1 / r4_R_render.cpp's _menu_pp branch: R4 skips
 	//	its ENTIRE scene pipeline whenever the PPUI overlay is up (pause menu
@@ -12349,6 +12370,11 @@ void CRender::Render()
 			}
 		}
 
+		//	Shader bus object masks, world records: the scene depth is complete here (dynamics,
+		//	impostors, details), still in the G-buffer scope. R4 redraws them right after the scene
+		//	phase (r4_R_render.cpp).
+		r5_bus_mask_replay_world();
+
 		//	Wall marks: R4's slot exactly (r4_R_render.cpp) - after
 		//	the scene phase, before the rain pass. phase_wallmarks binds
 		//	rt_Color with the scene depth, sets R4's stencil/cull/colour-write
@@ -12383,6 +12409,9 @@ void CRender::Render()
 			render_rain_smap();
 			Target->phase_rain();
 		}
+		//	A mask target nothing drew into holds last frame's content: clear it before the first
+		//	pass that can read it.
+		r5_bus_mask_flush();
 		//	Shader bus stage 'gbuffer': after the G-buffer and the rain (R4: after DEFER_RAIN).
 		r5_bus_phase(ShaderBus::stage_gbuffer);
 

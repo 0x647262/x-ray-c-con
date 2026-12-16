@@ -718,26 +718,9 @@ void r5_bus_phase(u32 stage)
 	const bool svp = Device.m_SecondViewport.IsSVPFrame();
 	CRT* const scene = bus_scene(stage);
 
-	// a scissor a phase left on would cut every pass to a corner of its target; put it back after
-	const bool saved_scissor_on = RCache.m_scissor_enabled;
-	Irect saved_scissor = RCache.m_scissor;
-	if (saved_scissor_on)
-		RCache.set_Scissor(nullptr, "shader bus phase");
-
-	// what the phases around this one staged, put back at the end
-	ID3DRenderTargetView* saved_rt[4];
-	for (u32 i = 0; i < 4; ++i)
-		saved_rt[i] = RCache.get_RT(i);
-	ID3DDepthStencilView* saved_zb = RCache.get_ZB();
-	bool saved_staged = saved_zb != nullptr;
-	for (u32 i = 0; i < 4; ++i)
-		saved_staged = saved_staged || saved_rt[i] != nullptr;
-	const Fvector2 saved_vp_override = RCache.get_ViewportSizeOverride();
-	RCache.reset_ViewportSizeOverride();
-
-	// Set once a run may have closed the open scope or staged its own targets. Nothing staged on
-	// entry means the frame target was drawing, which a null staging cannot put back (see below).
-	bool touched_rt = false;
+	// what the phases around this one staged (targets, scissor, viewport override) goes back when
+	// the phase ends; a run that may close the open scope or stage its own targets marks it touched
+	R5StagedTargets staged("shader bus phase", "shader bus phase restore");
 
 	for (bus_pass_run& r : runs)
 	{
@@ -750,7 +733,7 @@ void r5_bus_phase(u32 stage)
 			if (!scene || !g_scene_copy || !g_scene_copy->pRT)
 				continue;
 			// the copy closes the open scope, even when it then fails
-			touched_rt = true;
+			staged.mark_touched();
 			if (!r5_rt_close_scope() ||
 			    !RenderTargetsVK.CopyColor(FrameLoopVK.current().cmd, (VkImageView)scene->pRT, (VkImageView)g_scene_copy->pRT))
 				continue;
@@ -758,7 +741,7 @@ void r5_bus_phase(u32 stage)
 		if (r.spec.cs.size())
 		{
 			// a dispatch ends the open scope and stages no targets
-			touched_rt = true;
+			staged.mark_touched();
 			bus_pass_compute(r);
 			continue;
 		}
@@ -782,7 +765,7 @@ void r5_bus_phase(u32 stage)
 		if (!outputs_ok)
 			continue;
 		// from here the run rotates (a copy closes the scope) or stages its own targets
-		touched_rt = true;
+		staged.mark_touched();
 		for (u32 o = 0; o < r.spec.output_count && r.engine == engine_none; ++o)
 			r5_bus_target_rotate(r.spec.outputs[o]);
 
@@ -840,25 +823,4 @@ void r5_bus_phase(u32 stage)
 					r5_rt_mips(out[o]);
 		}
 	}
-
-	// Put back what was drawing, applied now: a scope the passes left open on a pass target
-	// would otherwise survive until the next draw, which stages nothing of its own (the UI).
-	// Nothing staged on entry was the frame target, and a null staging reopens nothing
-	// (VK_RenderScope::Set with no attachments only closes), so that one goes through
-	// set_RT_present, as r5_ui3d_atlas_finish does. A frame that has not opened its target yet
-	// only needs the pass scope closed: its deferred open still comes with the first draw.
-	for (u32 i = 0; i < 4; ++i)
-		RCache.set_RT(saved_rt[i], i);
-	RCache.set_ZB(saved_zb);
-	if (touched_rt)
-	{
-		if (saved_staged || FrameLoopVK.FrameOpenPending())
-			RCache.set_RT_apply();
-		else
-			RCache.set_RT_present();
-	}
-	if (saved_vp_override.x > 0.f && saved_vp_override.y > 0.f)
-		RCache.set_ViewportSizeOverride(saved_vp_override.x, saved_vp_override.y);
-	if (saved_scissor_on)
-		RCache.set_Scissor(&saved_scissor, "shader bus phase restore");
 }

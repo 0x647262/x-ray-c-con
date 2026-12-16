@@ -1,0 +1,100 @@
+// Shader bus object masks on R5 (dev-mt's "B5"): which object, HUD part or particle a pixel
+// belongs to, as tag * 2^-24 in R32F targets a shader reads as `bus_engine_mask` and its
+// siblings (gamedata/shaders/r3/bus_mask.h). Counterpart of dev-mt's r__dsgraph_bus_mask.h and
+// the mask walks of r__dsgraph_render.cpp, adapted to a renderer that draws dynamic objects the
+// moment add_Dynamic meets them instead of building a graph.
+//
+// How a tagged draw reaches a mask target:
+//  - set_Object stamps val_busTag with the object's live mask bits (r5_bus_mask_tag); the game
+//    adds the HUD bits itself with set_BusTag.
+//  - add_Dynamic records every tagged opaque dynamic draw it makes (r5_bus_mask_capture): the
+//    visual, the element, the world matrix, the object and the tag. The colour draw is untouched.
+//  - A replay site redraws the records into the mask targets, once the scene depth they test
+//    against is complete: the world records after Details->Render() (r5_bus_mask_replay_world).
+//    A replay draws each pass with the pass's own vertex shader, constants and textures, the mask
+//    pixel shader, depth test EQUAL with the depth write off and the tag as the blend constant.
+//    Nothing a colour draw computes for lighting is repeated: no apply_object (it advances the
+//    light tracer) and no apply_lmaterial.
+//  - Every live target is cleared once per frame, before the first draw into any of them; a
+//    target nothing drew into is cleared at r5_bus_mask_flush.
+//
+// Gated for now on the developer cvar r__vk_bus_mask_dev (0 off, 1 live mask bits and the HUD
+// lane of the shader bus, 2 additionally tags every dynamic object with the first mod bit, to
+// see the targets before ShaderBus::enable_mask is called). With the cvar 0 a frame costs one
+// branch per hook and nothing is created.
+#pragma once
+
+class IRenderable;
+class dxRender_Visual;
+struct ShaderElement;
+
+extern int r__vk_bus_mask_dev;
+
+// Per-frame state the hooks read; written only by r5_bus_mask_update / r5_bus_mask_frame.
+extern bool g_r5_bus_mask_on; // the world mask runs this Render: live bits, a mask target, not a second viewport
+extern u32 g_r5_bus_live;     // mask bits live this frame, what set_Object stamps
+extern u32 g_r5_bus_layer;    // the layer bits among them, 0 while no layer target exists
+
+// One recorded draw. The matrix is copied: the caller's lives on its stack.
+struct R5BusMaskDraw
+{
+	dxRender_Visual* v;
+	ShaderElement* e;
+	IRenderable* obj;
+	Fmatrix xform;
+	float lod;
+	// val_fCustomFOV at the draw. Recorded for the forward replays; the replay uses the projection
+	// the colour draw had, which today ignores it (R5 does not wire custom FOV yet).
+	float fov;
+	u32 tag;
+};
+
+// True when a draw with this tag is to be recorded: a tagged draw while the world mask runs.
+inline bool r5_bus_mask_wants(u32 tag)
+{
+	return tag && g_r5_bus_mask_on;
+}
+
+// True while the world mask runs: tagged skeletons need their bones for the mask (R4's
+// bus_mask_runs).
+inline bool r5_bus_mask_runs()
+{
+	return g_r5_bus_mask_on;
+}
+
+// Once per frame from CRenderDeviceRenderR5::Begin(), after r5_bus_targets_update: latches the live
+// mask bits, creates, resizes or drops the mask targets and their shaders, clears new targets and
+// fills the engine lanes (engine_hud_mask, engine_mask_ids, engine_mask_particles).
+void r5_bus_mask_update();
+
+// Drops every target, shader, derived state and cached table, so none outlives a device reset or
+// teardown. The next r5_bus_mask_update recreates what is live.
+void r5_bus_mask_release();
+
+// At the top of CRender::Render(): arms the hooks for this Render call. A second viewport frame
+// records nothing.
+void r5_bus_mask_frame(bool svp_frame);
+
+// What set_Object stamps for an object: its live mask bits (the first mod bit for every object
+// while the cvar is 2).
+u32 r5_bus_mask_tag(const IRenderable* object);
+
+// Whether the layer bits keep an object that HOM occlusion would cull: it carries a layer bit or
+// is a layer root (R4's HOM exemption in r_dsgraph_insert_dynamic).
+bool r5_bus_mask_layer_bypass_slow(const IRenderable* object);
+inline bool r5_bus_mask_layer_bypass(const IRenderable* object)
+{
+	return g_r5_bus_layer && r5_bus_mask_layer_bypass_slow(object);
+}
+
+// Records one tagged draw; the caller tested r5_bus_mask_wants.
+void r5_bus_mask_capture(dxRender_Visual* v, ShaderElement* e, const Fmatrix& xform, IRenderable* obj,
+                         float lod, float fov, u32 tag);
+
+// Redraws the world records into the mask targets (tag walk, then the id walk and the layer walk
+// when those targets exist) and drops them. Inside the scene's G-buffer scope with the scene depth
+// complete. Restores the staged targets afterwards.
+void r5_bus_mask_replay_world();
+
+// Clears the live targets nothing drew into this frame, before the first stage that can read them.
+void r5_bus_mask_flush();

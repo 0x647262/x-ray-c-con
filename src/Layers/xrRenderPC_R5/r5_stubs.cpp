@@ -45,6 +45,7 @@
 #include "r5_bus_readback.h"
 #include "r5_bus_textures.h"
 #include "r5_bus_targets.h"
+#include "r5_bus_mask.h"
 #include "r5_bus_passes.h"
 #include "../xrRenderVK/vkShaderCache.h"
 #include "../xrRenderVK/vkLog.h"
@@ -4234,6 +4235,7 @@ class CRenderDeviceRenderR5 : public IRenderDeviceRender
 		r5_bus_textures_release();
 		r5_bus_passes_release();
 		r5_bus_targets_release();
+		r5_bus_mask_release();
 
 		// Both caches are about to go stale the moment reset_begin below
 		// deletes Target: RCache's raw RT/ZB/texture identity table, and
@@ -4359,6 +4361,7 @@ public:
 		r5_bus_textures_destroy();
 		r5_bus_passes_release();
 		r5_bus_targets_release();
+		r5_bus_mask_release();
 
 		//	Releases the scratch render target and compiled shader/pipeline
 		//	state r5_output_grade_apply() (called from End() below) lazily
@@ -4884,6 +4887,7 @@ public:
 		r5_bus_readback_poll();
 		r5_bus_buffers_update();
 		r5_bus_targets_update();
+		r5_bus_mask_update();
 		r5_bus_textures_update();
 		r5_bus_passes_update();
 

@@ -126,6 +126,13 @@ public:
 	// formats a caller's passes blend into rather than overwrite.
 	BOOL Supports3D(VkFormat format, u32 width, u32 height, u32 depth, BOOL need_blend) const;
 
+	// Whether a plain 2D target of this format can be drawn into, blended into and sampled
+	// (COLOR_ATTACHMENT, COLOR_ATTACHMENT_BLEND and SAMPLED_IMAGE in optimal tiling). The 2D
+	// Create path does not check blending, so a caller whose passes blend into the target asks
+	// this once before creating it: the shader bus object masks write R32_SFLOAT through a blend
+	// factor and refuse to turn on when this is FALSE.
+	BOOL SupportsColorBlend(VkFormat format) const;
+
 	// NOT an immediate vkDestroyImage. Moves the record onto
 	// a retired list keyed to the timeline value the CURRENTLY-recording
 	// frame's own submit will signal, exactly so a target released mid-frame

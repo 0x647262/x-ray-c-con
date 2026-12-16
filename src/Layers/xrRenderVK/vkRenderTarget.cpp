@@ -677,6 +677,17 @@ BOOL VK_RenderTargets::Supports3D(VkFormat format, u32 width, u32 height, u32 de
 		? TRUE : FALSE;
 }
 
+BOOL VK_RenderTargets::SupportsColorBlend(VkFormat format) const
+{
+	if (VK_FORMAT_UNDEFINED == format)
+		return FALSE;
+	VkFormatProperties fp{};
+	vkGetPhysicalDeviceFormatProperties(HWVK.physical_device, format, &fp);
+	const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+		VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+	return need == (fp.optimalTilingFeatures & need) ? TRUE : FALSE;
+}
+
 VkImageView VK_RenderTargets::Create3D(LPCSTR debug_name, u32 width, u32 height, u32 depth,
                                        VkFormat format, VkImageView* out_sample_view, VkImage* out_image)
 {

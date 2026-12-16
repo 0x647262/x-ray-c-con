@@ -2777,6 +2777,10 @@ public:
 	//	TRUE while the HUD block in Render() draws, so add_Dynamic can tag the
 	//	entries needing the HUD projection.
 	BOOL m_in_hud = FALSE;
+	//	TRUE while add_Dynamic meets an object the game does not draw, which goes to the shader bus
+	//	object mask alone (R4's bus_mask_only): such an object takes no wallmarks. Raised by the
+	//	hidden-object gather of the mask (r5_bus_mask.h); never raised before that lands.
+	BOOL m_bus_mask_only = FALSE;
 	//	TRUE only while render_scene_particles drains m_particles_forward
 	//	through add_Dynamic: the distort/emissive stashes are already drained by
 	//	then, so their push arms are suppressed (see the drain site).

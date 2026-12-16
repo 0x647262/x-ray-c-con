@@ -89,6 +89,7 @@
     <ClInclude Include="r5_bus_textures.h" />
     <ClInclude Include="r5_bus_targets.h" />
     <ClInclude Include="r5_bus_passes.h" />
+    <ClInclude Include="r5_bus_mask.h" />
     <ClInclude Include="r5_rt_ops.h" />
     <ClInclude Include="r5_ssfx_scope.h" />
     <ClInclude Include="r5_ui3d_atlas.h" />
@@ -243,6 +244,7 @@
     <ClCompile Include="r5_bus_textures.cpp" />
     <ClCompile Include="r5_bus_targets.cpp" />
     <ClCompile Include="r5_bus_passes.cpp" />
+    <ClCompile Include="r5_bus_mask.cpp" />
     <ClCompile Include="r5_rt_ops.cpp" />
     <ClCompile Include="r5_ssfx_scope.cpp" />
     <ClCompile Include="r5_ui3d_atlas.cpp" />
