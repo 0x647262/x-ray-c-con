@@ -2445,8 +2445,16 @@ BOOL CRenderTarget::Create()
 	//	r4_rendertarget.cpp - see rt_ssfx_water's own header comment
 	//	(r5_rendertarget.h).
 	rt_ssfx_water.create(r2_RT_ssfx_water, m_width, m_height, D3DFMT_A8R8G8B8);
-	rt_ssfx_water_waves.create(r2_RT_ssfx_water_waves, 512, 512, D3DFMT_A8R8G8B8);
-	if (!rt_ssfx_water || !rt_ssfx_water_waves)
+	//	SSS24 water data module (rain ripples, two-pass waves). Created HERE, ahead of the
+	//	waves target: when it owns $user$ssfx_water_waves (SSS24 waves build shader present)
+	//	this class must not register its own 512x512 one under the same name - the resource
+	//	manager would hand the first-registered CRT to both. Without the build shader
+	//	(SSS23) the module owns nothing and the single-pass path below is unchanged.
+	r5_ssfx_water_data_create(m_width, m_height);
+	const bool waves_owned = r5_ssfx_water_waves_owned();
+	if (!waves_owned)
+		rt_ssfx_water_waves.create(r2_RT_ssfx_water_waves, 512, 512, D3DFMT_A8R8G8B8);
+	if (!rt_ssfx_water || (!waves_owned && !rt_ssfx_water_waves))
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: SSFX water scratch unavailable, phase_ssfx_water_blur/waves will stay idle");
 	if (RImplementation.o.ssfx_bloom)
 	{
@@ -2634,7 +2642,6 @@ BOOL CRenderTarget::Create()
 	r5_ssfx_scope_create(m_width, m_height, rt_scene ? rt_scene->fmt : D3DFMT_A8R8G8B8);
 	r5_ssfx_special_pos_create(m_width, m_height);
 	r5_ssfx_terrain_create();
-	r5_ssfx_water_data_create(m_width, m_height);
 
 	if (!Valid())
 	{
@@ -17568,7 +17575,9 @@ static void r5_ssfxwater_shutdown()
 
 BOOL CRenderTarget::ssfxwater_init()
 {
-	if (!rt_ssfx_water || !rt_ssfx_water_waves || !rt_ssfx_temp || !rt_ssfx_temp2)
+	//	The waves target is the SSS24 module's when it owns the two-pass waves.
+	const bool waves_owned = r5_ssfx_water_waves_owned();
+	if (!rt_ssfx_water || (!waves_owned && !rt_ssfx_water_waves) || !rt_ssfx_temp || !rt_ssfx_temp2)
 		return FALSE;
 
 	//	Blur - r3\ssfx_water_blur.ps, ONE shader, reused twice (E[0]/E[1],
@@ -17584,11 +17593,15 @@ BOOL CRenderTarget::ssfxwater_init()
 	if (!r5_pp_fixed_function_state(g_ssfxwater_noblur_table, "smp_linear", g_ssfxwater_noblur_state))
 		return FALSE;
 
-	//	Waves - r3\ssfx_water_waves.ps (E[5], blender_blur.cpp).
-	if (!pp_stage_init("stub_screen_space", "ssfx_water_waves", "r5_ssfx_water_waves", g_ssfxwater_waves_table, g_ssfxwater_waves_ps, g_ssfxwater_waves_vs))
-		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxwater_waves_table, "smp_linear", g_ssfxwater_waves_state))
-		return FALSE;
+	//	Waves - r3\ssfx_water_waves.ps (E[5], blender_blur.cpp). Single-pass SSS23 path only;
+	//	the SSS24 module draws its own two passes.
+	if (!waves_owned)
+	{
+		if (!pp_stage_init("stub_screen_space", "ssfx_water_waves", "r5_ssfx_water_waves", g_ssfxwater_waves_table, g_ssfxwater_waves_ps, g_ssfxwater_waves_vs))
+			return FALSE;
+		if (!r5_pp_fixed_function_state(g_ssfxwater_waves_table, "smp_linear", g_ssfxwater_waves_state))
+			return FALSE;
+	}
 
 	if (!g_ssfxwater_height)
 		g_ssfxwater_height.create("fx\\water_height");
@@ -17622,7 +17635,11 @@ BOOL CRenderTarget::ssfxwater_init()
 	//	but present; a body that reads 'water_waves' needs the height texture
 	//	and is not drawn without it.
 	xr_delete(g_ssfxwater_waves_tex);
-	if (const R_constant* c_waves = g_ssfxwater_waves_table.get("water_waves"))
+	if (waves_owned)
+	{
+		//	No list: phase_ssfx_water_waves forwards to the module before it looks at one.
+	}
+	else if (const R_constant* c_waves = g_ssfxwater_waves_table.get("water_waves"))
 	{
 		if (g_ssfxwater_height)
 		{
@@ -17735,6 +17752,13 @@ BOOL CRenderTarget::phase_ssfx_water_blur()
 //	Fully self-contained - see this method's own header declaration.
 void CRenderTarget::phase_ssfx_water_waves()
 {
+	//	SSS24: the module draws the two-pass waves (height into _tmp, normals + mips into the
+	//	256x256 target). Nothing of this class's single-pass path is touched.
+	if (r5_ssfx_water_waves_owned())
+	{
+		r5_ssfx_water_waves();
+		return;
+	}
 	if (!m_ssfxwater_ready && !m_ssfxwater_failed)
 	{
 		m_ssfxwater_ready = ssfxwater_init();

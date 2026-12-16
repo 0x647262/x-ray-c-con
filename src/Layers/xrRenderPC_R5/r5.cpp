@@ -31,6 +31,7 @@
 #include "r5_bus_passes.h" // r5_bus_phase - the shader bus pass slots in CRender::Render() below
 #include "r5_ssfx_special_pos.h"
 #include "r5_ssfx_terrain.h"
+#include "r5_ssfx_water_data.h"
 #include "../xrRenderPC_R4/r2_types.h"
 #include "../../xrEngine/environment.h"
 #include "r5_create_shader.h"
@@ -12699,6 +12700,9 @@ void CRender::Render()
 			if (RImplementation.o.ssfx_water && !Device.m_SecondViewport.IsSVPFrame())
 			{
 				Target->phase_ssfx_water_ssr();
+				//	SSS24 rain ripple simulation, R4's slot: right after the water-SSR
+				//	save, before the blur. A no-op without rain or when gated off.
+				r5_ssfx_rain_ripples();
 				Target->phase_ssfx_water_blur();
 				Target->phase_ssfx_water_waves();
 			}
