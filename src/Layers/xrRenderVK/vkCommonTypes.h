@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <atomic>
+
 // Forward declarations only, no <vulkan/vulkan.h>. This header is pulled in from
 // stdafx.h ahead of everything else; including vulkan.h here would fix the
 // platform surface at that point and strip VK_USE_PLATFORM_WIN32_KHR out of the
@@ -68,7 +70,7 @@ struct R5_Buffer
 {
 	VkBuffer_T* handle = nullptr; // == VkBuffer
 	u32 size = 0;                 // bytes, for the memory statistics
-	u32 refs = 1;
+	std::atomic<s32> refs{1};
 	//	FALSE for the wrapper a dynamic stream embeds: that allocation belongs
 	//	to VK_DynBuffer and dies with it, so a stray Release must not free it.
 	bool heap = true;

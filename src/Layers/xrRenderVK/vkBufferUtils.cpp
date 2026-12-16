@@ -16,6 +16,7 @@
 #include "vkLog.h"
 #include "../xrRender/RenderDebug.h"
 #include "../xrRenderDX10/dx10BufferUtils.h"
+#include <atomic>
 
 namespace
 {
@@ -106,10 +107,9 @@ HRESULT r5_create_static_buffer(R5_Buffer** out, const void* data, u32 size, VkB
 			//	kernel commit - no memory-type choice fixes that) or
 			//	memoryTypeBits never offered a host type. The bare-create probe
 			//	separates those two, and they need different fixes.
-			static bool once = false;
-			if (!once)
+			static std::atomic<bool> once{false};
+			if (!once.exchange(true))
 			{
-				once = true;
 				VkBuffer probe = VK_NULL_HANDLE;
 				const VkResult probe_res = vkCreateBuffer(HWVK.device, &bci, nullptr, &probe);
 				u32 type_bits = 0;
@@ -140,10 +140,9 @@ HRESULT r5_create_static_buffer(R5_Buffer** out, const void* data, u32 size, VkB
 		//	is retention or genuine capacity. MainAndDedicated is intentional:
 		//	this dump only runs after a fatal allocation failure, and a closed dedicated sink
 		//	previously dropped the evidence before R_CHK opened its modal.
-		static bool reported = false;
-		if (!reported)
+		static std::atomic<bool> reported{false};
+		if (!reported.exchange(true))
 		{
-			reported = true;
 			VkPhysicalDeviceMemoryProperties props{};
 			vkGetPhysicalDeviceMemoryProperties(HWVK.physical_device, &props);
 			VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
@@ -266,12 +265,12 @@ HRESULT r5_create_static_buffer(R5_Buffer** out, const void* data, u32 size, VkB
 //	so the count is interlocked, the way a COM refcount was.
 void R5_Buffer::AddRef()
 {
-	_InterlockedIncrement((volatile long*)&refs);
+	++refs;
 }
 
 void R5_Buffer::Release()
 {
-	const long left = _InterlockedDecrement((volatile long*)&refs);
+	const s32 left = --refs;
 	if (left > 0)
 		return;
 

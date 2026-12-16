@@ -401,19 +401,20 @@ ID3DBaseTexture* CTexture::surface_get_for_bind_impl(VK_TexturePayload* payload)
 	if (reload_evicted)
 	{
 		//	Same state an Unload()ed texture is in, so the ordinary reload path
-		//	(apply_load -> admission -> Load()'s RAM-first branch) re-reads the
-		//	file on a loader thread. This bind draws through the fallback
-		//	view, exactly like any texture still loading.
+		//	(apply_normal -> apply_load -> admission -> Load()) re-reads the file
+		//	on a loader thread. This bind draws through the fallback view,
+		//	exactly like any texture still loading. `bind` is left alone: this
+		//	can run off the render thread, and apply_normal sends a texture whose
+		//	bLoaded is clear through apply_load itself.
 		flags.bLoaded = FALSE;
-		bind = xr_make_delegate(this, &CTexture::apply_load);
 		if (!r5_texture_task_admit_load(this))
 		{
 			//	Admission dropped the request (a finishing worker's pending
 			//	entry not yet erased, or admission gated off). The marker was
 			//	consumed above, so put it back: without it nothing would ever
 			//	reload this texture's surface-less state and surface_get()
-			//	would return nullptr forever. bLoaded is already FALSE with
-			//	apply_load bound, so the next bind re-admits as well.
+			//	would return nullptr forever. bLoaded is already FALSE, so the
+			//	next bind re-admits as well.
 			xrCriticalSectionGuard guard(s_ram_payload_guard);
 			if (!pSurface && !m_ram_payload)
 				s_ram_evicted.insert(this);
@@ -460,7 +461,7 @@ ID3DBaseTexture* CTexture::surface_get_for_bind_impl(VK_TexturePayload* payload)
 	TexturesVK.Release(pSurface);
 	pSurface = img;
 	desc_update();
-	flags.MemoryUsage = mem & ((1u << 27) - 1);
+	flags.MemoryUsage = mem;
 	r5_vk_residency_note_normal_load(this, payload->skipped_mips,
 		effective_skip, payload->original_mips);
 	r5_skip_census_note(payload->skipped_mips, pressure_skip, effective_skip);
@@ -569,23 +570,26 @@ void CTexture::PostLoad()
 // funnels through vkDraw.cpp's PrepareDrawVK descriptor fallback, where a null/absent pSurface
 // resolves to FallbackViewFor (transparent black), so a draw that lands
 // mid-load stays legal instead of blocking. Once the queued Load() finishes,
-// it calls PostLoad() (this file), which re-points `bind` at the real
-// apply_* handler and subsequent applies stop landing here - same handoff
+// the first bind after it completes calls PostLoad() (this file), which
+// re-points `bind` at the real apply_* handler and subsequent applies stop
+// landing here - same handoff
 // DX's own comment describes at dx10SH_Texture.cpp's CTexture::PostLoad handoff.
 void CTexture::apply_load(u32 dwStage)
 {
-	if (!flags.bLoaded)
+	if (!flags.bLoaded.load(std::memory_order_acquire))
 	{
 		// Emergency cold-eviction guard: a texture the automatic controller
 		// Unload()'d THIS SAME frame to manufacture headroom must not be
-		// re-admitted for reload the same frame. apply_normal below still
-		// stamps dwLastUsedFrame, so a real bind landing here this frame
+		// re-admitted for reload the same frame. The bind below still stamps
+		// dwLastUsedFrame, so a real bind landing here this frame
 		// resolves through the fallback view for the one frame and
 		// rebinds normally starting next frame, once Device.dwFrame has
 		// moved past the eviction's own stamp.
 		if (r5_texture_retry_due(this) && !r5_vk_residency_emergency_evicted_this_frame(this))
 			(void)r5_texture_task_admit_load(this); // a drop is retried by the next bind
-		apply_normal(dwStage);
+		//	Not apply_normal: that sends a !bLoaded texture back here.
+		dwLastUsedFrame = Device.dwFrame;
+		(void)surface_get_for_bind();
 		return;
 	}
 
@@ -611,8 +615,17 @@ void CTexture::apply_load(u32 dwStage)
 //	return, so CResourceManager::EvictStalledTextures' age test (shared
 //	ResourceManager.cpp) reads "still bound this frame" the same way on both
 //	renderers.
-void CTexture::apply_normal(u32)
+void CTexture::apply_normal(u32 dwStage)
 {
+	//	bLoaded can clear after this delegate was installed: the reload arm of
+	//	surface_get_for_bind_impl clears it off the render thread and leaves
+	//	`bind` alone. A texture with no load behind it goes through apply_load,
+	//	which owns the admission and retry gate.
+	if (!flags.bLoaded.load(std::memory_order_acquire))
+	{
+		apply_load(dwStage);
+		return;
+	}
 	dwLastUsedFrame = Device.dwFrame;
 	(void)surface_get_for_bind();
 }
@@ -1371,6 +1384,11 @@ BOOL renderer_texture_source_info(LPCSTR name, u32& out_width, u32& out_height, 
 	return TRUE;
 }
 
+//	Runs on a textures_load_tasks worker, or synchronously from a caller that
+//	holds the texture. It never touches `bind`: that delegate is render-thread
+//	state, and apply_load runs PostLoad() on the first bind after bLoaded is
+//	published. Everything Load() writes is ordered before the release store of
+//	bLoaded that ends each successful path.
 void CTexture::Load()
 {
 	//	bLoaded is set at each completion point, not up front, and bLoading is
@@ -1392,9 +1410,8 @@ void CTexture::Load()
 	// frames); there is nothing on disk to open.
 	if (0 == xr_strcmp(*cName, "$null") || strstr(*cName, "$user$"))
 	{
-		PostLoad();
 		flags.bLoading = false;
-		flags.bLoaded = true;
+		flags.bLoaded.store(true, std::memory_order_release);
 		return;
 	}
 
@@ -1443,7 +1460,7 @@ void CTexture::Load()
 				}
 			}
 			FS.r_close(_fs);
-			flags.MemoryUsage = total & ((1u << 27) - 1);   // bitfield is 27 wide
+			flags.MemoryUsage = total;
 		}
 
 		if (!seqDATA.empty())
@@ -1456,9 +1473,8 @@ void CTexture::Load()
 			pSurface = seqDATA[0];
 			desc_update();
 		}
-		PostLoad();
 		flags.bLoading = false;
-		flags.bLoaded = true;
+		flags.bLoaded.store(true, std::memory_order_release);
 		return;
 	}
 
@@ -1493,15 +1509,14 @@ void CTexture::Load()
 				TexturesVK.Release(pSurface);
 				pSurface = img;
 				desc_update();
-				flags.MemoryUsage = (w * h * 4) & ((1u << 27) - 1);
+				flags.MemoryUsage = w * h * 4;
 			}
 			else
 				xr_delete(pTheora);
 		}
 
-		PostLoad();
 		flags.bLoading = false;
-		flags.bLoaded = true;
+		flags.bLoaded.store(true, std::memory_order_release);
 		return;
 	}
 
@@ -1528,14 +1543,13 @@ void CTexture::Load()
 				TexturesVK.Release(pSurface);
 				pSurface = img;
 				desc_update();
-				flags.MemoryUsage = (w * h * 4) & ((1u << 27) - 1);
+				flags.MemoryUsage = w * h * 4;
 			}
 			else
 				xr_delete(pAVI);
 		}
-		PostLoad();
 		flags.bLoading = false;
-		flags.bLoaded = true;
+		flags.bLoaded.store(true, std::memory_order_release);
 		return;
 	}
 
@@ -1554,7 +1568,7 @@ void CTexture::Load()
 		}
 		else
 		{
-			flags.MemoryUsage = gifPlayer->GetUsedMemory() & ((1u << 27) - 1);
+			flags.MemoryUsage = gifPlayer->GetUsedMemory();
 			gifPlayer->Play();
 			//	Aliases a player-owned frame, like the .seq path above; Unload
 			//	drops the alias before the player frees its images.
@@ -1565,9 +1579,8 @@ void CTexture::Load()
 				desc_update();
 			}
 		}
-		PostLoad();
 		flags.bLoading = false;
-		flags.bLoaded = true;
+		flags.bLoaded.store(true, std::memory_order_release);
 		return;
 	}
 
@@ -1589,9 +1602,8 @@ void CTexture::Load()
 			{
 				xrCriticalSectionGuard guard(s_ram_payload_guard);
 				r5_ram_payload_add_locked(this, *payload, victims);
-				PostLoad();
 				flags.bLoading = false;
-				flags.bLoaded = true;
+				flags.bLoaded.store(true, std::memory_order_release);
 				m_ram_payload = payload;
 			}
 			r5_ram_payload_release_victims(victims);
@@ -1610,7 +1622,7 @@ void CTexture::Load()
 		TexturesVK.Release(pSurface);
 		pSurface = img;
 		desc_update();
-		flags.MemoryUsage = mem & ((1u << 27) - 1);   // bitfield is 27 wide
+		flags.MemoryUsage = mem;
 		// Record content-requested vs. actually-resident skip on
 		// EVERY successful normal load, auto controller on or off - see
 		// vkResidency.h's own header comment on why this split exists and
@@ -1619,9 +1631,8 @@ void CTexture::Load()
 		// second file open under vkResidency.cpp's lock.
 		r5_vk_residency_note_normal_load(this, content_skip, total_skip, original_mips);
 		r5_texture_retry_clear(this);
-		PostLoad();
 		flags.bLoading = false;
-		flags.bLoaded = true;
+		flags.bLoaded.store(true, std::memory_order_release);
 		return;
 	}
 
@@ -1631,8 +1642,8 @@ void CTexture::Load()
 	//	or the still-valid PREVIOUS surface on a reload an eviction pass
 	//	forced, so an existing valid surface is never dropped on failure.
 	//	bLoaded stays FALSE (not set true, unlike every other exit above)
-	//	so apply_load keeps treating this as evicted; PostLoad is skipped
-	//	since bLoaded false makes apply_load ignore `bind` regardless.
+	//	so apply_load keeps treating this as evicted; `bind` is left as it is,
+	//	since apply_load ignores it while bLoaded is false.
 	//	r5_texture_retry_note_failure schedules the next admission window,
 	//	so the eventual re-admit is bounded instead of every single bind.
 	r5_texture_retry_note_failure(this);
