@@ -1330,13 +1330,17 @@ VK_PipelineManager::Entry VK_PipelineManager::GetCompute(VkShaderModule cs, cons
 	//	the build gate while this shared hold is live, so the module outlives
 	//	the driver create below.
 	BuildScope build_scope(m_build_gate);
+	//	Epochs first, then the module identity: a purge landing between the two
+	//	then shows as a later epoch (BuildStillValid), instead of slipping in
+	//	after the uid was read and before the snapshot.
+	const u64 purge_epoch0 = m_purge_epoch.load(std::memory_order_acquire);
+	const u64 reset_epoch0 = m_reset_epoch.load(std::memory_order_acquire);
 	//	A null or destroyed module has no identity to key on (uid 0). Nothing
 	//	may build against it, so the caller gets the same null Entry as a
 	//	backoff miss.
 	const u64 cs_id = HWVK.ModuleUid(cs);
 	if (0 == cs_id)
 		return Entry();
-	u64 purge_epoch0 = 0, reset_epoch0 = 0;
 	{
 		xrCriticalSectionGuard guard(m_guard);
 		auto it = m_compute_cache.find(cs_id);
@@ -1347,8 +1351,6 @@ VK_PipelineManager::Entry VK_PipelineManager::GetCompute(VkShaderModule cs, cons
 		}
 		if (m_oom_retry_after_ms && ::GetTickCount64() < m_oom_retry_after_ms)
 			return Entry();
-		purge_epoch0 = m_purge_epoch.load(std::memory_order_relaxed);
-		reset_epoch0 = m_reset_epoch.load(std::memory_order_relaxed);
 	}
 	//	Lock-free build ahead; build_scope (top of function) keeps the module
 	//	alive through it.
@@ -1425,7 +1427,6 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 	//	so a recycled VkShaderModule handle cannot reach a destroyed module's
 	//	pipeline. One lock acquisition for all five, and only on a caller-memo
 	//	miss (vkDraw.cpp) or prewarm - never once per draw.
-	u64 purge_epoch0 = 0, reset_epoch0 = 0;
 	VK_PipelineKey key = caller_key;
 	//	Entered BEFORE ModuleUids and held through the driver create call, so no
 	//	module the key names is destroyed under it
@@ -1433,6 +1434,11 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 	//	cannot take the gate, so it stays queued; or it already dropped the
 	//	record and the uid reads 0.
 	BuildScope build_scope(m_build_gate);
+	//	Epochs first, then the module identities: a purge landing between the
+	//	two then shows as a later epoch (BuildStillValid), instead of slipping
+	//	in after the uids were read and before the snapshot.
+	const u64 purge_epoch0 = m_purge_epoch.load(std::memory_order_acquire);
+	const u64 reset_epoch0 = m_reset_epoch.load(std::memory_order_acquire);
 	{
 		const VkShaderModule mods[5] = {key.vs, key.ps, key.gs, key.hs, key.ds};
 		u64 ids[5];
@@ -1469,8 +1475,6 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 		//	unlocked build below - see the member's own comment (vkPipeline.h)
 		//	for what the gap between this and builds+failures means.
 		misses.fetch_add(1, std::memory_order_relaxed);
-		purge_epoch0 = m_purge_epoch.load(std::memory_order_relaxed);
-		reset_epoch0 = m_reset_epoch.load(std::memory_order_relaxed);
 	}
 	//	Lock-free build ahead (build_scope, top of function, is still live).
 

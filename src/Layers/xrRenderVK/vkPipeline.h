@@ -639,7 +639,7 @@ private:
 	//	`ids` (zeros ignored) may still be published: nothing cleared the layout
 	//	table meanwhile (m_reset_epoch) and none of those modules was purged
 	//	since the miss (m_recent_purges). `purge_epoch`/`reset_epoch` are the
-	//	values read under the lock at the miss. Caller holds m_guard.
+	//	values read before the module identities were. Caller holds m_guard.
 	bool BuildStillValid(const u64* ids, u32 count, u64 purge_epoch, u64 reset_epoch) const;
 
 	//	Layout cache identity. The table pointer alone is not an identity: a
