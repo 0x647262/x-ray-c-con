@@ -2440,7 +2440,10 @@ static void r5_sun_probe_flush(double k, u32 census_frames)
 //	indirect path could actually remove, measured on the three static replay
 //	sites - 0 the main G-buffer m_flat_draws loop, 1 the sun-cascade static
 //	replay (summed over C0..C2, each cascade its own pass), 2 the local-light
-//	frozen replay (summed over lights/faces, each its own pass).
+//	frozen replay (summed over lights/faces, each its own pass), 3 the rain
+//	shadow-map walk (render_smap_static with SMAP_SPLIT_RAIN, one pass per
+//	frame; it submits inline through V->Render, so this site only MEASURES what
+//	a key-ordered grouping would remove).
 //	A draw is MDI-eligible iff its visual is MT_NORMAL/MT_PROGRESSIVE (trees
 //	write per-draw constants; every other type has its own Render) and its pass
 //	does not declare the cl_LOD binder (set_LOD would write a per-draw constant).
@@ -2465,7 +2468,7 @@ struct R5MdiSite
 };
 struct R5MdiProbe
 {
-	R5MdiSite site[3];
+	R5MdiSite site[4];
 	u32 keyframes;
 	bool window_has_key;
 	u32 counter;
@@ -2535,9 +2538,11 @@ struct R5MdiRun
 	SPass* last_p;
 	bool last_p_lod;
 
-	R5MdiRun(R5MdiSite& s, bool shadow_pass)
-	    : S(s), shadow(shadow_pass), key(RenderDebug::Enabled() && r5_mdi_key_frame()), prev(0), have_prev(false),
-	      last_p(nullptr), last_p_lod(false)
+	//	`on` false builds an inert run (no key decision, no scratch use): the
+	//	caller must then not note() either.
+	R5MdiRun(R5MdiSite& s, bool shadow_pass, bool on = true)
+	    : S(s), shadow(shadow_pass), key(on && RenderDebug::Enabled() && r5_mdi_key_frame()), prev(0),
+	      have_prev(false), last_p(nullptr), last_p_lod(false)
 	{
 		if (key)
 			s_mdi_probe.scratch.clear();
@@ -2944,16 +2949,20 @@ static void r5_mdi_probe_flush(u32 census_frames)
 		const R5MdiSite& n = P.site[0];
 		const R5MdiSite& s = P.site[1];
 		const R5MdiSite& l = P.site[2];
+		const R5MdiSite& r = P.site[3];
 		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
 		    "VK mdi probe: normal[tot=%.0f elig=%.0f tree=%.0f lod=%.0f contig=%.0f sorted=%.0f elim=%.0f] "
 		    "sun[tot=%.0f elig=%.0f contig=%.0f sorted=%.0f elim=%.0f] "
-		    "local[tot=%.0f elig=%.0f contig=%.0f sorted=%.0f elim=%.0f] | keyframes=%u elig_s=%.0f/%.0f/%.0f",
+		    "local[tot=%.0f elig=%.0f contig=%.0f sorted=%.0f elim=%.0f] "
+		    "rain[tot=%.0f elig=%.0f contig=%.0f sorted=%.0f elim=%.0f] | keyframes=%u elig_s=%.0f/%.0f/%.0f/%.0f",
 		    double(n.tot) * f, double(n.elig) * f, double(n.tree) * f, double(n.lod) * f, double(n.contig) * kf,
 		    double(n.sorted) * kf, (double(n.elig_s) - double(n.sorted)) * kf, double(s.tot) * f,
 		    double(s.elig) * f, double(s.contig) * kf, double(s.sorted) * kf,
 		    (double(s.elig_s) - double(s.sorted)) * kf, double(l.tot) * f, double(l.elig) * f,
 		    double(l.contig) * kf, double(l.sorted) * kf, (double(l.elig_s) - double(l.sorted)) * kf,
-		    P.keyframes, double(n.elig_s) * kf, double(s.elig_s) * kf, double(l.elig_s) * kf);
+		    double(r.tot) * f, double(r.elig) * f, double(r.contig) * kf, double(r.sorted) * kf,
+		    (double(r.elig_s) - double(r.sorted)) * kf, P.keyframes, double(n.elig_s) * kf,
+		    double(s.elig_s) * kf, double(l.elig_s) * kf, double(r.elig_s) * kf);
 	}
 	for (R5MdiSite& x : P.site)
 		x = R5MdiSite{};
@@ -5910,6 +5919,10 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
 	u32* drawn_count = (kind < SMAP_SPLIT_COUNT) ? &g_smap_split_drawn[kind] : &split_dummy_count;
 	if (RenderDebug::Enabled() && kind < SMAP_SPLIT_COUNT)
 		g_smap_split_gathered[kind] += u32(casters.size());
+	//	W5-D4 rain site (-dxdebug only, measures, never changes submission):
+	//	one pass per call, finished by the destructor on every return below.
+	const bool probe_rain = RenderDebug::Enabled() && SMAP_SPLIT_RAIN == kind;
+	R5MdiRun probe_mdi(s_mdi_probe.site[3], true, probe_rain);
 	for (dxRender_Visual* V : casters)
 	{
 		++considered;
@@ -6098,6 +6111,8 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
 				//	sun-cascade static caster loop. Stamped right before
 				//	Render() below.
 				r5_vk_demand_touch_pass(E->passes[iPass]._get(), ssa, r5_vk_demand_flags_for(V, E), EVkDemandPath::SmapStatic);
+				if (probe_rain)
+					probe_mdi.note(V, E->passes[iPass]._get());
 				V->Render(LOD);
 				out_cache->push_back({V, E, iPass, LOD, ssa});
 			}
