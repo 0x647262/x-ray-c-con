@@ -187,7 +187,7 @@ void retire(bus_buffer_slot& s)
 	s.needs_fill = false;
 }
 
-void refuse(const ShaderBus::lane* l, const char* why)
+void log_refusal(const ShaderBus::lane* l, const char* why)
 {
 	RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
 	    "VK shader bus: lane '%s' buffer of %u rows could not be created, %s", l->id.c_str(), l->buffer_bound, why);
@@ -198,12 +198,12 @@ bool create_buffer(bus_buffer_slot& s, const ShaderBus::lane* l)
 {
 	if (!r5_bus_buffers_supported())
 	{
-		refuse(l, "the device lacks texel buffer support");
+		log_refusal(l, "the device lacks texel buffer support");
 		return false;
 	}
 	if (l->buffer_gpu && !r5_bus_buffers_gpu_supported())
 	{
-		refuse(l, "the device lacks storage texel buffer support for compute passes");
+		log_refusal(l, "the device lacks storage texel buffer support for compute passes");
 		return false;
 	}
 	const bool uint_rows = l->buffer_kind == ShaderBus::kind_uint;
@@ -211,7 +211,7 @@ bool create_buffer(bus_buffer_slot& s, const ShaderBus::lane* l)
 	const u32 limit = HWVK.physical_device_props.limits.maxTexelBufferElements;
 	if (rows > limit)
 	{
-		refuse(l, "more rows than maxTexelBufferElements");
+		log_refusal(l, "more rows than maxTexelBufferElements");
 		return false;
 	}
 
@@ -226,7 +226,7 @@ bool create_buffer(bus_buffer_slot& s, const ShaderBus::lane* l)
 	VmaAllocation alloc = VK_NULL_HANDLE;
 	if (VK_SUCCESS != vmaCreateBuffer(HWVK.vma_allocator, &bci, &aci, &buffer, &alloc, nullptr))
 	{
-		refuse(l, "the allocation failed");
+		log_refusal(l, "the allocation failed");
 		return false;
 	}
 
@@ -237,13 +237,14 @@ bool create_buffer(bus_buffer_slot& s, const ShaderBus::lane* l)
 	vci.range = VK_WHOLE_SIZE;
 	VkBufferView view = VK_NULL_HANDLE;
 	VkBufferView view_scalar = VK_NULL_HANDLE;
+	const char* view_failure = "a texel buffer view could not be created";
 	bool ok = VK_SUCCESS == vkCreateBufferView(HWVK.device, &vci, nullptr, &view);
 	if (ok && uint_rows)
 	{
 		// the one-uint-an-element view of RWBuffer<uint>, four elements a row
 		if (u64(rows) * 4 > limit)
 		{
-			refuse(l, "four elements a row exceed maxTexelBufferElements");
+			view_failure = "four elements a row exceed maxTexelBufferElements";
 			ok = false;
 		}
 		else
@@ -259,7 +260,7 @@ bool create_buffer(bus_buffer_slot& s, const ShaderBus::lane* l)
 		if (VK_NULL_HANDLE != view)
 			vkDestroyBufferView(HWVK.device, view, nullptr);
 		vmaDestroyBuffer(HWVK.vma_allocator, buffer, alloc);
-		refuse(l, "a texel buffer view could not be created");
+		log_refusal(l, view_failure);
 		return false;
 	}
 
