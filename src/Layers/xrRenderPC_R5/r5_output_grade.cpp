@@ -386,6 +386,16 @@ void r5_output_grade_apply()
 	if (FrameLoopVK.m_offscreen_active)
 		return;
 
+	//	HDR10 swapchain (A2B10G10R10 + ST.2084): the pixels already carry PQ codes, written by
+	//	postprocess.ps / the HUD shaders through HDR10_ToDisplay_*. This pass is an emulation of
+	//	R4's SetGammaControl ramp (an SDR display-gamma curve): a pow/scale on PQ code values is
+	//	not a gamma correction, it would corrupt them. Keyed on the negotiated
+	//	swapchain (never the raw cvar), so an SDR swapchain is untouched. It also keeps the 8-bit
+	//	scratch below off the HDR path: with this early-out the converting blit between the
+	//	B8G8R8A8 scratch and a 10-bit swapchain is unreachable.
+	if (HWVK.hdr10_active())
+		return;
+
 	//	Window-mode gate. R4 grades through IDXGIOutput::SetGammaControl, which
 	//	DXGI only honours in fullscreen, so windowed and borderless frames are
 	//	ungraded on DX11. r__vk_grade_windowed 0 (default) reproduces that: the
