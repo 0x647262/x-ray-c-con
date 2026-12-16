@@ -9,6 +9,7 @@
 #include <vulkan/vulkan.h>
 #include "vk_mem_alloc.h"
 #include <atomic>
+#include <memory>
 #include "vkLog2Hist.h"
 
 #include "../xrRender/stats_manager.h"
@@ -976,6 +977,19 @@ public:
 	// number is.
 	u32 ModuleId(VkShaderModule m) const;
 
+	// A fragment module for the pair (vs, ps) in which every user-defined
+	// input the vertex module does not write is a zero-initialised Private
+	// variable: D3D11 reads an unmatched VS->PS input as zero, Vulkan leaves it
+	// undefined and the layer reports VUID-RuntimeSpirv-OpEntryPoint-08743
+	// (see vkInterfaceFill.h). VK_NULL_HANDLE - and *out_filled 0 - when
+	// nothing needs filling (the common case: every input has an output, an
+	// interface the scan does not model, or an unknown module). Otherwise a
+	// NEW module the caller owns and destroys with vkDestroyShaderModule after
+	// the pipeline create call; it has no record, uid or pipeline-cache entry.
+	// *out_filled = bitmask of the filled Locations.
+	[[nodiscard]] VkShaderModule CreateInterfaceFilledFragment(VkShaderModule vs, VkShaderModule ps,
+	                                                           u32* out_filled) const;
+
 	// Monotonic 64-bit identity of a live module, 0 for VK_NULL_HANDLE and for
 	// any handle with no record. Unlike the handle it is NEVER reused: a driver
 	// recycles VkShaderModule values, so a pipeline or layout cache keyed on
@@ -1500,6 +1514,14 @@ private:
 		// Colour output locations a fragment module writes; see
 		// ModuleFragmentOutputMask. ~0u = unknown.
 		u32 frag_outputs = ~0u;
+		// Vertex module: Location bitmask of its user-defined outputs
+		// (R5_IFACE_UNKNOWN = not modelled, reads as "writes everything").
+		u32 vs_outputs = ~0u;
+		// Fragment module: Location bitmask of the inputs the interface
+		// zero-fill can rewrite, and the words (as handed to the driver) it
+		// rewrites from. Empty/0 when there is nothing to rewrite.
+		u32 fill_candidates = 0;
+		std::shared_ptr<const xr_vector<u32>> fragment_words;
 		// The creation-context number of the vkCreateShaderModule call that
 		// made this module, which is also its identity: one create call mints
 		// exactly one context, so a second numbering would carry nothing the
