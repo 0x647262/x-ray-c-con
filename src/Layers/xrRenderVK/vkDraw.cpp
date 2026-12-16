@@ -3413,7 +3413,10 @@ static VK_PipelineManager::Entry r5_pso_l1_get(const VK_PipelineKey& key, u64 pu
 		return slot.entry;
 	slot.entry = PipelineManagerVK.GetGraphics(key, info);
 	slot.key = key;
-	slot.valid = TRUE;
+	//	A VK_NULL_HANDLE is either a permanent failure, which the manager caches
+	//	itself, or a transient OOM that must be retried after its backoff; only
+	//	a real pipeline is worth memoising here.
+	slot.valid = (VK_NULL_HANDLE != slot.entry.pipeline) ? TRUE : FALSE;
 	return slot.entry;
 }
 
@@ -3603,11 +3606,11 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 		if (ds) info.stages |= VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
 
 		pso = r5_pso_l1_get(key, purge_epoch, info);
-		//	Memoised even when the build failed: the manager caches that answer
-		//	too, and repeating the lookup would not change it.
+		//	Same rule as r5_pso_l1_get: a failed build is looked up again, so a
+		//	transient OOM recovers once its backoff passes.
 		c.key = key;
 		c.entry = pso;
-		c.key_valid = TRUE;
+		c.key_valid = (VK_NULL_HANDLE != pso.pipeline) ? TRUE : FALSE;
 	}
 
 	if (VK_NULL_HANDLE == pso.pipeline)
@@ -4335,23 +4338,20 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 						//	publish re-checks loading and pSurface under the seqlock, so a
 						//	Load/Unload/seq repoint that started while the view resolved
 						//	never leaves a fill for the old surface behind.
-						if (fp_surface && VK_NULL_HANDLE != img.imageView &&
+						u32 published_token = 0;
+						const bool published = fp_surface && VK_NULL_HANDLE != img.imageView &&
 						    VK_IMAGE_VIEW_TYPE_MAX_ENUM != resolved_type &&
 						    r5_view_type_fits_dim(resolved_type, s.dim) &&
 						    t->vk_view_publish((ID3DBaseTexture*)fp_surface, u32(resolved_type),
-						                       (u64)(uintptr_t)img.imageView, view_token))
+						                       (u64)(uintptr_t)img.imageView, view_token, &published_token);
+						if (published)
 							++s_view_cache_fills;
-						//	publish moves the token by exactly 2 when it wins the swap, ok or
-						//	not. Fold that in only when nothing else wrote since the build-time
-						//	read (view_token == fp_view_token) and the token is exactly one
-						//	publish ahead; any other write leaves the fingerprint behind, so
-						//	the next draw re-resolves.
-						if (fp_surface && view_token == fp_view_token)
-						{
-							const u32 after = t->vk_view_token();
-							if (after == view_token + 2)
-								fp_view_token = after;
-						}
+						//	A winning publish stores exactly the token it reports; fold that in
+						//	only when nothing else wrote since the build-time read
+						//	(view_token == fp_view_token). Any other write leaves the
+						//	fingerprint behind, so the next draw re-resolves.
+						if (published && view_token == fp_view_token)
+							fp_view_token = published_token;
 					}
 					img.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
@@ -5821,6 +5821,13 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 	//	the callers index it with.
 	static_assert(CBackend::mtMaxUAVStages == R5_VK_STAGE_COUNT,
 	              "CBackend::textures_uav must have one row per Vulkan resource stage");
+	//	No recording command buffer outside a valid frame (skipped or minimized
+	//	frame, device loss): the same window every other R5 pass gates on.
+	if (!FrameLoopVK.m_frame_valid)
+	{
+		++DrawStatsVK.dispatches_skipped;
+		return;
+	}
 	if (VK_NULL_HANDLE == cs)
 	{
 		r5_report_gap("dispatch reached the backend with no compute shader bound");
