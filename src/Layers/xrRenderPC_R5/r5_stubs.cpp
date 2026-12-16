@@ -42,6 +42,7 @@
 #include "r5_corpus_shader.h"
 #include "r5_rendertarget.h"
 #include "r5_hdr10_screenshot.h" // r5_hdr10_encode_png16 / r5_hdr10_to_sdr_bgra - HDR10 screenshots
+#include "r5_clamp.h" // r5_clamp_finite - NaN-safe quality/scale clamps
 #include "r5_bus_buffers.h"
 #include "r5_bus_readback.h"
 #include "r5_bus_textures.h"
@@ -763,8 +764,8 @@ void r5_build_shader_defines(xr_vector<std::pair<shared_str, shared_str>>& defin
 	ssfx_opt(ps_ssfx_rain_1.w > 0, "SSFX_RAIN_QUALITY", u8(ps_ssfx_rain_1.w));
 	ssfx_opt(ps_ssfx_grass_interactive.y > 0, "SSFX_INT_GRASS", u8(ps_ssfx_grass_interactive.y));
 	ssfx_val("SSFX_SSR_QUALITY", u8(std::min(std::max(ps_ssfx_ssr_quality, 0), 5)));
-	ssfx_val("SSFX_WATER_QUALITY", u8(std::min(std::max(ps_ssfx_water_quality.x, 0.0f), 4.0f)));
-	ssfx_val("SSFX_WATER_PARALLAX", u8(std::min(std::max(ps_ssfx_water_quality.y, 0.0f), 3.0f)));
+	ssfx_val("SSFX_WATER_QUALITY", u8(r5_clamp_finite(ps_ssfx_water_quality.x, 0.0f, 4.0f)));
+	ssfx_val("SSFX_WATER_PARALLAX", u8(r5_clamp_finite(ps_ssfx_water_quality.y, 0.0f, 3.0f)));
 	ssfx_val("SSFX_IL_QUALITY", u8(std::min(std::max(ps_ssfx_il_quality, 0), 64)));
 	ssfx_val("SSFX_AO_QUALITY", u8(std::min(std::max(ps_ssfx_ao_quality, 2), 8)));
 	ssfx_val("SSFX_POM_REFINE", u8(std::min(std::max(ps_ssfx_pom_refine, 0), 1)));
@@ -2702,12 +2703,22 @@ void r5_screenshot_mirror_collect_retired(bool force)
 	}
 }
 
-void r5_screenshot_mirror_free()
+//	Destroys both mirror images now. Callers have idled the device: the clean
+//	swapchain-reset bracket, or teardown. The pending screenshot requests stay
+//	queued; the next frame re-mirrors and serves them.
+void r5_screenshot_mirror_release()
 {
 	r5_screenshot_mirror_free_one(s_mirror_pregrade);
 	r5_screenshot_mirror_free_one(s_mirror_async_latch);
 	r5_screenshot_mirror_collect_retired(true);
 	s_mirror_current = false;
+}
+
+//	Device teardown: releases the mirrors and drops the screenshot requests
+//	that can no longer be served.
+void r5_screenshot_mirror_free()
+{
+	r5_screenshot_mirror_release();
 	s_pending_shots.clear();
 }
 
@@ -2872,6 +2883,10 @@ void r5_screenshot_mirror_update_pregrade()
 {
 	if (!FrameLoopVK.m_frame_valid)
 		return;   // no frame this tick (minimized); mirror stays at its last valid content
+	// Presentation suppressed (SVP / camera-latched): this frame's target is the
+	// scope view, which must never become the screenshot source.
+	if (FrameLoopVK.m_offscreen_active)
+		return;
 	if (!r5_screenshot_mirror_wanted())
 		return;   // nobody will read this frame; skip the full-screen copy
 	r5_screenshot_mirror_update_one(s_mirror_pregrade, FrameLoopVK.ActiveColorImage());
@@ -2889,6 +2904,8 @@ void r5_screenshot_mirror_latch_async()
 {
 	if (!FrameLoopVK.m_frame_valid)
 		return;   // no frame this tick (minimized, or BeginFrame failed) - frames[i].cmd is not in the recording state
+	if (FrameLoopVK.m_offscreen_active)
+		return;   // suppressed frame: the pregrade mirror was not refreshed, nothing to latch
 	if (!s_async_latch_pending || !s_mirror_pregrade.copy_recorded)
 		return;
 	if (!r5_screenshot_mirror_ensure_one(s_mirror_async_latch, s_mirror_pregrade.extent, s_mirror_pregrade.format))
@@ -4176,6 +4193,9 @@ static void r5_publish_device_size(u32 w, u32 h)
 	Device.Current_RenderScale = 1.0f;
 }
 
+// r5_loader.cpp: forgets the per-model pipeline warm memo (see its definition).
+void r5_model_warm_reset_seen();
+
 class CRenderDeviceRenderR5 : public IRenderDeviceRender
 {
 	HWND m_hwnd = nullptr;
@@ -4373,7 +4393,8 @@ class CRenderDeviceRenderR5 : public IRenderDeviceRender
 			//	old timeline's values; the device is idle, so destroy them now
 			//	rather than strand them behind a timeline that restarts.
 			SamplerCacheVK.CollectGarbage(TRUE);
-			r5_screenshot_mirror_collect_retired(TRUE);
+			r5_screenshot_mirror_release();
+			r5_model_warm_reset_seen();
 		}
 		r5_reset_episode_emit(ER5ResetPhase::Retired, episode_ordinal, episode_entry_tick, episode_last_phase_tick,
 		    ER5ResetOutcome::Pending, did_wait_idle, wait_idle_result, requested_w, requested_h);
@@ -4481,6 +4502,7 @@ public:
 		//	freed the same as every other explicit-teardown call here,
 		//	while HWVK.device is still valid.
 		r5_screenshot_mirror_free();
+		r5_model_warm_reset_seen();
 
 		if (g_ResourcesR5)
 			g_ResourcesR5->OnDeviceDestroy(bKeepTextures);

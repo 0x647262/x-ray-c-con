@@ -575,7 +575,10 @@ void r5_bus_readback_capture(u32 source, CRT* rt)
 	const xr_vector<ShaderBus::lane*>& lanes = ShaderBus::readbacks();
 	if (lanes.empty())
 		return;
-	if (Device.m_SecondViewport.IsSVPFrame() || Device.m_SecondViewport.isCamReady)
+	// Same latch BeginFrame used to pick the frame's target (suppress_present in
+	// r5_stubs.cpp): a suppressed frame's colour image is the scope view, and its
+	// layout is not the presented swapchain's.
+	if (FrameLoopVK.m_offscreen_active || Device.m_SecondViewport.IsSVPFrame() || Device.m_SecondViewport.isCamReady)
 		return;
 
 	// the engine sources, and with the back buffer the ones that read after the frame's last pass

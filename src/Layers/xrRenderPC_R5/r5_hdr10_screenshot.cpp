@@ -192,9 +192,11 @@ void r5_hdr10_to_sdr_bgra(const u32* a2b10g10r10, u32 width, u32 height, u32* ou
     if (!a2b10g10r10 || !out_bgra || !width || !height || !(ui_nits > 0.f))
         return;
 
-    // SDR white is the UI brightness, highlights roll off above the knee.
+    // SDR white is the UI brightness, highlights roll off above the knee. A whitepoint at or
+    // below SDR white (or NaN, which fails the comparison) means no roll-off: t_peak = 1.
     const float white_nits = ui_nits, knee = 0.8f;
-    const float t_peak = (std::max(whitepoint_nits / white_nits, 1.f) - knee) / (1.f - knee);
+    const float peak_nits = whitepoint_nits > white_nits ? whitepoint_nits : white_nits;
+    const float t_peak = (peak_nits / white_nits - knee) / (1.f - knee);
 
     // ST2084 PQ code -> linear (1 = SDR white); sqrt(linear) -> 8-bit 2.2 gamma, sqrt keeps precision in the darks.
     float lin[1024];
@@ -224,12 +226,16 @@ void r5_hdr10_to_sdr_bgra(const u32* a2b10g10r10, u32 width, u32 height, u32* ou
         u32 out = 0xff000000u;
         for (u32 i = 0; i < 3; i++)
         {
-            // Extended Reinhard above the knee, peak maps to 1
-            float v = std::max(c[i], 0.f);
+            // Extended Reinhard above the knee, peak maps to 1. NaN input reads as black; a NaN
+            // roll-off (infinite input) compares false and clamps to 1.
+            float v = c[i] > 0.f ? c[i] : 0.f;
             const float t = (v - knee) / (1.f - knee);
             if (t > 0.f)
-                v = std::min(knee + (1.f - knee) * t * (1.f + t / (t_peak * t_peak)) / (1.f + t), 1.f);
-            out |= u32(gamma[u32(sqrtf(v) * 1023.f + .5f)]) << (16 - 8 * i);
+            {
+                const float rolled = knee + (1.f - knee) * t * (1.f + t / (t_peak * t_peak)) / (1.f + t);
+                v = rolled < 1.f ? rolled : 1.f;
+            }
+            out |= u32(gamma[std::min(u32(sqrtf(v) * 1023.f + .5f), 1023u)]) << (16 - 8 * i);
         }
         out_bgra[k] = out;
     }

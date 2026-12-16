@@ -35,6 +35,7 @@
 #include "../xrRender/ParticleEffectDef.h" // PS::CPEDef::m_CachedShader, PrewarmPipelines pass 4
 #include "../xrRender/FVF.h" // FVF::F_LIT, the particle vertex layout
 #include "../xrRenderVK/vkVertexDecl.h"
+#include "../xrRenderVK/vkVertexLayout.h" // VK_VertexLayout::DeclContradictsVS / FirstUnfedInput - the warm's declaration guards
 #include "../xrRenderVK/vkTexture.h"
 #include "../xrRenderVK/vkSH_Texture.h" // r5_texture_tasks_resume/_stop_and_wait
 #include "../xrRenderVK/vkResidency.h" // r5_vk_residency_resume/_stop_and_wait
@@ -136,157 +137,6 @@
 //	the same pipeline twice.
 typedef xr_unordered_set<VK_PipelineKey, VK_PipelineKeyHash> R5WarmSeen;
 
-//	Mirror of the parts of VK_VertexLayout::Build that r5_decl_contradicts_vs
-//	needs, evaluated without building and WITHOUT logging. vkVertexLayout.cpp
-//	exposes no such predicate (Build logs an Error for every rejection, and its
-//	semantic/format tables are file-static), so the element -> input match is
-//	copied here for the pre-warm only: "SEMANTICn" with the bare "SEMANTIC"
-//	fallback for index 0, streams >= 16 skipped.
-//	If vkVertexLayout.cpp's tables change, change this with them.
-static const VK_VertexInput* r5_find_vs_input(const xr_vector<VK_VertexInput>& vs_inputs,
-                                              const D3DVERTEXELEMENT9& el)
-{
-	if (el.Stream >= 16) //	Build's R5_MAX_VERTEX_STREAMS: skipped, not matched
-		return nullptr;
-	LPCSTR prefix = nullptr;
-	switch (el.Usage)
-	{
-	case D3DDECLUSAGE_POSITION: prefix = "POSITION"; break;
-	case D3DDECLUSAGE_BLENDWEIGHT: prefix = "BLENDWEIGHT"; break;
-	case D3DDECLUSAGE_BLENDINDICES: prefix = "BLENDINDICES"; break;
-	case D3DDECLUSAGE_NORMAL: prefix = "NORMAL"; break;
-	case D3DDECLUSAGE_PSIZE: prefix = "PSIZE"; break;
-	case D3DDECLUSAGE_TEXCOORD: prefix = "TEXCOORD"; break;
-	case D3DDECLUSAGE_TANGENT: prefix = "TANGENT"; break;
-	case D3DDECLUSAGE_BINORMAL: prefix = "BINORMAL"; break;
-	case D3DDECLUSAGE_POSITIONT: prefix = "POSITIONT"; break;
-	case D3DDECLUSAGE_COLOR: prefix = "COLOR"; break;
-	default: return nullptr;
-	}
-	string64 expected;
-	xr_sprintf(expected, sizeof(expected), "%s%u", prefix, u32(el.UsageIndex));
-	const VK_VertexInput* bare = nullptr;
-	for (const VK_VertexInput& in : vs_inputs)
-	{
-		if (0 == xr_strcmp(in.semantic.c_str(), expected))
-			return &in;
-		if (!bare && 0 == el.UsageIndex && 0 == xr_strcmp(in.semantic.c_str(), prefix))
-			bare = &in;
-	}
-	return bare;
-}
-
-//	0 = D3DDECLTYPE r5_map_vertex_format has no VkFormat for, 1 = float-class
-//	attribute, 2 = integer attribute (UBYTE4, SHORT2, SHORT4 - the only decl
-//	types it maps to *_UINT/*_SINT).
-static u32 r5_decl_type_class(BYTE type)
-{
-	switch (type)
-	{
-	case D3DDECLTYPE_UBYTE4:
-	case D3DDECLTYPE_SHORT2:
-	case D3DDECLTYPE_SHORT4: return 2;
-	case D3DDECLTYPE_FLOAT1:
-	case D3DDECLTYPE_FLOAT2:
-	case D3DDECLTYPE_FLOAT3:
-	case D3DDECLTYPE_FLOAT4:
-	case D3DDECLTYPE_D3DCOLOR:
-	case D3DDECLTYPE_UBYTE4N:
-	case D3DDECLTYPE_SHORT2N:
-	case D3DDECLTYPE_SHORT4N:
-	case D3DDECLTYPE_USHORT2N:
-	case D3DDECLTYPE_USHORT4N:
-	case D3DDECLTYPE_UDEC3:
-	case D3DDECLTYPE_DEC3N:
-	case D3DDECLTYPE_FLOAT16_2:
-	case D3DDECLTYPE_FLOAT16_4: return 1;
-	default: return 0;
-	}
-}
-
-//	Build's is_int lambda: the reflected-input formats it counts as integer.
-static bool r5_vs_format_is_int(u32 f)
-{
-	switch (VkFormat(f))
-	{
-	case VK_FORMAT_R32_SINT:
-	case VK_FORMAT_R32G32_SINT:
-	case VK_FORMAT_R32G32B32_SINT:
-	case VK_FORMAT_R32G32B32A32_SINT:
-	case VK_FORMAT_R32_UINT:
-	case VK_FORMAT_R32G32_UINT:
-	case VK_FORMAT_R32G32B32_UINT:
-	case VK_FORMAT_R32G32B32A32_UINT:
-	case VK_FORMAT_R16G16_SINT:
-	case VK_FORMAT_R16G16B16A16_SINT:
-	case VK_FORMAT_R16G16_UINT:
-	case VK_FORMAT_R16G16B16A16_UINT:
-	case VK_FORMAT_R8G8B8A8_UINT:
-	case VK_FORMAT_R8G8B8A8_SINT: return true;
-	default: return false;
-	}
-}
-
-//	True when `els` CONTRADICTS the VS: an element feeds an input the VS reads
-//	with a type Build cannot honour - the two element-level rejections in Build,
-//	which log "declaration feeds floats but the VS reads integers - wrong
-//	declaration bound" and "unmapped D3DDECLTYPE". These mean the declaration
-//	was written for a different shader (a static-geometry int input against a
-//	float declaration, or the reverse); the pre-warm enumerates shader x
-//	declaration combinations, so such a pairing is a cross-product artefact and
-//	skipping it avoids compiling a pipeline plus an Error log line for a
-//	combination no correct content draws.
-//
-//	This is deliberately NOT "Build would return FALSE". Build's FALSE is
-//	non-fatal (vkPipeline.cpp: the pipeline still builds and the draw still
-//	records), so the other rejection classes can all really be drawn, and
-//	skipping them at pre-warm would move their PSO build into the first draw
-//	frame as a hitch. They are therefore NOT skipped here and warm as before:
-//	- a VS input no element feeds (missing vertex element, e.g. a POSITIONT or
-//	  flora input the declaration lacks): Build logs an Error and counts a
-//	  vertex-input gap, the pipeline builds, the unfed input reads undefined data;
-//	- an empty reflected signature with a non-empty declaration, or a non-empty
-//	  signature with an empty one: same non-fatal path (the former reads no
-//	  vertex data at all, so it draws correctly).
-//	What this does NOT prove is that a contradicting pairing is never drawn - no
-//	draw-time guard exists, only that its draw would read garbage by Build's own
-//	account. If that ever shows up as a first-draw hitch, drop this skip too.
-//	Not mirrored: the maxVertexInputAttributes bound (a device limit no shader
-//	here approaches) and the duplicate-location skip (two inputs on one
-//	location is invalid SPIR-V).
-static bool r5_decl_contradicts_vs(const xr_vector<VK_VertexInput>& vs_inputs, const D3DVERTEXELEMENT9* els)
-{
-	for (u32 e = 0; els[e].Stream != 0xFF; ++e)
-	{
-		const VK_VertexInput* in = r5_find_vs_input(vs_inputs, els[e]);
-		if (!in)
-			continue; //	element the VS does not read: harmless
-		const u32 cls = r5_decl_type_class(els[e].Type);
-		if (0 == cls)
-			return true;
-		if (in->format != 0 && (2 == cls) != r5_vs_format_is_int(in->format))
-			return true;
-	}
-	return false;
-}
-
-//	First VS input no element of `els` feeds (same element -> input match as
-//	r5_decl_contradicts_vs), or nullptr when every input is fed. Used only to
-//	name the content behind a vertex-input gap; it changes no warm decision.
-static const VK_VertexInput* r5_first_unfed_vs_input(const xr_vector<VK_VertexInput>& vs_inputs,
-                                                     const D3DVERTEXELEMENT9* els)
-{
-	for (const VK_VertexInput& in : vs_inputs)
-	{
-		bool fed = false;
-		for (u32 e = 0; els[e].Stream != 0xFF && !fed; ++e)
-			fed = (&in == r5_find_vs_input(vs_inputs, els[e]));
-		if (!fed)
-			return &in;
-	}
-	return nullptr;
-}
-
 //	Which counter of the "passes 2-4" line an item feeds. R5W_BASE (pass 1) feeds
 //	none; the others are the line's four fields in order.
 enum
@@ -335,7 +185,7 @@ struct R5WarmQueue
 //	behaviour changing.
 //
 //	`decl_skipped` non-null turns on the declaration guard: a key whose
-//	declaration contradicts the VS (r5_decl_contradicts_vs: wrong base type or
+//	declaration contradicts the VS (VK_VertexLayout::DeclContradictsVS: wrong base type or
 //	unmapped type on an input the VS reads) is recorded in `seen`, counted there
 //	and NOT queued, so Build never logs its rejection for a pre-warm that no
 //	correct draw matches. A key that merely leaves a VS input unfed is queued as
@@ -383,7 +233,7 @@ static bool r5_warm_pass(SPass& P, const SDeclaration* decl,
 	if (!fresh && skip_dup)
 		return false;
 
-	if (decl_skipped && r5_decl_contradicts_vs(P.vs->signature, decl->dcl_code.data()))
+	if (decl_skipped && VK_VertexLayout::DeclContradictsVS(P.vs->signature, decl->dcl_code.data()))
 	{
 		++*decl_skipped;
 		return false;
@@ -421,9 +271,11 @@ static bool r5_warm_pass(SPass& P, const SDeclaration* decl,
 //	what is left is left unbuilt, exactly as the sequential walk's BUDGET
 //	REACHED path left it. `executed` receives per-category counts of items
 //	actually handed to GetGraphics (merged from per-thread partials after the
-//	join). Returns true when the deadline cut the queue short.
+//	join). `drained`, when given, receives one flag per item, set once that item's
+//	GetGraphics has returned; each flag is written by one thread only. Returns
+//	true when the deadline cut the queue short.
 static bool r5_warm_run(const xr_vector<R5WarmItem>& items, const CTimer& t, u32 budget_ms,
-                        u32 workers, u32 (&executed)[R5W_COUNT])
+                        u32 workers, u32 (&executed)[R5W_COUNT], xr_vector<u8>* drained = nullptr)
 {
 	if (items.empty())
 		return false;
@@ -454,6 +306,8 @@ static bool r5_warm_run(const xr_vector<R5WarmItem>& items, const CTimer& t, u32
 			const R5WarmItem& it = items[i];
 			PipelineManagerVK.GetGraphics(it.key, it.info);
 			++mine.n[it.category];
+			if (drained)
+				(*drained)[i] = 1;
 		}
 	};
 
@@ -692,13 +546,24 @@ static void r5_route_dynamic_leaf(dxRender_Visual* V, const R5WarmScopes& s, War
 //	costs key hashing only; keys name uid-stamped state/declaration objects that
 //	are never reused, so a stale entry can only suppress a warm, never mis-warm.
 static bool s_model_warm_armed = false;
-static R5WarmSeen* s_model_warm_seen = nullptr;
+static std::unique_ptr<R5WarmSeen> s_model_warm_seen;
+//	The PipelineManagerVK purge epoch the memo was built under: a purge destroys the
+//	pipelines the memo names as warm, so an advance forgets the memo.
+static u64 s_model_warm_purge_epoch = 0;
 
 static void r5_model_warm_arm(bool on)
 {
 	s_model_warm_armed = on;
 	if (!on)
-		xr_delete(s_model_warm_seen);
+		s_model_warm_seen.reset();
+}
+
+//	Forgets every key the per-model warm has marked. Called where the pipeline
+//	cache is purged or the device is destroyed (r5.cpp reset_begin, r5_stubs.cpp
+//	OnDeviceDestroy).
+void r5_model_warm_reset_seen()
+{
+	s_model_warm_seen.reset();
 }
 
 //	Builds, on the prewarm worker path, the pipelines a model created after the
@@ -709,7 +574,8 @@ static void r5_model_warm_arm(bool on)
 //	declaration that contradicts the VS is skipped and counted, never built.
 //	Main thread only (reads engine state like the walk does); the main thread
 //	waits for the drain, which on a warm VkPipelineCache is a cache-hit build per
-//	pipeline. r__vk_prewarm_ms is both the on/off switch and the per-call budget.
+//	pipeline. r__vk_prewarm_ms is the on/off switch; the per-call budget is that
+//	value capped at 16 ms (the call runs inside model_Create, in gameplay).
 //	Called by CRender::model_Create (r5.cpp) with the visual it just returned.
 void r5_prewarm_model(IRenderVisual* iv)
 {
@@ -725,8 +591,12 @@ void r5_prewarm_model(IRenderVisual* iv)
 	r5_collect_model_leaves((dxRender_Visual*)iv, leaves, 0);
 	if (leaves.empty())
 		return;
-	if (!s_model_warm_seen)
-		s_model_warm_seen = xr_new<R5WarmSeen>();
+	const u64 purge_epoch = PipelineManagerVK.PurgeEpoch();
+	if (!s_model_warm_seen || purge_epoch != s_model_warm_purge_epoch)
+	{
+		s_model_warm_seen = std::make_unique<R5WarmSeen>();
+		s_model_warm_purge_epoch = purge_epoch;
+	}
 
 	R5WarmQueue queue;
 	u32 skipped_decl = 0;
@@ -749,12 +619,19 @@ void r5_prewarm_model(IRenderVisual* iv)
 
 	CTimer t;
 	t.Start();
-	const u32 misses_before = PipelineManagerVK.misses;
+	const u32 builds_before = PipelineManagerVK.builds;
+	const u32 budget_ms = std::min<u32>(u32(r__vk_prewarm_ms), 16u);
+	xr_vector<u8> drained(queue.items.size(), 0);
 	u32 executed[R5W_COUNT] = {};
-	r5_warm_run(queue.items, t, u32(r__vk_prewarm_ms), std::min<u32>(8u, std::max<u32>(1u, CPU::ID.n_threads)),
-	            executed);
+	r5_warm_run(queue.items, t, budget_ms, std::min<u32>(8u, std::max<u32>(1u, CPU::ID.n_threads)), executed,
+	            &drained);
+	//	The walk marked every queued key; only the ones the drain built stay marked, so
+	//	an item the budget cut off is warmed when the next model needs it.
+	for (size_t i = 0; i < queue.items.size(); ++i)
+		if (!drained[i])
+			s_model_warm_seen->erase(queue.items[i].key);
 	//	Only a call that actually had something to compile is worth a line.
-	const u32 built = PipelineManagerVK.misses - misses_before;
+	const u32 built = PipelineManagerVK.builds - builds_before;
 	static volatile LONG s_lines = 0;
 	if (built && ::InterlockedIncrement(&s_lines) <= 64)
 		VkLog(ELogCategory::Pipeline, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
@@ -1044,7 +921,8 @@ void CRender::PrewarmPipelines()
 						SPass* P = E->passes[p]._get();
 						if (!P || !P->vs || P->vs->signature.empty())
 							continue;
-						if (const VK_VertexInput* in = r5_first_unfed_vs_input(P->vs->signature, pdecl->dcl_code.data()))
+						if (const VK_VertexInput* in =
+						        VK_VertexLayout::FirstUnfedInput(P->vs->signature, pdecl->dcl_code.data()))
 							VkLog(ELogCategory::Pipeline, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
 							    "VK prewarm: particle '%s' (shader '%s', texture '%s') VS '%s' input '%s' is not fed by the particle quad declaration",
 							    def->m_Name.c_str(), def->m_ShaderName.c_str(), def->m_TextureName.c_str(),

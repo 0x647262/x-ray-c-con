@@ -94,6 +94,7 @@
 //	business calling.
 #include "r5_stubs.h"
 #include "r5_corpus_shader.h"
+#include "r5_clamp.h" // r5_clamp_finite - NaN-safe scale clamps (AO / IL / SSR build)
 //	R4's light-volume meshes, byte-for-byte: r4_rendertarget_accum_point_geom
 //	/_spot_geom/_omnipart_geom feed these same three POD tables into
 //	dx10BufferUtils as production geometry, and draw_volume picks between them
@@ -4783,7 +4784,7 @@ void CRenderTarget::phase_frame_begin()
 	//	matches the visible sky.
 	const u32 lum_done = m_lum_cur ^ 1;
 	if (t_LUM_dest && rt_LUM_pool[lum_done] && rt_LUM_pool[lum_done]->pTexture)
-		t_LUM_dest->surface_set(rt_LUM_pool[lum_done]->pTexture->surface_get());
+		t_LUM_dest->surface_set(rt_LUM_pool[lum_done]->pTexture->surface_get_raw());
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -15313,7 +15314,7 @@ BOOL CRenderTarget::phase_ssfx_ao()
 	//	samples the full source - it multiplies the pre-divided coordinates back
 	//	out by ao_setup.x. Viewport and coordinates must move together: shrinking
 	//	one alone changes what the shader reads.
-	const float ScaleFactor = std::min(std::max(ps_ssfx_ao.x, 1.0f), 8.0f);
+	const float ScaleFactor = r5_clamp_finite(ps_ssfx_ao.x, 1.0f, 8.0f);
 	const float scale_X = float(Device.dwWidth) / ScaleFactor;
 	const float scale_Y = float(Device.dwHeight) / ScaleFactor;
 	r5_set_single_RT(rt_ssfx_temp->pRT, nullptr);
@@ -15537,7 +15538,7 @@ BOOL CRenderTarget::phase_ssfx_il()
 	//	both the rasterized viewport and the quad's coordinate range, and the
 	//	mounted body multiplies the range back out. ssfx_il_setup2 zeroed if
 	//	reflected - see this section's own header comment for that half.
-	const float ScaleFactor = std::min(std::max(ps_ssfx_il.x, 1.0f), 8.0f);
+	const float ScaleFactor = r5_clamp_finite(ps_ssfx_il.x, 1.0f, 8.0f);
 	const float scale_X = float(Device.dwWidth) / ScaleFactor;
 	const float scale_Y = float(Device.dwHeight) / ScaleFactor;
 	r5_set_single_RT(rt_ssfx_temp2->pRT, nullptr);
@@ -16503,7 +16504,7 @@ void CRenderTarget::phase_ssfx_ssr()
 	//	R4's scale for this arm, clamped as R4 clamps it. Armed unconditionally:
 	//	at the shipped default of 1 the override is the device extent and changes
 	//	nothing, which is why no branch guards it.
-	const float ScaleFactor = std::min(std::max(ps_ssfx_ssr.x, 1.0f), 2.0f);
+	const float ScaleFactor = r5_clamp_finite(ps_ssfx_ssr.x, 1.0f, 2.0f);
 	const float scale_X = float(Device.dwWidth) / ScaleFactor;
 	const float scale_Y = float(Device.dwHeight) / ScaleFactor;
 
