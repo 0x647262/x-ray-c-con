@@ -1307,9 +1307,11 @@ void VK_PipelineManager::NoteBuildTime(u64 t0_qpc, LPCSTR vs_name, LPCSTR ps_nam
 		const u64 freq = CPU::qpc_freq ? CPU::qpc_freq : 1;
 		const u64 us = ticks * 1000000ull / freq;
 		static volatile LONG s_spike_lines = 0;
-		if (us > 8000 && vs_name && ps_name && ::InterlockedIncrement(&s_spike_lines) <= 32)
+		//	ps_name is null for a depth-only (shadow) build: still a hitch worth naming.
+		if (us > 8000 && vs_name && ::InterlockedIncrement(&s_spike_lines) <= 32)
 			VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
-			    "VK pso spike: %.1f ms on the main thread, vs='%s' ps='%s'", double(us) / 1000.0, vs_name, ps_name);
+			    "VK pso spike: %.1f ms on the main thread, vs='%s' ps='%s'", double(us) / 1000.0, vs_name,
+			    ps_name ? ps_name : "<none>");
 	}
 	else
 		build_other_count.fetch_add(1, std::memory_order_relaxed);
