@@ -7983,6 +7983,8 @@ void CRender::render_scene_forward()
 		//	m_faded_portals drained here, at fade_render's own R4 slot, not
 		//	skipped along with the rest of this function.
 		fade_portals_render();
+		//	hidden objects redraw into the coverage targets whatever else is forward
+		r5_bus_mask_replay_forward();
 		return;
 	}
 	//	Only the strict-B2F half is depth-ordered, and that is R4's shape
@@ -8346,7 +8348,6 @@ void CRender::render_scene_forward()
 				r5_bus_mask_capture(f.hud ? R5_BUSMASK_FORWARD_HUD : R5_BUSMASK_FORWARD, f.v, f.e, f.xform, f.robj, 1.f,
 				                    f.fov, f.bus_tag);
 			}
-		r5_bus_mask_replay_forward();
 		if (hud_any)
 		{
 			CHudInitializer hud_xform(true);
@@ -8355,6 +8356,7 @@ void CRender::render_scene_forward()
 			rmNormal();
 		}
 	}
+	r5_bus_mask_replay_forward();
 	m_forward_count = (u32)m_forward.size();
 	m_forward.clear();
 }
@@ -10651,6 +10653,10 @@ void CRender::render_scene_dynamic()
 		set_Object();
 		++dyn_drawn;
 	}
+	//	Tagged objects the frame drew nowhere join the forward mask redraw (R4: the end of the
+	//	dynamic capture).
+	if (g_r5_bus_hidden)
+		r5_bus_mask_gather_hidden();
 	const u64 dyn_tc = RenderDebug::Enabled() ? CPU::QPC() : 0;
 	//	Fed unconditionally, matching render_scene_flat's own call above.
 	r5_hom_census_add(dyn_hom_tests, dyn_hom_rasters, dyn_occluded);
@@ -10785,6 +10791,9 @@ void CRender::render_scene_particles()
 		set_Object();
 	}
 	m_particles_draining = FALSE;
+
+	//	Shader bus object mask: the forward-class particles' tags into the particle target.
+	r5_bus_mask_replay_particles();
 
 	m_particles_forward.clear();
 
@@ -11308,6 +11317,15 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 	{
 		ShaderElement* E = rimp_select_sh_dynamic(V, distSQ);
 		const float ssa = V->vis.sphere.R * V->vis.sphere.R / distSQ;
+		//	An object the game does not draw goes to the shader bus object mask alone (R4's
+		//	bus_mask_only insert, after its SSA discard): listed for the coverage redraw, never drawn.
+		if (m_bus_mask_only)
+		{
+			if (E)
+				r5_bus_mask_hidden_add(V, E, *xform, val_pObject, calcLOD(ssa, V->vis.sphere.R), val_fCustomFOV,
+				                       val_busTag);
+			return;
+		}
 		//	3DSS (3D Shader Scopes) routing - R4's r__dsgraph_build.cpp switch
 		//	on SH->flags.iScopeLense, reached right after R4 selects its own
 		//	`sh` and BEFORE distortion/emissive/wallmark/ priority/strict-B2F
@@ -11568,6 +11586,12 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 					//	site.
 					if (!smap && !m_particles_draining && r5_bus_mask_wants(m_in_hud, val_busTag))
 						r5_bus_mask_capture(m_in_hud ? R5_BUSMASK_HUD : R5_BUSMASK_WORLD, V, E, *xform, val_pObject,
+						                    calcLOD(ssa, V->vis.sphere.R), val_fCustomFOV, val_busTag);
+					//	A forward-class particle (drained by render_scene_particles) redraws into the
+					//	particle target; a HUD particle takes no tag.
+					if (m_particles_draining && is_particle && r5_bus_mask_wants_particle(val_busTag) &&
+					    !V->dcast_ParticleCustom()->GetHudMode())
+						r5_bus_mask_capture(R5_BUSMASK_PARTICLE, V, E, *xform, val_pObject,
 						                    calcLOD(ssa, V->vis.sphere.R), val_fCustomFOV, val_busTag);
 					//	R4 files dynamic visuals into mapDynamicPasses per pass and
 					//	renders every pass bucket (r__dsgraph_build.cpp,

@@ -19,14 +19,21 @@
 #include "r5_bus_mask.h"
 #include "r5_rt_ops.h"
 #include "r5_rendertarget.h"
+#include "r5_sectors.h"
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/SH_RT.h"
 #include "../xrRender/FBasicVisual.h"
 #include "../xrRender/RenderDebug.h"
+#include "../xrRender/FVF.h"
+#include "../xrRender/blenders/Blender.h"
+#include "../xrRender/blenders/Blender_Recorder.h"
 #include "../xrRender/dxRenderDeviceRender.h" // DEV
 #include "../xrRenderVK/vkRenderTarget.h"     // RenderTargetsVK, FrameLoopVK
 #include "../xrRenderVK/vkState.h"
 #include "../xrRenderVK/vkLog.h"
+#include "../../Include/xrRender/Kinematics.h"
+#include "../../xrEngine/bone.h"
+#include "../../xrEngine/xr_object.h"
 #include "../../xrEngine/IRenderable.h"
 #include "../../xrEngine/shader_bus.h"
 
@@ -40,6 +47,8 @@ bool g_r5_bus_hud = false;
 u32 g_r5_bus_live = 0;
 u32 g_r5_bus_layer = 0;
 u32 g_r5_bus_forward = 0;
+u32 g_r5_bus_hidden = 0;
+bool g_r5_bus_particle = false;
 
 namespace
 {
@@ -71,23 +80,36 @@ const char* const k_target_names[t_count] = {
 // The mask pixel shader a pass draws with: the plain one, or for a mesh whose base alpha shapes its
 // silhouette the cutout (clips at the pass's alpha reference) or blend (drops fully transparent
 // texels) variant, which sample the pass's base texture.
+//
+// A particle draws with the particle variants, which run the particle's own pixel shader (soft
+// fade, clip, fog) and keep what it covers: an additive particle where it adds light, any other
+// where its alpha reaches half.
 enum mask_kind : u32
 {
 	mk_plain,
 	mk_cutout,
 	mk_blend,
+	mk_particle,
+	mk_particle_add,
+	mk_particle_alpha_add,
 	mk_count
 };
 
-const char* const k_mask_ps_names[mk_count] = {"bus_mask", "bus_mask_cutout", "bus_mask_blend"};
+const char* const k_mask_ps_names[mk_count] = {"bus_mask",          "bus_mask_cutout",       "bus_mask_blend",
+                                               "bus_mask_particle", "bus_mask_particle_add", "bus_mask_particle_alpha_add"};
 
 // The depth state of a mask draw. Opaque draws test EQUAL against the depth their colour draw
 // wrote; forward meshes keep the pass's own depth test over the scene depth; neither writes depth.
+// A hidden object's depth pass keeps the pass's own state but writes depth, tested LESSEQUAL.
 enum depth_mode : u32
 {
 	dm_equal,
-	dm_own
+	dm_own,
+	dm_write
 };
+
+// The most hidden tagged objects drawn into the mask per frame, the nearest kept.
+constexpr u32 k_hidden_max = 16;
 
 // The merged constant table of one (pass vertex-side shaders, mask pixel shader) pair. The
 // shaders are held so the pointers it is keyed on cannot be reused while the entry lives.
@@ -134,7 +156,25 @@ enum list_style : u32
 {
 	style_opaque,
 	style_opaque_first_pass,
-	style_forward
+	style_forward,
+	style_particle
+};
+
+// Compiles the hidden depth resolve over the stock screen space vertex shader, reading the position
+// target (R4's CBlender_bus_hidden_resolve, which is DX-only).
+class CBlender_bus_hidden_resolve : public IBlender
+{
+public:
+	virtual LPCSTR getComment() { return "INTERNAL: shader bus hidden depth resolve"; }
+	virtual BOOL canBeDetailed() { return FALSE; }
+	virtual BOOL canBeLMAPped() { return FALSE; }
+	virtual void Compile(CBlender_Compile& C)
+	{
+		IBlender::Compile(C);
+		C.r_Pass("stub_screen_space", "bus_hidden_resolve", FALSE, TRUE, TRUE);
+		C.r_dx10Texture("s_position", r2_RT_P);
+		C.r_End();
+	}
 };
 
 struct mask_state
@@ -174,12 +214,23 @@ struct mask_state
 	xr_vector<R5BusMaskDraw> forward;
 	xr_vector<R5BusMaskDraw> forward_hud;
 	xr_vector<R5BusMaskDraw> cam_list;
+	xr_vector<R5BusMaskDraw> particles;
+	// the leaves of the hidden tagged objects this frame and the screen rectangles (pixels) of those
+	// with a mesh leaf, where the scene depth is resolved
+	xr_vector<R5BusMaskDraw> hidden_list;
+	xr_vector<Fvector4> hidden_rects;
+	bool hidden_truncated = false;
+	// the hidden depth resolve and the quads it draws
+	ref_shader resolve;
+	ref_geom quad;
 
 	// -vkdebug counters, printed and reset about every 10 s
 	u32 stat_world = 0;
 	u32 stat_hud = 0;
 	u32 stat_forward = 0;
 	u32 stat_cam = 0;
+	u32 stat_particle = 0;
+	u32 stat_hidden = 0;
 	u32 stat_ids = 0;
 	u32 stat_layer = 0;
 	u32 stat_derived_new = 0;
@@ -189,7 +240,8 @@ mask_state g;
 
 // The state a mask draw uses over a pass's own: depth test EQUAL (or the pass's own) with no depth
 // write, no stencil, no alpha to coverage, and the blend factor as source over a zero destination.
-// Everything else, including the samplers, is the pass's.
+// The hidden depth pass (dm_write) instead keeps the pass's own blend and writes depth, LESSEQUAL;
+// nothing is attached for colour there. Everything else, including the samplers, is the pass's.
 vkState* derive_state(const vkState* src, depth_mode mode)
 {
 	SimulatorStates code;
@@ -198,9 +250,9 @@ vkState* derive_state(const vkState* src, depth_mode mode)
 	d->cull_mode = src->cull_mode;
 	d->scissor = src->scissor;
 
-	d->z_enable = src->z_enable;
-	d->z_write = FALSE;
-	d->z_func = mode == dm_equal ? D3DCMP_EQUAL : src->z_func;
+	d->z_enable = mode == dm_write ? TRUE : src->z_enable;
+	d->z_write = mode == dm_write ? TRUE : FALSE;
+	d->z_func = mode == dm_equal ? D3DCMP_EQUAL : mode == dm_write ? D3DCMP_LESSEQUAL : src->z_func;
 	d->stencil_enable = FALSE;
 	d->stencil_mask = src->stencil_mask;
 	d->stencil_writemask = src->stencil_writemask;
@@ -216,6 +268,19 @@ vkState* derive_state(const vkState* src, depth_mode mode)
 	d->alpha_ref = src->alpha_ref;
 
 	d->a2c = FALSE;
+	if (mode == dm_write)
+	{
+		d->blend_enable = src->blend_enable;
+		d->blend_src = src->blend_src;
+		d->blend_dst = src->blend_dst;
+		d->blend_op = src->blend_op;
+		d->blend_src_a = src->blend_src_a;
+		d->blend_dst_a = src->blend_dst_a;
+		d->blend_op_a = src->blend_op_a;
+		for (u32 i = 0; i < 4; ++i)
+			d->write_mask[i] = src->write_mask[i];
+		return d;
+	}
 	d->blend_enable = TRUE;
 	d->blend_src = D3DBLEND_BLENDFACTOR;
 	d->blend_dst = D3DBLEND_ZERO;
@@ -418,6 +483,14 @@ mask_kind mesh_kind(const SPass& P)
 	return cutout ? mk_cutout : blend ? mk_blend : mk_plain;
 }
 
+// The mask pixel shader of a particle pass: where it adds light (additive by one or by source alpha),
+// else where its alpha reaches half.
+mask_kind particle_kind(const SPass& P)
+{
+	const u8 add = P.state->bus_add_source;
+	return add == SState::bus_add_one ? mk_particle_add : add == SState::bus_add_alpha ? mk_particle_alpha_add : mk_particle;
+}
+
 // What a record writes in a walk of a list of this style. A forward mesh keeps the bits that reach
 // forward meshes, and an additive glow writes nothing.
 u32 record_value(const R5BusMaskDraw& d, list_style style, walk_kind walk, u32 layer)
@@ -493,8 +566,9 @@ void run_walk(const xr_vector<R5BusMaskDraw>& list, list_style style, walk_kind 
 				continue;
 			// world before element, as at the colour draw
 			RCache.set_xform_world(d.xform);
-			const mask_kind kind = style == style_forward ? mesh_kind(*P) : mk_plain;
-			if (!bind_pass(*P, kind, style == style_forward ? dm_own : dm_equal))
+			const mask_kind kind = style == style_forward ? mesh_kind(*P) : style == style_particle ? particle_kind(*P) : mk_plain;
+			const bool own = style == style_forward || style == style_particle;
+			if (!bind_pass(*P, kind, own ? dm_own : dm_equal))
 				continue;
 			RCache.bus_object.apply(d.obj);
 			RImplementation.set_LOD(d.lod);
@@ -545,16 +619,210 @@ void replay_opaque(xr_vector<R5BusMaskDraw>& list, list_style style, bool world_
 	list.clear();
 }
 
-// Redraws a forward mesh list into the coverage targets and drops it: the tag walk, then the id walk
-// and the layer walk when those targets exist.
-void replay_forward(xr_vector<R5BusMaskDraw>& list)
+// Stages one colour target alone with the given depth (null for none) for the next draws.
+void stage_target(CRT* target, ID3DDepthStencilView* zb)
+{
+	RCache.set_RT(target ? target->pRT : nullptr, 0);
+	for (u32 i = 1; i < 4; ++i)
+		RCache.set_RT(nullptr, i);
+	RCache.set_ZB(zb);
+	RCache.bus_object.redraw = true;
+}
+
+// A hidden leaf whose own shader sets its coverage through the depth draw: it tests and writes depth
+// and does not blend, and is not an additive glow (R4's bus_hidden_writes_depth).
+bool hidden_writes_depth(const SPass& P)
+{
+	return P.state->bus_zwrite && !P.state->bus_alpha_blend && !P.state->bus_additive;
+}
+
+// The model space box of a visual in its current pose, a skeleton's from its visible bones as the
+// engine builds it (R4's bus_hidden_box).
+Fbox3 hidden_box(dxRender_Visual* V)
+{
+	IKinematics* K = V->dcast_PKinematics();
+	if (!K)
+		return V->vis.box;
+	Fbox3 box;
+	box.invalidate();
+	bool any = false;
+	for (u16 b = 0; b < K->LL_BoneCount(); ++b)
+	{
+		if (!K->LL_GetBoneVisible(b))
+			continue;
+		const Fobb& obb = K->GetBoneData(b).get_obb();
+		Fmatrix to_box, X;
+		obb.xform_get(to_box);
+		X.mul_43(K->LL_GetTransform(b), to_box);
+		const Fvector& s = obb.m_halfsize;
+		for (int i = 0; i < 8; ++i)
+		{
+			Fvector a, p;
+			a.set((i & 1) ? s.x : -s.x, (i & 2) ? s.y : -s.y, (i & 4) ? s.z : -s.z);
+			X.transform_tiny(p, a);
+			box.modify(p);
+		}
+		any = true;
+	}
+	return any ? box : V->vis.box;
+}
+
+// The screen rectangle in pixels a world box covers, the whole viewport when the box reaches past
+// the near plane (R4's bus_hidden_rect).
+Fvector4 hidden_rect(const Fbox3& box)
+{
+	const float w = float(Device.dwWidth);
+	const float h = float(Device.dwHeight);
+	Fvector4 r = {w, h, 0.f, 0.f};
+	for (int i = 0; i < 8; ++i)
+	{
+		Fvector p;
+		box.getpoint(i, p);
+		const Fvector4 v = {p.x, p.y, p.z, 1.f};
+		Fvector4 c;
+		Device.mFullTransform.transform(c, v);
+		if (c.z < 0.f)
+			return {0.f, 0.f, w, h};
+		const float x = (c.x / c.w + 1.f) * 0.5f * w;
+		const float y = (1.f - c.y / c.w) * 0.5f * h;
+		r.set(_min(r.x, x), _min(r.y, y), _max(r.z, x), _max(r.w, y));
+	}
+	return {_max(floorf(r.x), 0.f), _max(floorf(r.y), 0.f), _min(ceilf(r.z), w), _min(ceilf(r.w), h)};
+}
+
+// The scene depth into the hidden depth inside the rectangles, the near plane (0) elsewhere: one
+// quad per rectangle, or their bounding rectangle when it covers less than their sum. Zero colour
+// attachments; the pixel shader writes the depth. False when the resolve could not be made.
+bool hidden_resolve()
+{
+	if (!g.resolve)
+	{
+		CBlender_bus_hidden_resolve blender;
+		g.resolve.create(&blender, "bus_hidden_resolve");
+	}
+	if (!g.quad)
+	{
+		g.quad.create(FVF::F_TL, RCache.Vertex.Buffer(), RCache.QuadIB);
+		if (!g.quad || g.quad->vb_stride != sizeof(FVF::TL))
+		{
+			g.quad.destroy();
+			return false;
+		}
+	}
+	ShaderElement* e = g.resolve ? g.resolve->E[0]._get() : nullptr;
+	if (!e || e->passes.empty() || !e->passes[0] || !e->passes[0]->ps || e->passes[0]->ps->vk_compile_failed)
+		return false;
+
+	const xr_vector<Fvector4>& rects = g.hidden_rects;
+	Fvector4 all = rects[0];
+	float sum = 0.f;
+	for (const Fvector4& r : rects)
+	{
+		all.set(_min(all.x, r.x), _min(all.y, r.y), _max(all.z, r.z), _max(all.w, r.w));
+		sum += (r.z - r.x) * (r.w - r.y);
+	}
+	const bool one = (all.z - all.x) * (all.w - all.y) <= sum;
+	const u32 quads = one ? 1 : u32(rects.size());
+	const float sw = float(Device.dwWidth);
+	const float sh = float(Device.dwHeight);
+	u32 offset = 0;
+	FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(quads * 4, g.quad->vb_stride, offset);
+	for (u32 i = 0; i < quads; ++i)
+	{
+		const Fvector4& r = one ? all : rects[i];
+		pv->set(r.x, r.w, EPS_S, 1.0f, 0, r.x / sw, r.w / sh); pv++;
+		pv->set(r.x, r.y, EPS_S, 1.0f, 0, r.x / sw, r.y / sh); pv++;
+		pv->set(r.z, r.w, EPS_S, 1.0f, 0, r.z / sw, r.w / sh); pv++;
+		pv->set(r.z, r.y, EPS_S, 1.0f, 0, r.z / sw, r.y / sh); pv++;
+	}
+	RCache.Vertex.Unlock(quads * 4, g.quad->vb_stride);
+
+	// depth only: the hidden depth opens cleared to 0, forced open so the clear is not skipped
+	RenderScopeVK.ClearDepthNextOpen("shader bus hidden depth", 0.f);
+	stage_target(nullptr, g.hidden_depth->pZRT);
+	RCache.set_RT_apply();
+	RCache.set_Element(e, 0);
+	RCache.set_ZFunc(D3DCMP_ALWAYS);
+	RCache.set_Stencil(FALSE);
+	RCache.set_CullMode(CULL_NONE);
+	RCache.set_Geometry(g.quad);
+	RCache.Render(D3DPT_TRIANGLELIST, offset, 0, quads * 4, 0, quads * 2);
+	return true;
+}
+
+// The hidden leaves of this walk that write depth, with their own elements into the hidden depth and
+// no colour target.
+void hidden_depth_pass(walk_kind walk, u32 layer)
+{
+	stage_target(nullptr, g.hidden_depth->pZRT);
+	u32 draws = 0;
+	for (const R5BusMaskDraw& d : g.hidden_list)
+	{
+		SPass* P = d.e->passes.empty() ? nullptr : d.e->passes[0]._get();
+		if (!P || !P->vs || !P->ps || !P->state || !P->state->state || !hidden_writes_depth(*P) ||
+		    !walk_value(d.obj, d.tag, walk, layer))
+			continue;
+		RCache.set_xform_world(d.xform);
+		RCache.set_Element(d.e, 0);
+		RCache.set_States(derived_state(*P, mk_plain, dm_write));
+		RCache.bus_object.apply(d.obj);
+		RImplementation.set_LOD(d.lod);
+		d.v->Render(d.lod);
+		++draws;
+	}
+	g.stat_hidden += draws;
+}
+
+// The hidden leaves into a colour target over the hidden depth: a leaf that writes depth draws where it
+// is nearest, one that does not keeps its own depth test.
+void hidden_redraw(walk_kind walk, u32 layer, CRT* target)
+{
+	stage_target(target, g.hidden_depth->pZRT);
+	u32 last = 0;
+	for (const R5BusMaskDraw& d : g.hidden_list)
+	{
+		SPass* P = d.e->passes.empty() ? nullptr : d.e->passes[0]._get();
+		if (!P || !P->vs || !P->ps || !P->state || P->state->bus_additive)
+			continue;
+		const u32 value = walk_value(d.obj, d.tag, walk, layer);
+		if (!value)
+			continue;
+		if (value != last)
+		{
+			const float f = float(value) * k_tag_scale;
+			const float rgba[4] = {f, f, f, f};
+			r5_set_blend_constants(rgba);
+			last = value;
+		}
+		RCache.set_xform_world(d.xform);
+		const bool writes = hidden_writes_depth(*P);
+		if (!bind_pass(*P, writes ? mk_plain : mesh_kind(*P), writes ? dm_equal : dm_own))
+			continue;
+		RCache.bus_object.apply(d.obj);
+		RImplementation.set_LOD(d.lod);
+		d.v->Render(d.lod);
+		++g.stat_hidden;
+	}
+}
+
+// Redraws a forward mesh list and, for the world list, the hidden objects into the coverage targets
+// and drops them: the tag walk, then the id walk and the layer walk when those targets exist (R4's
+// r_dsgraph_render_bus_forward).
+void replay_forward(xr_vector<R5BusMaskDraw>& list, bool with_hidden)
 {
 	bool meshes = false;
 	for (const R5BusMaskDraw& d : list)
 		meshes = meshes || record_value(d, style_forward, walk_tag, 0) != 0;
-	if (!meshes || !replay_possible() || !g.rt[t_cover] || !g.rt[t_cover]->pRT || !g.ps[mk_plain])
+	const bool hidden = with_hidden && !g.hidden_list.empty() && !g.hidden_rects.empty() && g.hidden_depth &&
+	    g.hidden_depth->pZRT;
+	if (!(meshes || hidden) || !replay_possible() || !g.rt[t_cover] || !g.rt[t_cover]->pRT || !g.ps[mk_plain])
 	{
 		list.clear();
+		if (with_hidden)
+		{
+			g.hidden_list.clear();
+			g.hidden_rects.clear();
+		}
 		return;
 	}
 
@@ -563,15 +831,63 @@ void replay_forward(xr_vector<R5BusMaskDraw>& list)
 	if (g.exist & ~g.cleared)
 		clear_targets(g.exist & ~g.cleared);
 
+	bool resolved = hidden;
+
 	run_walk(list, style_forward, walk_tag, g.rt[t_cover]._get(), true, 0, g.stat_forward);
+	if (hidden)
+	{
+		resolved = hidden_resolve();
+		if (resolved)
+		{
+			hidden_depth_pass(walk_tag, 0);
+			hidden_redraw(walk_tag, 0, g.rt[t_cover]._get());
+		}
+	}
 	if (g.rt[t_cover_ids])
+	{
 		run_walk(list, style_forward, walk_id, g.rt[t_cover_ids]._get(), true, 0, g.stat_forward);
+		if (resolved)
+			hidden_redraw(walk_id, 0, g.rt[t_cover_ids]._get());
+	}
 	if (g_r5_bus_layer && g.rt[t_cover_layer])
-		run_walk(list, style_forward, walk_layer, g.rt[t_cover_layer]._get(), false, g_r5_bus_layer,
-		         g.stat_forward);
+	{
+		run_walk(list, style_forward, walk_layer, g.rt[t_cover_layer]._get(), false, g_r5_bus_layer, g.stat_forward);
+		// hidden leaves on the layer cover through walls, so their depth starts empty
+		if (resolved)
+		{
+			RenderScopeVK.ClearDepthNextOpen("shader bus hidden depth", 1.f);
+			stage_target(nullptr, g.hidden_depth->pZRT);
+			RCache.set_RT_apply();
+			hidden_depth_pass(walk_layer, g_r5_bus_layer);
+			hidden_redraw(walk_layer, g_r5_bus_layer, g.rt[t_cover_layer]._get());
+		}
+	}
 
 	replay_end();
 	list.clear();
+	if (with_hidden)
+	{
+		g.hidden_list.clear();
+		g.hidden_rects.clear();
+	}
+}
+
+// Redraws the forward-class particles into the particle target, each with its own depth test over
+// the scene depth, and drops them.
+void replay_particles()
+{
+	if (!replay_possible() || !g.rt[t_particle] || !g.rt[t_particle]->pRT || !g.ps[mk_particle])
+	{
+		g.particles.clear();
+		return;
+	}
+	R5StagedTargets staged("shader bus mask", "shader bus mask restore");
+	staged.mark_touched();
+	if (g.exist & ~g.cleared)
+		clear_targets(g.exist & ~g.cleared);
+	run_walk(g.particles, style_particle, walk_tag, g.rt[t_particle]._get(), true, 0, g.stat_particle);
+	replay_end();
+	g.particles.clear();
 }
 
 // Drops everything the mask owns; `lanes_off` also tells the shader bus no target holds this
@@ -598,6 +914,11 @@ void teardown(bool lanes_off)
 	g.forward.clear();
 	g.forward_hud.clear();
 	g.cam_list.clear();
+	g.particles.clear();
+	g.hidden_list.clear();
+	g.hidden_rects.clear();
+	g.resolve = ref_shader();
+	g.quad.destroy();
 	g.exist = 0;
 	g.cleared = 0;
 	g.live = g.layer = g.hidden = g.forward = 0;
@@ -611,6 +932,8 @@ void teardown(bool lanes_off)
 	g_r5_bus_live = 0;
 	g_r5_bus_layer = 0;
 	g_r5_bus_forward = 0;
+	g_r5_bus_hidden = 0;
+	g_r5_bus_particle = false;
 }
 } // namespace
 
@@ -689,11 +1012,13 @@ void r5_bus_mask_update()
 	const bool need_hidden = need_cover && hidden;
 
 	// the variants that mask by base alpha are for forward and hidden meshes, which the coverage
-	// targets hold
-	if (need_cover)
-		for (u32 k = mk_cutout; k < mk_count; ++k)
-			if (!g.ps[k])
-				g.ps[k] = DEV->_CreatePS(k_mask_ps_names[k]);
+	// targets hold; the particle variants for the particle target
+	for (u32 k = mk_cutout; k < mk_count; ++k)
+	{
+		const bool particle = k >= mk_particle;
+		if ((particle ? need_particle : need_cover) && !g.ps[k])
+			g.ps[k] = DEV->_CreatePS(k_mask_ps_names[k]);
+	}
 
 	u32 created = 0;
 	created |= want_target(t_mask, need_mask);
@@ -753,11 +1078,12 @@ void r5_bus_mask_update()
 			g.stat_next_log = Device.dwTimeGlobal + 10000;
 			if (g.exist)
 				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-				    "VK bus mask: world %u draws, hud %u, cam %u, forward %u, ids %u, layer %u (pso new %u)",
-				    g.stat_world, g.stat_hud, g.stat_cam, g.stat_forward, g.stat_ids, g.stat_layer,
-				    g.stat_derived_new);
-			g.stat_world = g.stat_hud = g.stat_cam = g.stat_forward = g.stat_ids = g.stat_layer =
-			    g.stat_derived_new = 0;
+				    "VK bus mask: world %u draws, hud %u, cam %u, forward %u, particles %u, hidden %u, ids %u, layer %u "
+				    "(pso new %u)",
+				    g.stat_world, g.stat_hud, g.stat_cam, g.stat_forward, g.stat_particle, g.stat_hidden, g.stat_ids,
+				    g.stat_layer, g.stat_derived_new);
+			g.stat_world = g.stat_hud = g.stat_cam = g.stat_forward = g.stat_particle = g.stat_hidden = g.stat_ids =
+			    g.stat_layer = g.stat_derived_new = 0;
 		}
 	}
 }
@@ -771,11 +1097,16 @@ void r5_bus_mask_frame(bool svp_frame)
 	g.forward.clear();
 	g.forward_hud.clear();
 	g.cam_list.clear();
+	g.particles.clear();
+	g.hidden_list.clear();
+	g.hidden_rects.clear();
 	g_r5_bus_live = g.live;
 	g_r5_bus_hud = g.hud && !svp_frame;
 	g_r5_bus_mask_on = g.live != 0 && !svp_frame;
 	g_r5_bus_layer = g_r5_bus_mask_on ? g.layer : 0;
 	g_r5_bus_forward = g_r5_bus_mask_on ? g.forward : 0;
+	g_r5_bus_hidden = g_r5_bus_mask_on && g.hidden_depth ? g.hidden : 0;
+	g_r5_bus_particle = g_r5_bus_mask_on && g.rt[t_particle];
 }
 
 u32 r5_bus_mask_tag(const IRenderable* object)
@@ -801,8 +1132,106 @@ void r5_bus_mask_capture(R5BusMaskList list, dxRender_Visual* v, ShaderElement* 
 	d.lod = lod;
 	d.fov = fov;
 	d.tag = tag;
-	xr_vector<R5BusMaskDraw>* lists[] = {&g.world, &g.hud_list, &g.forward, &g.forward_hud, &g.cam_list};
+	xr_vector<R5BusMaskDraw>* lists[] = {&g.world, &g.hud_list, &g.forward, &g.forward_hud, &g.cam_list, &g.particles};
 	lists[list]->push_back(d);
+}
+
+void r5_bus_mask_hidden_add(dxRender_Visual* v, ShaderElement* e, const Fmatrix& xform, IRenderable* obj, float lod,
+                            float fov, u32 tag)
+{
+	if (v->dcast_ParticleCustom())
+	{
+		r5_bus_mask_capture(R5_BUSMASK_PARTICLE, v, e, xform, obj, lod, fov, tag);
+		return;
+	}
+	R5BusMaskDraw d;
+	d.v = v;
+	d.e = e;
+	d.obj = obj;
+	d.xform = xform;
+	d.lod = lod;
+	d.fov = fov;
+	d.tag = tag;
+	g.hidden_list.push_back(d);
+}
+
+void r5_bus_mask_gather_hidden()
+{
+	static xr_vector<IRenderable*> holders;
+	static xr_vector<std::pair<float, CObject*>> found;
+	g.hidden_list.clear();
+	g.hidden_rects.clear();
+	ShaderBus::mask_holders(g_r5_bus_hidden, holders);
+	found.clear();
+	for (IRenderable* r : holders)
+	{
+		CObject* O = r->dcast_CObject();
+		ISpatial* S = r->SpatialComponent.get();
+		dxRender_Visual* V = (dxRender_Visual*)r->renderable.visual;
+		// an object its parent draws, one drawn this frame, or one outside the spatial database is no hidden object
+		if (!O || !S || O->H_Parent() || !V || !S->spatial.node_ptr || V->vis.hom_frame == Device.dwFrame)
+			continue;
+		if (!(S->spatial.type & STYPE_RENDERABLE))
+			S->spatial_updatesector();
+		CSector_R5* sector = static_cast<CSector_R5*>(S->spatial.sector);
+		if (!sector)
+			continue;
+		const xr_vector<CFrustum>* reached = RImplementation.m_camera_sector_frustums.frustums_of(sector);
+		if (!reached)
+			continue;
+		bool seen = false;
+		for (const CFrustum& frustum : *reached)
+			if (frustum.testSphere_dirty(S->spatial.sphere.P, S->spatial.sphere.R))
+			{
+				seen = true;
+				break;
+			}
+		if (!seen)
+			continue;
+		// occlusion is asked directly: hom_dynamic_visible answers visible while the dynamic HOM flag is
+		// off, and an occluded hidden object has no mask to draw. An object on the layer draws through walls.
+		if (!(r->renderable.bus_mask & g_r5_bus_hidden & g_r5_bus_layer) && !RImplementation.HOM.visible(S->spatial.sphere))
+			continue;
+		found.emplace_back(Device.vCameraPosition.distance_to_sqr(S->spatial.sphere.P), O);
+	}
+	if (found.empty())
+		return;
+
+	std::sort(found.begin(), found.end(),
+	          [](const std::pair<float, CObject*>& a, const std::pair<float, CObject*>& b) { return a.first < b.first; });
+	if (found.size() > k_hidden_max)
+	{
+		if (!g.hidden_truncated)
+			Msg("! [SHADER-BUS] more than %u hidden tagged objects in view, the farthest draw no mask", k_hidden_max);
+		g.hidden_truncated = true;
+		found.resize(k_hidden_max);
+	}
+	// far to near, as R4 lists them
+	for (auto it = found.rbegin(); it != found.rend(); ++it)
+	{
+		CObject* O = it->second;
+		dxRender_Visual* V = (dxRender_Visual*)O->renderable.visual;
+		RImplementation.set_Object(O);
+		RImplementation.val_busTag &= g_r5_bus_hidden;
+		Fmatrix xform = O->renderable.xform;
+		const size_t listed = g.hidden_list.size();
+		RImplementation.m_bus_mask_only = TRUE;
+		RImplementation.add_Dynamic(O->renderable.visual, &xform);
+		RImplementation.m_bus_mask_only = FALSE;
+		// the rectangle of the current pose, for an object whose insert listed a mesh leaf
+		if (g.hidden_list.size() > listed)
+		{
+			Fbox3 box = hidden_box(V);
+			box.xform(xform);
+			const Fvector4 rect = hidden_rect(box);
+			if (rect.x < rect.z && rect.y < rect.w)
+				g.hidden_rects.push_back(rect);
+		}
+		// stamped as drawn and made a crow, so the game updates it like a seen object at any range
+		V->vis.hom_frame = Device.dwFrame;
+		O->MakeMeCrow();
+	}
+	RImplementation.set_Object();
 }
 
 void r5_bus_mask_replay_world()
@@ -825,14 +1254,20 @@ void r5_bus_mask_replay_cam()
 
 void r5_bus_mask_replay_forward()
 {
-	if (!g.forward.empty())
-		replay_forward(g.forward);
+	if (!g.forward.empty() || !g.hidden_list.empty())
+		replay_forward(g.forward, true);
 }
 
 void r5_bus_mask_replay_forward_hud()
 {
 	if (!g.forward_hud.empty())
-		replay_forward(g.forward_hud);
+		replay_forward(g.forward_hud, false);
+}
+
+void r5_bus_mask_replay_particles()
+{
+	if (!g.particles.empty())
+		replay_particles();
 }
 
 void r5_bus_mask_flush()

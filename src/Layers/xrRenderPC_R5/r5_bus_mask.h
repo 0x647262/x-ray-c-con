@@ -37,6 +37,8 @@ extern bool g_r5_bus_hud;     // HUD draws redraw into the mask: the HUD lane is
 extern u32 g_r5_bus_live;     // mask bits live this frame, what set_Object stamps
 extern u32 g_r5_bus_layer;    // the layer bits among them, 0 while no layer target exists
 extern u32 g_r5_bus_forward;  // the bits that also reach forward and sorted meshes, 0 while no coverage target exists
+extern u32 g_r5_bus_hidden;   // the bits that also reach objects the game does not draw, 0 while no coverage target exists
+extern bool g_r5_bus_particle; // forward particles redraw into the particle target: it exists and the world mask runs
 
 // The record lists a draw is filed in; each replays at its own site and projection.
 enum R5BusMaskList : u32
@@ -45,7 +47,8 @@ enum R5BusMaskList : u32
 	R5_BUSMASK_HUD,          // opaque HUD draws, replayed inside the HUD bracket
 	R5_BUSMASK_FORWARD,      // forward and sorted world meshes, replayed at the end of render_scene_forward
 	R5_BUSMASK_FORWARD_HUD,  // forward HUD meshes, replayed under the HUD projection
-	R5_BUSMASK_CAM           // opaque cam-attached draws, replayed into the mask target under the cam projection
+	R5_BUSMASK_CAM,          // opaque cam-attached draws, replayed into the mask target under the cam projection
+	R5_BUSMASK_PARTICLE      // forward-class particles, replayed at the end of render_scene_particles
 };
 
 // One recorded draw. The matrix is copied: the caller's lives on its stack.
@@ -74,6 +77,12 @@ inline bool r5_bus_mask_wants(bool hud, u32 tag)
 inline bool r5_bus_mask_wants_forward(u32 tag)
 {
 	return (tag & g_r5_bus_forward) != 0;
+}
+
+// True when a forward-class particle with this tag is to be recorded.
+inline bool r5_bus_mask_wants_particle(u32 tag)
+{
+	return tag && g_r5_bus_particle;
 }
 
 // True while the world mask runs: tagged skeletons need their bones for the mask (R4's
@@ -123,10 +132,28 @@ void r5_bus_mask_replay_world();
 // frame's one clear is taken by whichever replay or flush comes first.
 void r5_bus_mask_replay_hud();
 
-// Redraws the forward and sorted world meshes into the coverage targets (tag, id and layer walks)
-// and drops them. Own depth test against the scene depth, depth write off; additive passes draw
-// nothing, cutout and blended passes mask by their base texture's alpha.
+// Lists the tagged objects of the hidden bits the frame drew nowhere (the 16 nearest in view), and
+// draws their leaves through add_Dynamic with m_bus_mask_only, which files them with
+// r5_bus_mask_hidden_add. Once per frame at the end of the dynamic walk, while g_r5_bus_hidden is set.
+// Stamps each as drawn and makes it a crow, so the game updates it like a seen object at any range.
+void r5_bus_mask_gather_hidden();
+
+// One leaf of a hidden object, from add_Dynamic's m_bus_mask_only arm. Particles go to the particle
+// records, meshes to the hidden list the forward replay draws.
+void r5_bus_mask_hidden_add(dxRender_Visual* v, ShaderElement* e, const Fmatrix& xform, IRenderable* obj, float lod,
+                            float fov, u32 tag);
+
+// Redraws the forward and sorted world meshes and the hidden objects into the coverage targets (tag,
+// id and layer walks) and drops them. Own depth test against the scene depth, depth write off;
+// additive passes draw nothing, cutout and blended passes mask by their base texture's alpha. A
+// hidden leaf is drawn over a depth of its own: the scene depth inside its screen rectangle, and
+// its own depth where it writes any.
 void r5_bus_mask_replay_forward();
+
+// Redraws the forward-class particles into the particle target and drops them, at the end of
+// render_scene_particles. Particles keep their own depth test and pick the mask pixel shader by
+// their blend, with RCache.bus_object.redraw set so they keep the smoothing the colour draw left.
+void r5_bus_mask_replay_particles();
 
 // The same for forward HUD meshes. Inside the HUD projection (CHudInitializer and rmNear applied).
 void r5_bus_mask_replay_forward_hud();

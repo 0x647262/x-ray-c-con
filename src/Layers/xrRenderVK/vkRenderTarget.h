@@ -639,7 +639,15 @@ public:
 	// Depth-only counterpart, for a phase that genuinely wants the depth buffer
 	// reset at scope open. Separate because the overwhelming majority of phases
 	// want their colour target cleared and the scene depth left alone.
-	void ClearDepthNextOpen(LPCSTR who) { m_clear_depth_next = TRUE; m_clear_armed_by = who; }
+	// `value` is the depth the next open clears to; 1.0 (the default) is what every phase wants but
+	// the shader bus hidden-object depth, which starts at 0 ("the near plane elsewhere"). One-shot,
+	// consumed and reset to 1.0 with the clear itself.
+	void ClearDepthNextOpen(LPCSTR who, float value = 1.f)
+	{
+		m_clear_depth_next = TRUE;
+		m_clear_depth_value = value;
+		m_clear_armed_by = who;
+	}
 
 	BOOL IsOpen() const { return m_open; }
 
@@ -939,6 +947,7 @@ private:
 	u32 m_color_clear_opens = 0;
 	VkImageView m_last_color_clear_view = VK_NULL_HANDLE;
 	BOOL m_clear_depth_next = FALSE;
+	float m_clear_depth_value = 1.f;
 	BOOL m_use_color_mask = FALSE;
 	u32 m_color_clear_mask = 0;
 	u32 m_generation = 0;

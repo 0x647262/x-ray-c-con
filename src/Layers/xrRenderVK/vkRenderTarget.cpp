@@ -2510,7 +2510,7 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 		//	anyway.
 		depth.loadOp = m_clear_depth_next ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
 		//	Depth clears to 1.0 against a LESSEQUAL test; stencil starts at 0.
-		depth.clearValue.depthStencil = {1.f, 0};
+		depth.clearValue.depthStencil = {m_clear_depth_value, 0};
 		depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 		//	Same resolve wiring as the colour loop above, on the struct that
 		//	pStencilAttachment below reuses - Create()'s probe already
@@ -2574,6 +2574,7 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 	//	that visible when it happens.
 	m_clear_next = FALSE;
 	m_clear_depth_next = FALSE;
+	m_clear_depth_value = 1.f;
 	m_use_color_mask = FALSE;
 	m_color_clear_mask = 0;
 	m_clear_value[0] = m_clear_value[1] = m_clear_value[2] = m_clear_value[3] = 0.f;
