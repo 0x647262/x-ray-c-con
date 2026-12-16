@@ -85,15 +85,23 @@ struct VK_SamplerBind
 };
 
 // One buffer resource (StructuredBuffer / RWStructuredBuffer / Buffer<T> /
-// RWBuffer<T>) a constant table declares, resolved once. Unlike VK_SamplerBind
-// it names no engine resource index: the engine has no buffer binder, so these
-// exist only so the draw/dispatch path can write SOMETHING valid into every
-// declared buffer binding (a dummy zeroed buffer) instead of leaving a pushed
-// descriptor unwritten (VUID-vkCmdDraw-None-08114). One entry per distinct
-// Set-0 binding.
+// RWBuffer<T>) a constant table declares, resolved once. Every declared buffer
+// binding must be written (VUID-vkCmdDraw-None-08114), so the draw/dispatch
+// path writes either a live shader bus texel buffer view (vk_set_texel_buffer_resolver,
+// vkDraw.h) or HWVK's dummy zeroed buffer. The engine resource index is kept
+// (index, stage, slot, uav) so the resolver can find the CTexture alias a
+// blender bound at that slot ($user$busbuf_<id> / $user$busbufu_<id>) as well as
+// the declaring name. One entry per distinct Set-0 binding.
 struct VK_BufferBind
 {
-	shared_str name;    // diagnostics
+	shared_str name;    // diagnostics, and the name-driven bus lane lookup (bus_<id>)
+	u16 index = u16(-1); // engine resource index, as the blender bound it (R_constant::samp.index)
+	u8 stage = 0;       // R5_SamplerStage of that index (vkState.h)
+	u8 slot = 0;        // slot within the stage window, < R5_VK_SHIFT_SPAN
+	bool uav = false;   // the index sits in the u# window (RWBuffer / RWStructuredBuffer)
+	//	Channels the declaration names (R_constant::components): 1 for a
+	//	RWBuffer<uint>/<float>, 4 for the 4-wide types; a structured buffer reports 1.
+	u8 components = 0;
 	u32 binding = 0;    // shifted SPIR-V binding, as reflection numbered it
 	VkDescriptorType type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
 	//	Texel buffers only: the element's numeric class as reflected

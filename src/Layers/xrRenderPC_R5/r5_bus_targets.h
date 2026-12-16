@@ -28,6 +28,6 @@ CRT* r5_bus_target_rt(const shared_str& id, bool prev);
 // a second viewport frame. Closes any open rendering scope (the copy is a transfer).
 void r5_bus_target_rotate(const shared_str& id);
 
-// Moves on every clear of the target, 0 for an unknown id. A pass compares it to restart its
-// pass_time counters.
+// Moves on every clear of the target or create of the buffer lane (r5_bus_buffers.h), 0 for an
+// unknown id. A pass compares it to restart its pass_time counters.
 u32 r5_bus_target_clears(const shared_str& id);

@@ -451,6 +451,21 @@ public:
 	// pixel-shader HDAO kernel rather than create the storage image.
 	BOOL has_storage_ext_formats = FALSE;
 
+	// Texel-buffer format features for the shader bus buffer lanes
+	// (r5_bus_buffers.cpp), probed from VkFormatProperties::bufferFeatures at
+	// device creation. The Vulkan core guarantees most of these, but the bus
+	// asks the device rather than assuming, and refuses its buffer lanes
+	// cleanly when a feature is missing.
+	//   has_bus_texel_srv:    UNIFORM_TEXEL_BUFFER on R32G32B32A32_SFLOAT and
+	//                         R32G32B32A32_UINT (Buffer<float4> / Buffer<uint4>).
+	//   has_bus_texel_uav:    STORAGE_TEXEL_BUFFER on those two and on R32_UINT
+	//                         (RWBuffer<float4> / RWBuffer<uint4> / RWBuffer<uint>).
+	//   has_bus_texel_atomic: STORAGE_TEXEL_BUFFER_ATOMIC on R32_UINT
+	//                         (InterlockedAdd on a RWBuffer<uint>).
+	BOOL has_bus_texel_srv = FALSE;
+	BOOL has_bus_texel_uav = FALSE;
+	BOOL has_bus_texel_atomic = FALSE;
+
 	// shaderStorageImageReadWithoutFormat / shaderStorageImageWriteWithoutFormat,
 	// probed and enabled alongside the two above. A mounted compute kernel that
 	// declares RWTexture2D<...> without a [[vk::image_format]] attribute
@@ -1384,6 +1399,14 @@ public:
 	void NoteStagingFree(u64 bytes);
 	u64 StagingPeakBytes() const;
 	u64 StagingCurrentBytes() const;
+
+	// TRUE when an optimal-tiling image of this colour format can carry
+	// VK_IMAGE_USAGE_STORAGE_BIT on this device: the format reports
+	// VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT and, for a format outside the core
+	// storage set (everything but RGBA8, RGBA16 UINT/SINT/SFLOAT and the
+	// 32-bit-channel formats), shaderStorageImageExtendedFormats was enabled
+	// (has_storage_ext_formats).
+	BOOL FormatSupportsStorageImage(VkFormat format) const;
 
 private:
 	// Destroys dummy_buffer and its views; idempotent. Device idle / creation failure only.

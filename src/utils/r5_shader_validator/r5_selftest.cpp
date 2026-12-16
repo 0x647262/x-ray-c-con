@@ -470,6 +470,91 @@ bool ReflectedSamplers(DxcWorker& worker, const Vfs& vfs, const char* name, cons
     return true;
 }
 
+// One named binding of a compiled module as spirv-reflect sees it: the descriptor type and, for a
+// storage image or storage texel buffer, the OpTypeImage format the engine decodes into a channel count.
+struct ReflectedBinding
+{
+    std::string name;
+    SpvReflectDescriptorType type;
+    SpvImageFormat format;
+};
+
+bool ReflectedBindings(DxcWorker& worker, const Vfs& vfs, const char* name, const char* source, const char* target,
+                       std::vector<ReflectedBinding>& out, std::string& err)
+{
+    std::vector<uint8_t> spirv;
+    const DefineList none;
+    if (worker.Compile(vfs, name, source, target, none, 1, spirv, err) != DxcWorker::COMPILED)
+        return false;
+    SpvReflectShaderModule module;
+    if (spvReflectCreateShaderModule(spirv.size(), spirv.data(), &module) != SPV_REFLECT_RESULT_SUCCESS)
+    {
+        err = "spvReflectCreateShaderModule failed";
+        return false;
+    }
+    uint32_t count = 0;
+    spvReflectEnumerateDescriptorBindings(&module, &count, nullptr);
+    std::vector<SpvReflectDescriptorBinding*> bindings(count);
+    if (count)
+        spvReflectEnumerateDescriptorBindings(&module, &count, bindings.data());
+    for (const SpvReflectDescriptorBinding* b : bindings)
+        if (b && b->name)
+            out.push_back({b->name, b->descriptor_type, b->image.image_format});
+    spvReflectDestroyShaderModule(&module);
+    return true;
+}
+
+// The shader bus buffer lanes and UAV outputs (B2b / B4a): sources shaped like the lane shaders a script
+// registers, compiled through the live DXC path, and the descriptor type and storage format each reflects.
+// The formats are annotated with [[vk::image_format]] on purpose: with -fspv-use-unknown-image-format an
+// unannotated RWBuffer<uint> is an Unknown format and reflects four components, so a bus pass that wants the
+// one-uint-an-element view (RWBuffer<uint>, atomics) must name r32ui.
+struct BusBindingCase
+{
+    const char* name;
+    const char* shader;
+    const char* target;
+    const char* source;
+    const char* binding;
+    SpvReflectDescriptorType type;
+    bool checkFormat;
+    SpvImageFormat format;
+};
+
+const BusBindingCase kBusBindingCases[] =
+{
+    {"live bus: Buffer<float4> reads as a uniform texel buffer", "bus_buf_f.ps", "ps_5_0",
+     "Buffer<float4> bus_f : register(t1);\n"
+     "float4 main(float4 pos : SV_Position) : SV_Target { return bus_f[(uint)pos.x & 7u]; }\n",
+     "bus_f", SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, false, SpvImageFormatUnknown},
+    {"live bus: Buffer<uint4> reads as a uniform texel buffer", "bus_buf_u.ps", "ps_5_0",
+     "Buffer<uint4> bus_u : register(t2);\n"
+     "float4 main(float4 pos : SV_Position) : SV_Target { return float4(bus_u[(uint)pos.x & 7u]); }\n",
+     "bus_u", SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, false, SpvImageFormatUnknown},
+    {"live bus: RWBuffer<uint> InterlockedAdd is a storage texel buffer of r32ui", "bus_cs_buf.cs", "cs_5_0",
+     "[[vk::image_format(\"r32ui\")]] RWBuffer<uint> bus_c : register(u0);\n"
+     "[numthreads(64, 1, 1)] void main(uint3 id : SV_DispatchThreadID)\n"
+     "{ uint old; InterlockedAdd(bus_c[id.x & 7u], 1u, old); }\n",
+     "bus_c", SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, true, SpvImageFormatR32ui},
+    {"live bus: RWBuffer<float4> write is a storage texel buffer of rgba32f", "bus_cs_buf_f.cs", "cs_5_0",
+     "[[vk::image_format(\"rgba32f\")]] RWBuffer<float4> bus_o : register(u0);\n"
+     "[numthreads(64, 1, 1)] void main(uint3 id : SV_DispatchThreadID) { bus_o[id.x] = float4(id.x, 0, 0, 1); }\n",
+     "bus_o", SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, true, SpvImageFormatRgba32f},
+    {"live bus: RWBuffer<uint4> write is a storage texel buffer of rgba32ui", "bus_cs_buf_u.cs", "cs_5_0",
+     "[[vk::image_format(\"rgba32ui\")]] RWBuffer<uint4> bus_a : register(u0);\n"
+     "[numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) { bus_a[0] = uint4(1, 1, 1, 0); }\n",
+     "bus_a", SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, true, SpvImageFormatRgba32ui},
+    {"live bus: RWTexture2D<float4> write is a storage image of rgba8", "bus_cs_tex.cs", "cs_5_0",
+     "[[vk::image_format(\"rgba8\")]] RWTexture2D<float4> bus_t : register(u0);\n"
+     "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) { bus_t[id.xy] = float4(1, 0, 0, 1); }\n",
+     "bus_t", SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_IMAGE, true, SpvImageFormatRgba8},
+    {"live bus: RWTexture2D<float4> write beside a Buffer<float4> read is a storage image of rgba16f", "bus_cs_tex_buf.cs", "cs_5_0",
+     "Buffer<float4> bus_in : register(t0);\n"
+     "[[vk::image_format(\"rgba16f\")]] RWTexture2D<float4> bus_t : register(u1);\n"
+     "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) { bus_t[id.xy] = bus_in[id.x & 3u]; }\n",
+     "bus_t", SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_IMAGE, true, SpvImageFormatRgba16f},
+};
+
 bool HasSeverity(const std::vector<Issue>& issues, Severity sev)
 {
     for (const Issue& i : issues)
@@ -494,6 +579,42 @@ void RunLiveCases(Checker& c, const DxcShared* dxc)
         StageInfo info;
         const bool ok = BuildStage(worker, vfs, l.shader, l.source, l.target, info, err);
         c.expect(ok, std::string(l.name) + (ok ? "" : ": " + err));
+    }
+
+    // B2b / B4a: texel buffers and UAV outputs compile through the live DXC path, reflect with the
+    // validator without a window drop, and carry the descriptor type and storage format the engine decodes
+    for (const BusBindingCase& b : kBusBindingCases)
+    {
+        StageInfo info;
+        const bool built = BuildStage(worker, vfs, b.shader, b.source, b.target, info, err);
+        c.expect(built && info.drops == 0 && !HasSeverity(info.issues, SEV_FAIL),
+                 std::string(b.name) + (built ? ": reflection reports a drop or failure" : ": " + err));
+        std::vector<ReflectedBinding> found;
+        const bool reflected = ReflectedBindings(worker, vfs, b.shader, b.source, b.target, found, err);
+        const ReflectedBinding* hit = nullptr;
+        for (const ReflectedBinding& r : found)
+            if (r.name == b.binding)
+                hit = &r;
+        c.expect(reflected && hit && hit->type == b.type,
+                 std::string(b.name) + ": '" + b.binding + "' reflects with the wrong descriptor type or not at all");
+        if (b.checkFormat)
+            c.expect(hit && hit->format == b.format,
+                     std::string(b.name) + ": '" + b.binding + "' reflects with another storage image format");
+    }
+
+    // An unannotated RWTexture2D<float4> is declared Unknown (the engine's compile flag) and needs the device's
+    // read/write-without-format features; DXC older than 1.9 refuses it instead, which is the engine's refusal too.
+    if (DxcAcceptsUnknownImageFormat(dxc))
+    {
+        std::vector<ReflectedBinding> found;
+        const bool ok = ReflectedBindings(worker, vfs, "bus_cs_tex_unformatted.cs",
+            "RWTexture2D<float4> bus_t : register(u0);\n"
+            "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) { bus_t[id.xy] = float4(1, 0, 0, 1); }\n",
+            "cs_5_0", found, err);
+        const bool unknown = ok && found.size() == 1 && found[0].type == SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_IMAGE &&
+            found[0].format == SpvImageFormatUnknown;
+        c.expect(unknown, std::string("live bus: unannotated RWTexture2D<float4> is a storage image of Unknown format") +
+                              (ok ? "" : ": " + err));
     }
 
     // R5: the stripped caster compiles and writes no colour attachment

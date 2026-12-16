@@ -226,9 +226,11 @@ inline bool r5_vk_resource_index_decompose(u32 index, R5_VK_StageOrdinal& outSta
 // distinct.
 //
 // Consumers: GetLayoutEntry declares these bindings with the right descriptor
-// type. The draw path has no buffer binder, so they are not in
-// VK_SamplerBind lists and their descriptors stay unwritten, exactly as a
-// graphics-stage UAV does today.
+// type and lists them as VK_BufferBind (not VK_SamplerBind). The draw and
+// dispatch binders write each one with a live shader bus texel buffer view when
+// the resolver registered through vk_set_texel_buffer_resolver (vkDraw.h)
+// answers for it, else with HWVK's dummy buffer; a graphics-stage UAV always
+// takes the dummy.
 // ---------------------------------------------------------------------------
 static constexpr u16 R5_VK_DIM_BUFFER_FLAG = 0x8000;
 

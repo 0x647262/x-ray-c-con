@@ -11,6 +11,7 @@
 
 #include "stdafx.h"
 #include "r5_bus_targets.h"
+#include "r5_bus_buffers.h"
 #include "r5_rt_ops.h"
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/SH_RT.h"
@@ -29,6 +30,8 @@ struct bus_target_slot
 	ShaderBus::target_spec spec;
 	ref_rt cur;
 	ref_rt prev;
+	// created with storage usage because a compute pass of the owner writes it
+	bool uav = false;
 	u32 clears = 0;
 	u32 copied_frame = u32(-1);
 };
@@ -127,8 +130,17 @@ void r5_bus_targets_update()
 			if (!old && o.spec.id == t.id)
 				old = &o;
 
+		// A compute writer of the same owner needs the target as a UAV, a disabled one still counts
+		// (dxRenderDeviceRender_bus.cpp). A change of the answer recreates the target: the usage
+		// flag is fixed at image creation.
+		bool uav = false;
+		for (const ShaderBus::pass_spec& p : passes)
+			if (!p.released && p.cs.size() && p.owner == t.owner)
+				for (u32 o = 0; o < p.output_count; ++o)
+					uav = uav || p.outputs[o] == t.id;
+
 		if (old && old->spec.generation == t.generation && old->cur && old->cur->dwWidth == w &&
-		    old->cur->dwHeight == h)
+		    old->cur->dwHeight == h && old->uav == uav)
 		{
 			g_slots.push_back(*old);
 			g_slots.back().spec = t;
@@ -146,10 +158,13 @@ void r5_bus_targets_update()
 
 			bus_target_slot s;
 			s.spec = t;
+			s.uav = uav;
 			const D3DFORMAT format = g_formats[t.format].format;
 			string_path name;
 			bus_alias(name, sizeof(name), t.id.c_str(), false, false);
-			s.cur.create(name, w, h, format, 1, false, t.mips);
+			// An unsupported storage format fails here (RenderTargetsVK.Create), which reaches
+			// the failed branch below instead of an image no storage descriptor may name.
+			s.cur.create(name, w, h, format, 1, uav, t.mips);
 			if (t.history)
 			{
 				xr_strcat(name, ShaderBus::history_suffix);
@@ -161,7 +176,8 @@ void r5_bus_targets_update()
 				    "VK shader bus: target '%s' could not be created (%ux%u, format %s)", t.id.c_str(), w, h,
 				    ShaderBus::target_format_name(t.format));
 				status.state = ShaderBus::gpu_failed;
-				status.reason = "the renderer could not create the target";
+				status.reason = uav ? "the renderer could not create the target for a compute pass, its format has no storage-image support"
+				                    : "the renderer could not create the target";
 				ShaderBus::set_gpu_status(t.id, status);
 				continue;
 			}
@@ -205,5 +221,6 @@ void r5_bus_target_rotate(const shared_str& id)
 u32 r5_bus_target_clears(const shared_str& id)
 {
 	const bus_target_slot* s = find_slot(id);
-	return s ? s->clears : 0;
+	// a buffer lane id has no target slot, its create count restarts a pass' counters the same way
+	return s ? s->clears : r5_bus_buffer_creates(id);
 }

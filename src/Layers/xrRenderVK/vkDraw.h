@@ -115,6 +115,56 @@ void vk_submit_dispatch(VkShaderModule cs, const R_constant_table* ctable,
                         VK_ConstantBufferShadow* const* compute_constants,
                         u32 groupsX, u32 groupsY, u32 groupsZ);
 
+// CBackend::ComputeIndirect(VkBuffer, VkDeviceSize)'s only VK-side call: the same
+// binding path as vk_submit_dispatch (one shared implementation), ending in
+// vkCmdDispatchIndirect. The group counts are three consecutive u32 at
+// `args_offset` of `args_buf`, a buffer created with VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT
+// (a shader bus args lane, r5_bus_buffers.h). A buffer barrier makes the args
+// visible to INDIRECT_COMMAND_READ here, so a compute write or a CPU upload to
+// the buffer needs no extra synchronisation from the caller. A null `args_buf`
+// skips the dispatch (counted in dispatches_skipped).
+void vk_submit_dispatch_indirect(VkShaderModule cs, const R_constant_table* ctable,
+                                 CTexture* const* textures_cs, CTexture* const* uav_cs,
+                                 const vkState* state,
+                                 VK_ConstantBufferShadow* const* compute_constants,
+                                 VkBuffer args_buf, VkDeviceSize args_offset);
+
+// ---------------------------------------------------------------------------
+// Live texel buffers behind Buffer<T> / RWBuffer<T> bindings.
+//
+// The shader bus (r5_bus_buffers.cpp, xrRenderPC_R5) owns the VkBuffer of each
+// buffer lane and registers a resolver at device create; the draw and dispatch
+// binders call it once per declared texel-buffer binding and write whatever it
+// answers (falling back to HWVK's dummy view when it answers false).
+//
+//   alias_name  cName of the CTexture the blender bound at the binding's slot
+//               ($user$busbuf_<id> / $user$busbufu_<id>), null for none.
+//   hlsl_name   the declared HLSL name (bus_<id>), the lookup when alias_name is null.
+//   type        VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER or ..._STORAGE_TEXEL_BUFFER.
+//   elem        R5_VK_TexelElem of the declaration (0 float, 1 uint, 2 sint).
+//   components  channels the declaration names (R_constant::components), 1 for a
+//               RWBuffer<uint>, 4 for the 4-wide types.
+//
+// The resolver answers false for a lane it has no buffer for yet and for a lane
+// whose kind does not match the declaration; `out` is then ignored.
+// ---------------------------------------------------------------------------
+struct VK_TexelBufferBinding
+{
+	VkBufferView view = VK_NULL_HANDLE;
+	// The buffer behind `view`, for the barriers the dispatch records.
+	VkBuffer buffer = VK_NULL_HANDLE;
+	// Unique per buffer creation, never reused: a recycled VkBufferView handle
+	// compares equal to the one it replaced, the token does not, so the
+	// descriptor assembly cache fingerprints (view, token).
+	u64 token = 0;
+};
+
+typedef bool (*VK_TexelBufferResolver)(LPCSTR alias_name, LPCSTR hlsl_name, VkDescriptorType type, u32 elem,
+                                       u32 components, VK_TexelBufferBinding& out);
+
+// Registers the resolver, null unregisters it. Render thread, at device create and destroy.
+void vk_set_texel_buffer_resolver(VK_TexelBufferResolver fn);
+
 // Names each of the 14 dynamic states VK_PipelineManager::Build declares, in
 // that exact order, so VK_DrawStats::dynstate_issued/_elided below can report
 // per state rather than as one aggregate rate - which cannot distinguish
