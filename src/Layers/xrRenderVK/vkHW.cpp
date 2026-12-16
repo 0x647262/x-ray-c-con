@@ -2821,7 +2821,6 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 	}
 	swapchain_format = chosen.format;
 	swapchain_color_space = chosen.colorSpace;
-	hdr10_negotiated = is_hdr;
 	swapchain_extent = extent;
 	//	Snapshot only once creation succeeded - a failed vkCreateSwapchainKHR
 	//	leaves no live swapchain to compare against and returns before this
@@ -2886,6 +2885,10 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 			SetObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, u64(uintptr_t(swapchain_views[i])), sc_name);
 		}
 	}
+	//	Latched only once the swapchain, its images and every view exist: the post-create
+	//	failure returns above leave hdr10_negotiated FALSE (cleared at the top of this
+	//	function's failure path), so hdr10_active() never answers for a half-built chain.
+	hdr10_negotiated = is_hdr;
 
 	VkLog(ELogCategory::Presentation, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
 	    "VK: swapchain %ux%u, %u images, format %d, color space %d",

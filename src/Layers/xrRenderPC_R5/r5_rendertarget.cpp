@@ -2126,7 +2126,7 @@ BOOL CRenderTarget::Create()
 	//	o.dx11_hdr10, which r5_refresh_hdr10_option sets from HWVK.hdr10_active() alone: with it 0
 	//	every format below is the SDR one it was before this slice, whatever r4_hdr10_on says.
 	//	  fmt_hdr_f16: the unclamped extended-gamma scene chain (R4: rt_Generic_0/1/_temp, rt_dof,
-	//	               rt_sceneAA, rt_ssfx_taa_pv_frame, rt_Color).
+	//	               rt_sceneAA, rt_ssfx_taa_pv_frame; rt_Color stays 8-bit, see its create).
 	//	  fmt_hdr_ui : R4's D3DFMT_A2R10G10B10 hack for DXGI R10G10B10A2_UNORM (VK_FORMAT_
 	//	               A2B10G10R10_UNORM_PACK32, vkSH_RT.cpp), the swapchain's own format, for the
 	//	               targets that hold PQ-coded output that is later blitted onto the swapchain
@@ -2141,7 +2141,9 @@ BOOL CRenderTarget::Create()
 	//	Vulkan-capable GPU takes, since mixed-depth MRT is baseline here, not
 	//	an optional path. HDR10 widens to float; SDR keeps R4's normal 8-bit
 	//	target.
-	rt_Color.create(r2_RT_albedo, m_width, m_height, fmt_hdr_f16);
+	//	Stays 8-bit under HDR10: R5 writes combine_2 to rt_pp, never to rt_Color, and
+	//	rt_Color has no FP16 copy partner (unlike R4, whose rt_Color feeds rt_Generic_0).
+	rt_Color.create(r2_RT_albedo, m_width, m_height, D3DFMT_A8R8G8B8);
 	rt_Heat.create(r2_RT_heat, m_width, m_height, D3DFMT_A8R8G8B8);
 	rt_MotionVectors.create(r2_RT_ssfx_motion_vectors, m_width, m_height, D3DFMT_A16B16G16R16F);
 	rt_Depth.create(r2_RT_depth, m_width, m_height, D3DFMT_D24S8);

@@ -326,13 +326,13 @@ void r5_hdr10_create_targets(CRenderTarget& t)
 	g_hdr10.half[1].create(r4_RT_HDR10_halfres1, w / 2, h / 2, D3DFMT_A16B16G16R16F);
 	// The scratch has to match rt_pp exactly (CopyColor refuses a format or extent mismatch).
 	// Phase 2 creates rt_pp A16B16G16R16F under HDR10; follow whatever it actually is.
-	if (t.rt_pp._get())
+	if (t.rt_pp._get() && t.rt_pp->pRT)
 		g_hdr10.scene.create(k_scene_name, t.rt_pp->dwWidth, t.rt_pp->dwHeight, t.rt_pp->fmt);
 	if (!targets_ok(t))
 	{
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
 		    "VK hdr10: bloom/flare targets unavailable (%ux%u half-res, rt_pp %s), HDR10 bloom and lens flare are off", w / 2,
-		    h / 2, t.rt_pp._get() ? "present" : "missing");
+		    h / 2, (t.rt_pp._get() && t.rt_pp->pRT) ? "present" : "missing");
 		r5_hdr10_destroy_targets(t);
 		return;
 	}

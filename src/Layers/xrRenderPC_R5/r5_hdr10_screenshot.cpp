@@ -93,10 +93,15 @@ bool r5_hdr10_encode_png16(const u32* a2b10g10r10, u32 width, u32 height, xr_vec
     out_png.clear();
     if (!a2b10g10r10 || !width || !height)
         return false;
+    // A PNG IHDR dimension is 31 bits, and the size arithmetic below must not wrap.
+    if (width > 0x7FFFFFFFu || height > 0x7FFFFFFFu)
+        return false;
 
     // Scanline: one filter byte (0 = None) + width * 3 samples * 2 bytes.
     const size_t row_bytes = 1 + size_t(width) * 6;
     const size_t raw_size = row_bytes * height;
+    if (raw_size / height != row_bytes)
+        return false;
     // zlib: 2-byte header, stored blocks of <= 65535 B (5-byte header each), Adler-32 trailer.
     const size_t block_count = (raw_size + 65534) / 65535;
     const size_t zlib_size = 2 + block_count * 5 + raw_size + 4;
@@ -184,7 +189,7 @@ bool r5_hdr10_encode_png16(const u32* a2b10g10r10, u32 width, u32 height, xr_vec
 
 void r5_hdr10_to_sdr_bgra(const u32* a2b10g10r10, u32 width, u32 height, u32* out_bgra, float ui_nits, float whitepoint_nits)
 {
-    if (!a2b10g10r10 || !out_bgra || !width || !height)
+    if (!a2b10g10r10 || !out_bgra || !width || !height || !(ui_nits > 0.f))
         return;
 
     // SDR white is the UI brightness, highlights roll off above the knee.

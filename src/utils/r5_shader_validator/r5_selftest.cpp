@@ -631,6 +631,27 @@ void RunHdr10Cases(Checker& c)
     r5_hdr10_to_sdr_bgra(&mid, 1, 1, &dm[1], 203.f, 203.f);
     c.expect((dm[0] & 0xFF) < (dm[1] & 0xFF) && (dm[1] & 0xFF) < gb && (dm[0] & 0xFF) > 0,
              "hdr10 sdr: output rises with the PQ code (300 < 450 < 593), no clipping in the darks");
+
+    // Roll-off: with ui_nits below the whitepoint the extended-Reinhard knee is live (t_peak > 1),
+    // so a pixel well above SDR white must still sit below the peak instead of clipping with it.
+    // 200 nits UI white, 1000 nit whitepoint: code 650 (~350 nits) lands under 255, code 769 (1000 nits) is the peak.
+    {
+        const uint32_t hi = A2B10(769, 769, 769), lo = A2B10(650, 650, 650);
+        uint32_t o[2] = {0, 0};
+        r5_hdr10_to_sdr_bgra(&lo, 1, 1, &o[0], 200.f, 1000.f);
+        r5_hdr10_to_sdr_bgra(&hi, 1, 1, &o[1], 200.f, 1000.f);
+        c.expect((o[0] & 0xFF) < (o[1] & 0xFF) && (o[1] & 0xFF) >= 254,
+                 "hdr10 sdr: 200/1000-nit roll-off keeps a 350-nit pixel below the 1000-nit peak instead of clipping both");
+    }
+
+    // The screenshot path converts in place (input and output are the same buffer): it must match the separate-buffer result.
+    {
+        uint32_t inplace[6];
+        memcpy(inplace, in, sizeof(inplace));
+        r5_hdr10_to_sdr_bgra(inplace, 3, 2, inplace);
+        c.expect(memcmp(inplace, sdr, 6 * sizeof(uint32_t)) == 0,
+                 "hdr10 sdr: converting in place (in == out) equals the separate-buffer result");
+    }
 }
 // HDR10 selftest block end
 

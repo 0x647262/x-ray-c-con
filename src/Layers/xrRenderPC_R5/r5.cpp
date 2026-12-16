@@ -13151,6 +13151,45 @@ void CRender::Render()
 
 			render_scene_forward();
 
+			//	The HUD item / cam-attached 3D UI (detector and dosimeter screens, eSA_HUD and
+			//	eSA_CamAttached script UIs), R4's slot on dev-mt: inside render_forward,
+			//	into the LDR scene, BEFORE phase_pp and combine_2. That is what makes
+			//	hud3d.ps correct under HDR10 - it emits unencoded extended-gamma values that
+			//	the post chain PQ-encodes with the rest of the scene; on the swapchain after
+			//	phase_pp it would reach a PQ surface raw. R4 draws these before
+			//	r_dsgraph_render_sorted_hud so nearer HUD glass covers them; R5's forward
+			//	walk above folds the sorted HUD into one call, so the UI lands after it.
+			//	Known deviation: the screens draw over HUD glass instead of under it.
+			//	CHudInitializer/rmNear/rmNormal are the whole of R4's r_dsgraph_render_hud_ui
+			//	and r_dsgraph_render_cam_ui wrappers (r__dsgraph_render.cpp is not built into
+			//	xrRender_R5), and CHudItem::render_item_3d_ui draws through UIRender with a
+			//	world transform, so the projection the initializer swaps in places it on the
+			//	weapon.
+			if (g_hud)
+			{
+				R5_PHASE(R5P_ui3d);
+				if (g_hud->RenderActiveItemUIQuery())
+				{
+					CHudInitializer hud_xform(true);
+					rmNear();
+					g_hud->RenderActiveItemUI();
+					rmNormal();
+				}
+
+				//	The int overload, not the bool one: its switch maps 1 to
+				//	SetHudMode and 2 to SetCamMode
+				//	(CHudInitializer.cpp:CHudInitializer::CHudInitializer(int)),
+				//	and cam-attached UI needs mViewCam/mProjectCam. `2` is an exact
+				//	match for int, so the bool ctor does not steal the call.
+				if (g_hud->RenderCamAttachedUIQuery())
+				{
+					CHudInitializer cam_xform(2);
+					rmNear();
+					g_hud->RenderCamAttachedUI();
+					rmNormal();
+				}
+			}
+
 			//	The rest of R4's post-combine set, in R4's order: the sorted
 			//	list (particles) after the forward elements, RenderLast (rain,
 			//	lightning) at the very end so rain streaks and splashes land
@@ -13425,51 +13464,9 @@ void CRender::Render()
 			Target->phase_pp();
 		}
 
-		//	The HUD D-UI passes, R4's slot exactly: the `if (g_hud)` block that
-		//	closes r4_R_render.cpp:CRender::Render, after phase_combine. R4
-		//	reaches them through r__dsgraph_render.cpp:
-		//	CDSGraphManager::r_dsgraph_render_hud_ui and
-		//	r_dsgraph_render_cam_ui, but that translation unit is not built
-		//	into xrRender_R5 and adding it would drag the whole dsgraph in -
-		//	and the wrappers are nothing but a CHudInitializer, an
-		//	rmNear/rmNormal bracket and the g_hud call, so they are inlined
-		//	here instead.
-		//	What this restores: CHudItem::render_item_3d_ui and its overrides -
-		//	the artefact-detector and dosimeter screens
-		//	(CEliteDetector::render_item_3d_ui, CCustomDevice) - plus the
-		//	eSA_HUD / eSA_CamAttached script-attachment UIs. They draw through
-		//	UIRender with a world transform (CHudItem::render_item_3d_ui calls
-		//	CacheSetXformWorld), so the projection the initializer swaps in is
-		//	what places them on the weapon. The 2D scope zoom overlay is a
-		//	different path and is untouched.
-		//	Placed before OnRenderPPUI_main below so the menu overlays them,
-		//	matching R4 where these precede render_menu. Gated on the G-buffer
-		//	visualiser like the forward block above: these are swapchain UI
-		//	draws and would contaminate the instrument output.
-		if (g_hud && !r__vkdebug_gbuffer)
-		{
-			R5_PHASE(R5P_ui3d);
-			if (g_hud->RenderActiveItemUIQuery())
-			{
-				CHudInitializer hud_xform(true);
-				rmNear();
-				g_hud->RenderActiveItemUI();
-				rmNormal();
-			}
-
-			//	The int overload, not the bool one: its switch maps 1 to
-			//	SetHudMode and 2 to SetCamMode
-			//	(CHudInitializer.cpp:CHudInitializer::CHudInitializer(int)),
-			//	and cam-attached UI needs mViewCam/mProjectCam. `2` is an exact
-			//	match for int, so the bool ctor does not steal the call.
-			if (g_hud->RenderCamAttachedUIQuery())
-			{
-				CHudInitializer cam_xform(2);
-				rmNear();
-				g_hud->RenderCamAttachedUI();
-				rmNormal();
-			}
-		}
+		//	The HUD item / cam-attached 3D UI no longer draws here: it moved into the
+		//	forward block above (R5P_ui3d), R4's dev-mt slot before phase_pp, so the
+		//	post chain grades and, under HDR10, PQ-encodes it with the scene.
 	}
 
 	//	R4_R_render.cpp, after the composite. Drops the fade distance and, when
