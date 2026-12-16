@@ -3366,7 +3366,11 @@ VkShaderModule VK_HW::CreateShaderModule(const void* spv, size_t spv_size, LPCST
 		{
 			fill_candidates = r5_spirv_fragment_fill_candidates(code, code_words);
 			if (fill_candidates)
-				fragment_words = std::make_shared<xr_vector<u32>>(code, code + code_words);
+			{
+				auto words = std::make_shared<xr_vector<u32>>();
+				words->assign(code, code + code_words);
+				fragment_words = std::move(words);
+			}
 		}
 	}
 
