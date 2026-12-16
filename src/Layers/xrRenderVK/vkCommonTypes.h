@@ -121,6 +121,36 @@ enum D3D_COMPARISON_FUNC
 	D3D_COMPARISON_ALWAYS = 8,
 };
 
+// --- shader resource dimension and return type -------------------------------
+// d3dcommon.h numbering. R_constant::dimension / return_type carry these on every
+// backend (dx10r_constants.cpp stores ResDesc verbatim; vkConstantTable.cpp derives
+// them from the SPIR-V binding), and shared code (Blender_Recorder_StandartBinding.cpp)
+// tests them by name, so the names must exist here. d3dcommon.h is never included in a
+// USE_VK translation unit (D3D_PRIMITIVE_TOPOLOGY above would already collide).
+enum D3D_SRV_DIMENSION
+{
+	D3D_SRV_DIMENSION_UNKNOWN = 0,
+	D3D_SRV_DIMENSION_BUFFER = 1,
+	D3D_SRV_DIMENSION_TEXTURE1D = 2,
+	D3D_SRV_DIMENSION_TEXTURE1DARRAY = 3,
+	D3D_SRV_DIMENSION_TEXTURE2D = 4,
+	D3D_SRV_DIMENSION_TEXTURE2DARRAY = 5,
+	D3D_SRV_DIMENSION_TEXTURE2DMS = 6,
+	D3D_SRV_DIMENSION_TEXTURE2DMSARRAY = 7,
+	D3D_SRV_DIMENSION_TEXTURE3D = 8,
+	D3D_SRV_DIMENSION_TEXTURECUBE = 9,
+	D3D_SRV_DIMENSION_TEXTURECUBEARRAY = 10,
+};
+
+// D3D_RESOURCE_RETURN_TYPE: the element class of a typed texture or buffer. 0 is
+// "none" (a structured buffer has no return type).
+enum D3D_RESOURCE_RETURN_TYPE
+{
+	D3D_RETURN_TYPE_SINT = 3,
+	D3D_RETURN_TYPE_UINT = 4,
+	D3D_RETURN_TYPE_FLOAT = 5,
+};
+
 // --- state ------------------------------------------------------------------
 // The pipeline-state bundle CBackend hands around. dx10State plays the same
 // role for R3/R4 (DXCommonTypes.h); the VK definition arrives with the
