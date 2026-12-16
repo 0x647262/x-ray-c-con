@@ -31,12 +31,3 @@ void r5_bus_target_rotate(const shared_str& id);
 // Moves on every clear of the target, 0 for an unknown id. A pass compares it to restart its
 // pass_time counters.
 u32 r5_bus_target_clears(const shared_str& id);
-
-// Ends the open rendering scope and marks the staged render targets changed, so a transfer
-// (copy, clear, mip generation) can be recorded on FrameLoopVK.current().cmd. FALSE when no
-// frame is being recorded, then nothing was touched. The caller restores its bindings afterwards.
-BOOL r5_bus_close_scope();
-
-// Regenerates the mip chain of a mip-chained target or history copy after a write to level 0.
-// Closes the scope like r5_bus_close_scope; a no-op for a single-level target.
-void r5_bus_target_mips(CRT* rt);

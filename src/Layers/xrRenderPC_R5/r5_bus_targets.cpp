@@ -2,7 +2,7 @@
 //
 // Mirrors dxRenderDeviceRender_bus.cpp (dev-mt) target half, adapted to R5's target model:
 //  - clear and history copy are transfers (VK_RenderTargets::ClearColor / CopyColor) recorded
-//    with no rendering scope open, so each closes the open scope first (r5_bus_close_scope);
+//    with no rendering scope open, so each closes the open scope first (r5_rt_close_scope);
 //  - a mip chain is rebuilt with VK_RenderTargets::GenerateMips, which needs the chain to be
 //    dirty, i.e. a write to level 0 since the last generation (the registry tracks that);
 //  - the CRT's own texture is the `$user$bus_<id>` alias, so nothing else points a shader at it.
@@ -11,6 +11,7 @@
 
 #include "stdafx.h"
 #include "r5_bus_targets.h"
+#include "r5_rt_ops.h"
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/SH_RT.h"
 #include "../xrRender/dxRenderDeviceRender.h" // DEV
@@ -66,7 +67,7 @@ bus_target_slot* find_slot(const shared_str& id)
 // takes the value, so a chain needs no generation before the first write.
 void clear_slot(bus_target_slot& s)
 {
-	if (r5_bus_close_scope())
+	if (r5_rt_close_scope())
 	{
 		VkCommandBuffer cmd = FrameLoopVK.current().cmd;
 		const float* rgba = &s.spec.clear.x;
@@ -81,27 +82,6 @@ void clear_slot(bus_target_slot& s)
 	s.clears = ++g_clear_serial;
 }
 } // namespace
-
-BOOL r5_bus_close_scope()
-{
-	if (!FrameLoopVK.m_frame_valid)
-		return FALSE;
-	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
-	if (VK_NULL_HANDLE == cmd)
-		return FALSE;
-	RenderScopeVK.End(cmd);
-	RCache.invalidate_RT();
-	return TRUE;
-}
-
-void r5_bus_target_mips(CRT* rt)
-{
-	if (!rt || !rt->pRT || RenderTargetsVK.MipsOf((VkImageView)rt->pRT) <= 1)
-		return;
-	if (!r5_bus_close_scope())
-		return;
-	RenderTargetsVK.GenerateMips(FrameLoopVK.current().cmd, (VkImageView)rt->pRT);
-}
 
 void r5_bus_targets_release()
 {
@@ -210,7 +190,7 @@ void r5_bus_target_rotate(const shared_str& id)
 		return;
 	if (s->copied_frame == Device.dwFrame || Device.m_SecondViewport.IsSVPFrame())
 		return;
-	if (!r5_bus_close_scope())
+	if (!r5_rt_close_scope())
 		return;
 
 	if (RenderTargetsVK.CopyColor(FrameLoopVK.current().cmd, (VkImageView)s->cur->pRT, (VkImageView)s->prev->pRT))
@@ -218,7 +198,7 @@ void r5_bus_target_rotate(const shared_str& id)
 		s->copied_frame = Device.dwFrame;
 		// The copy writes level 0 only; a chain on the history follows from it.
 		if (s->spec.mips)
-			r5_bus_target_mips(s->prev._get());
+			r5_rt_mips(s->prev._get());
 	}
 }
 

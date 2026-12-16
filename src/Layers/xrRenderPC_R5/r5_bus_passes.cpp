@@ -5,13 +5,14 @@
 // and drawn as one screen quad through the ordinary RCache path: set_Element, set_Geometry,
 // Render. Render targets go through RCache.set_RT, which opens R5's dynamic-rendering scope on
 // the draw and transitions the previous targets to shader-read; transfers (history copy, scene
-// copy, mip generation) close the scope first (r5_bus_close_scope), and the caller's staged
+// copy, mip generation) close the scope first (r5_rt_close_scope), and the caller's staged
 // binding is put back at the end of each stage.
 
 #include "stdafx.h"
 #include <algorithm>
 #include "r5_bus_passes.h"
 #include "r5_bus_targets.h"
+#include "r5_rt_ops.h"
 #include "r5_rendertarget.h"
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/SH_RT.h"
@@ -480,7 +481,7 @@ void r5_bus_phase(u32 stage)
 		if (r.reads_image)
 		{
 			// a scene that has not been drawn yet, or no scratch, skips the run
-			if (!scene || !g_scene_copy || !g_scene_copy->pRT || !r5_bus_close_scope() ||
+			if (!scene || !g_scene_copy || !g_scene_copy->pRT || !r5_rt_close_scope() ||
 			    !RenderTargetsVK.CopyColor(FrameLoopVK.current().cmd, (VkImageView)scene->pRT, (VkImageView)g_scene_copy->pRT))
 				continue;
 		}
@@ -515,7 +516,7 @@ void r5_bus_phase(u32 stage)
 				continue;
 			r5_bus_target_rotate(r.spec.pingpong);
 			if ((r.spec.runs & 1) &&
-			    (!r5_bus_close_scope() ||
+			    (!r5_rt_close_scope() ||
 			     !RenderTargetsVK.CopyColor(FrameLoopVK.current().cmd, (VkImageView)own->pRT, (VkImageView)pong->pRT)))
 				continue;
 		}
@@ -556,7 +557,7 @@ void r5_bus_phase(u32 stage)
 			RCache.Render(D3DPT_TRIANGLELIST, offset, 0, 4, 0, 2);
 			for (u32 o = 0; o < r.spec.output_count; ++o)
 				if (r.mips & (1 << o))
-					r5_bus_target_mips(out[o]);
+					r5_rt_mips(out[o]);
 		}
 	}
 
