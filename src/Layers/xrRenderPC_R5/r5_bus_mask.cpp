@@ -212,7 +212,7 @@ struct mask_state
 	xr_map<textures_key, textures_entry> textures;
 	xr_vector<R5BusMaskDraw> world;
 	xr_vector<R5BusMaskDraw> hud_list;
-	xr_vector<R5BusMaskDraw> forward;
+	xr_vector<R5BusMaskDraw> forward_list;
 	xr_vector<R5BusMaskDraw> forward_hud;
 	xr_vector<R5BusMaskDraw> cam_list;
 	xr_vector<R5BusMaskDraw> particles;
@@ -912,7 +912,7 @@ void teardown(bool lanes_off)
 		ps = ref_ps();
 	g.world.clear();
 	g.hud_list.clear();
-	g.forward.clear();
+	g.forward_list.clear();
 	g.forward_hud.clear();
 	g.cam_list.clear();
 	g.particles.clear();
@@ -1106,7 +1106,7 @@ void r5_bus_mask_frame(bool svp_frame)
 		return;
 	g.world.clear();
 	g.hud_list.clear();
-	g.forward.clear();
+	g.forward_list.clear();
 	g.forward_hud.clear();
 	g.cam_list.clear();
 	g.particles.clear();
@@ -1144,7 +1144,7 @@ void r5_bus_mask_capture(R5BusMaskList list, dxRender_Visual* v, ShaderElement* 
 	d.lod = lod;
 	d.fov = fov;
 	d.tag = tag;
-	xr_vector<R5BusMaskDraw>* lists[] = {&g.world, &g.hud_list, &g.forward, &g.forward_hud, &g.cam_list, &g.particles};
+	xr_vector<R5BusMaskDraw>* lists[] = {&g.world, &g.hud_list, &g.forward_list, &g.forward_hud, &g.cam_list, &g.particles};
 	lists[list]->push_back(d);
 }
 
@@ -1266,8 +1266,8 @@ void r5_bus_mask_replay_cam()
 
 void r5_bus_mask_replay_forward()
 {
-	if (!g.forward.empty() || !g.hidden_list.empty())
-		replay_forward(g.forward, true);
+	if (!g.forward_list.empty() || !g.hidden_list.empty())
+		replay_forward(g.forward_list, true);
 }
 
 void r5_bus_mask_replay_forward_hud()

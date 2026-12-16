@@ -773,7 +773,7 @@ void VK_ConstantTable::ParseVertexOutputs(SpvReflectShaderModule& module, VK_Sta
         const SpvReflectInterfaceVariable* v = vars[i];
         if (!v || v->built_in != (SpvBuiltIn)-1 || v->location != 0)
             continue;
-        const u32 components = (v->numeric.type_flags & SPV_REFLECT_TYPE_FLAG_VECTOR) ? v->numeric.vector.component_count : 1;
+        const u32 components = v->numeric.vector.component_count;
         stage.uv_first = v->semantic && (0 == _stricmp(v->semantic, "TEXCOORD0") || 0 == _stricmp(v->semantic, "TEXCOORD")) &&
             components >= 2;
         return;
