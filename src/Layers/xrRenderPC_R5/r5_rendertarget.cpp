@@ -154,12 +154,6 @@ extern u32 g_sector_admission_seed_unresolved;
 extern u32 g_sector_admission_walk_empty;
 extern u32 g_sector_admission_visible;
 extern u32 g_sector_admission_not_visible;
-//	R4's same shared HDR10 console var (r4.cpp: o.dx11_hdr10 = !!ps_r4_hdr10_on).
-//	R5 has no per-frame o.dx11_hdr10 mirror to read, so this reads the
-//	console var directly, exactly as r5_stubs.cpp's screenshot guard already
-//	does for the same reason.
-extern int ps_r4_hdr10_on;
-
 static void r5_composite_shutdown();
 static void r5_scene_combine_shutdown();
 static void r5_exposure_shutdown();
@@ -2127,13 +2121,26 @@ BOOL CRenderTarget::Create()
 	//	header comment for the VFS-winner dispute this settles.
 	r5_log_corpus_pin();
 
+	//	HDR10 widening (R4 r4_rendertarget.cpp, keyed on o.dx11_hdr10 there too). The ONE key is
+	//	o.dx11_hdr10, which r5_refresh_hdr10_option sets from HWVK.hdr10_active() alone: with it 0
+	//	every format below is the SDR one it was before this slice, whatever r4_hdr10_on says.
+	//	  fmt_hdr_f16: the unclamped extended-gamma scene chain (R4: rt_Generic_0/1/_temp, rt_dof,
+	//	               rt_sceneAA, rt_ssfx_taa_pv_frame, rt_Color).
+	//	  fmt_hdr_ui : R4's D3DFMT_A2R10G10B10 hack for DXGI R10G10B10A2_UNORM (VK_FORMAT_
+	//	               A2B10G10R10_UNORM_PACK32, vkSH_RT.cpp), the swapchain's own format, for the
+	//	               targets that hold PQ-coded output that is later blitted onto the swapchain
+	//	               (R4: rt_ui_pda, rt_secondVP; R5-only: rt_menu_color).
+	//	Not widened, as in R4: rt_pp_bloom, rt_blur_*, rt_Accumulator, rt_Position (already FP16).
+	const bool hdr10 = RImplementation.o.dx11_hdr10 != 0;
+	const D3DFORMAT fmt_hdr_f16 = hdr10 ? D3DFMT_A16B16G16R16F : D3DFMT_A8R8G8B8;
+	const D3DFORMAT fmt_hdr_ui = hdr10 ? D3DFMT_A2R10G10B10 : D3DFMT_A8R8G8B8;
+
 	rt_Position.create(r2_RT_P, m_width, m_height, D3DFMT_A16B16G16R16F);
 	//	R4's mrtmixdepth/"NV50" branch (r4_rendertarget.cpp) - the one every
 	//	Vulkan-capable GPU takes, since mixed-depth MRT is baseline here, not
 	//	an optional path. HDR10 widens to float; SDR keeps R4's normal 8-bit
 	//	target.
-	rt_Color.create(r2_RT_albedo, m_width, m_height,
-	                 ps_r4_hdr10_on ? D3DFMT_A16B16G16R16F : D3DFMT_A8R8G8B8);
+	rt_Color.create(r2_RT_albedo, m_width, m_height, fmt_hdr_f16);
 	rt_Heat.create(r2_RT_heat, m_width, m_height, D3DFMT_A8R8G8B8);
 	rt_MotionVectors.create(r2_RT_ssfx_motion_vectors, m_width, m_height, D3DFMT_A16B16G16R16F);
 	rt_Depth.create(r2_RT_depth, m_width, m_height, D3DFMT_D24S8);
@@ -2446,7 +2453,9 @@ BOOL CRenderTarget::Create()
 	//	this is where its first R5 consumer lands.
 	rt_ssfx.create(r2_RT_ssfx, m_width, m_height, D3DFMT_A8R8G8B8);
 	rt_ssfx_ssr.create(r2_RT_ssfx_ssr, m_width, m_height, D3DFMT_A8R8G8B8);
-	rt_ssfx_generic_temp.create("$user$generic_temp", m_width, m_height, D3DFMT_A8R8G8B8);
+	//	Copy partner of rt_scene (rt_scene -> generic_temp, r5_ssfx_copy_direct; the sunshaft and
+	//	SSR scratch borrows go the other way): same format class or the vkCmdCopyImage declines.
+	rt_ssfx_generic_temp.create("$user$generic_temp", m_width, m_height, fmt_hdr_f16);
 	if (!rt_ssfx || !rt_ssfx_ssr || !rt_ssfx_generic_temp)
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: SSFX SSR scratch unavailable, phase_ssfx_ssr will stay idle");
 	//	R4's screen-space shadow targets, gated at create time on o.ssfx_sss -
@@ -2527,8 +2536,8 @@ BOOL CRenderTarget::Create()
 	//	shape, the forward retarget and the final combine key on m_bloom_ok
 	//	together, and a half-created set would leave an MRT frame nobody
 	//	copies to the swapchain.
-	rt_scene.create(r2_RT_generic0, m_width, m_height, D3DFMT_A8R8G8B8);
-	rt_bloom_src.create(r2_RT_generic1, m_width, m_height, D3DFMT_A8R8G8B8);
+	rt_scene.create(r2_RT_generic0, m_width, m_height, fmt_hdr_f16);
+	rt_bloom_src.create(r2_RT_generic1, m_width, m_height, fmt_hdr_f16);
 	rt_bloom_1.create(r2_RT_bloom1, BLOOM_size_X, BLOOM_size_Y, D3DFMT_A8R8G8B8);
 	rt_bloom_2.create(r2_RT_bloom2, BLOOM_size_X, BLOOM_size_Y, D3DFMT_A8R8G8B8);
 	m_bloom_ok = rt_scene && rt_bloom_src && rt_bloom_1 && rt_bloom_2;
@@ -2549,7 +2558,7 @@ BOOL CRenderTarget::Create()
 	//	from it (SceneComposited() gate), so an rt_prev_color with no source
 	//	just never gets written that session, same "infra with a dormant
 	//	producer" shape rt_MotionVectors already has.
-	rt_prev_color.create(r2_RT_ssfx_taa_pv_frame, m_width, m_height, D3DFMT_A8R8G8B8);
+	rt_prev_color.create(r2_RT_ssfx_taa_pv_frame, m_width, m_height, fmt_hdr_f16);
 	if (!rt_prev_color)
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: $user$ssfx_taa_pv_frame unavailable, Phase 6 history consumers will read stale/black previous-frame colour");
 
@@ -2569,7 +2578,7 @@ BOOL CRenderTarget::Create()
 	//	consumes rt_smaa_out - only runs when the composite renders offscreen.
 	rt_smaa_edge.create(r2_RT_smaa_edgetex, m_width, m_height, D3DFMT_A8R8G8B8);
 	rt_smaa_blend.create(r2_RT_smaa_blendtex, m_width, m_height, D3DFMT_A8R8G8B8);
-	rt_smaa_out.create("$user$smaa_out", m_width, m_height, D3DFMT_A8R8G8B8);
+	rt_smaa_out.create("$user$smaa_out", m_width, m_height, fmt_hdr_f16);
 	m_smaa_ok = m_bloom_ok && rt_smaa_edge && rt_smaa_blend && rt_smaa_out;
 	if (!m_smaa_ok)
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: SMAA targets unavailable, antialiasing disabled");
@@ -2580,7 +2589,7 @@ BOOL CRenderTarget::Create()
 	//	per frame in pp_begin, and a target allocated on demand mid-frame is
 	//	not something the VK layer supports. Its absence costs the actor
 	//	post-process alone; combine_2 keeps the swapchain.
-	rt_pp.create("$user$pp", m_width, m_height, D3DFMT_A8R8G8B8);
+	rt_pp.create("$user$pp", m_width, m_height, fmt_hdr_f16);
 	if (!rt_pp)
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: post-process buffer unavailable, actor post-process disabled");
 	if (!rt_LUM_8 || !rt_LUM_pool[0] || !rt_LUM_pool[1])
@@ -2590,7 +2599,7 @@ BOOL CRenderTarget::Create()
 	//	full-screen, LDR, and registered under r2_RT_ui so pda_overlay.s can
 	//	resolve it by name. Created unconditionally, as R4 does - g_3d_pda is a
 	//	runtime flag, not a vid_restart one.
-	rt_ui_pda.create(r2_RT_ui, m_width, m_height, D3DFMT_A8R8G8B8);
+	rt_ui_pda.create(r2_RT_ui, m_width, m_height, fmt_hdr_ui);
 	if (!rt_ui_pda)
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: $user$ui unavailable, the 3D PDA screen will read black");
 
@@ -2605,7 +2614,8 @@ BOOL CRenderTarget::Create()
 	rt_blur_h_8.create(r2_RT_blur_h_8, u32(m_width / 8), u32(m_height / 8), D3DFMT_A8R8G8B8);
 	rt_blur_8.create(r2_RT_blur_8, u32(m_width / 8), u32(m_height / 8), D3DFMT_A8R8G8B8);
 	rt_pp_bloom.create(r2_RT_pp_bloom, m_width, m_height, D3DFMT_A8R8G8B8);
-	rt_pp_scratch.create("$user$pp_chain", m_width, m_height, D3DFMT_A8R8G8B8);
+	//	rt_scene's format-matched ping-pong partner in phase_pp_chain: always rt_scene's format.
+	rt_pp_scratch.create("$user$pp_chain", m_width, m_height, fmt_hdr_f16);
 	m_ppchain_ok = rt_blur_h_2 && rt_blur_2 && rt_blur_h_4 && rt_blur_4 &&
 	               rt_blur_h_8 && rt_blur_8 && rt_pp_bloom && rt_pp_scratch;
 	if (!m_ppchain_ok)
@@ -2615,7 +2625,7 @@ BOOL CRenderTarget::Create()
 	//	m_ppchain_ok - rt_dof serves DoF alone, and a DoF-specific failure
 	//	must cost DoF alone, not the blur/pp_bloom pair above (same
 	//	independent-degrade reasoning as their own separate latches).
-	rt_dof.create(r2_RT_dof, m_width, m_height, D3DFMT_A8R8G8B8);
+	rt_dof.create(r2_RT_dof, m_width, m_height, fmt_hdr_f16);
 	if (!rt_dof)
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: $user$dof unavailable, depth of field disabled");
 
@@ -2623,7 +2633,7 @@ BOOL CRenderTarget::Create()
 	//	like rt_ui_pda - which frames use it is a gameplay decision
 	//	(weapon zoom), not a vid_restart one. Primed at the first
 	//	phase_frame_begin (see its own header comment and m_secondvp_primed).
-	rt_secondVP.create(r2_RT_secondVP, m_width, m_height, D3DFMT_A8R8G8B8);
+	rt_secondVP.create(r2_RT_secondVP, m_width, m_height, fmt_hdr_ui);
 	if (!rt_secondVP)
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: $user$viewport2 unavailable, the scope lens will read black");
 
@@ -2650,7 +2660,10 @@ BOOL CRenderTarget::Create()
 	//	gameplay/UI decision (menu up or not), not a vid_restart one. Own
 	//	registry names, not r2_RT_generic0/1 or rt_Distort - see the header
 	//	declaration's own comment for why.
-	rt_menu_color.create("$user$menu_color", m_width, m_height, D3DFMT_A8R8G8B8);
+	//	No R4 analogue (R4 draws its menu straight onto the backbuffer). Holds the menu UI's
+	//	HDR10_ToDisplay_UI output, so it takes the swapchain's own 10-bit format when HDR10 is on:
+	//	8-bit would band the PQ codes, and the degrade path blits it onto the swapchain.
+	rt_menu_color.create("$user$menu_color", m_width, m_height, fmt_hdr_ui);
 	rt_menu_mask.create("$user$menu_mask", m_width, m_height, D3DFMT_A8R8G8B8);
 	if (!rt_menu_color || !rt_menu_mask)
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: menu compositor targets unavailable, PP UI falls back to the ungraded direct path");
