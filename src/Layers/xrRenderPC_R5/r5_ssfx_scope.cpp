@@ -65,8 +65,13 @@ LPCSTR const g_names[TGT_COUNT] = {r2_RT_sceneFinal, r2_RT_upscaled_pos, r2_RT_u
 ref_shader g_upscale;
 ref_geom g_geom;
 bool g_upscale_ok = false;
-// Device.dwFrame of the last prepare that ran the passes, -1 for none since create
-u32 g_last_run_frame = u32(-1);
+// Main-frame sequence: one step per rendered frame that is not a second-viewport (SVP) frame.
+// Device.dwFrame cannot serve, it also counts SVP frames (every frameDelay-th frame), which
+// would make every consecutive main frame look like a gap. Stepped in prime(), which
+// phase_frame_begin runs once per rendered frame.
+u32 g_main_seq = 0;
+// g_main_seq of the last prepare that ran the temporal passes, -1 for none since create
+u32 g_last_run_seq = u32(-1);
 
 class CBlender_ssfx_scope_upscale : public IBlender
 {
@@ -167,8 +172,10 @@ void draw_upscale(u32 e, scope_target_id a, scope_target_id b)
 	RCache.Render(D3DPT_TRIANGLELIST, offset, 0, 4, 0, 2);
 }
 
-// Blend this frame's position/heat with the history, then pack them as the next history. A cold
-// start seeds the history first from the freshly copied upscaled_pos/heat.
+// R4's order: blend this frame's position/heat with the history into upscaled_pos/heat, then
+// pack those as the history of the next frame. On a cold start upscaled_pos/heat already hold
+// the unblended frame (the caller copied them) and the history is stale, so only the pack runs:
+// blending first would reproject the frame by its own motion vectors against a seed of itself.
 void run_upscale(bool cold)
 {
 	const bool saved_scissor_on = RCache.m_scissor_enabled;
@@ -178,9 +185,8 @@ void run_upscale(bool cold)
 	const Fvector2 saved_vp_override = RCache.get_ViewportSizeOverride();
 	RCache.reset_ViewportSizeOverride();
 
-	if (cold)
-		draw_upscale(1, TGT_POS_PV, TGT_DATA_PV);
-	draw_upscale(0, TGT_POS, TGT_HEAT);
+	if (!cold)
+		draw_upscale(0, TGT_POS, TGT_HEAT);
 	draw_upscale(1, TGT_POS_PV, TGT_DATA_PV);
 
 	// closes the scope the draws opened and invalidates the staged targets, the caller sets its own
@@ -288,7 +294,7 @@ void r5_ssfx_scope_destroy()
 	g_upscale.destroy();
 	g_geom.destroy();
 	g_upscale_ok = false;
-	g_last_run_frame = u32(-1);
+	g_last_run_seq = u32(-1);
 	for (u32 i = 0; i < TGT_COUNT; ++i)
 	{
 		g_rt[i].destroy();
@@ -300,7 +306,12 @@ void r5_ssfx_scope_destroy()
 
 void r5_ssfx_scope_prime()
 {
-	if (!g_rt[TGT_SCENE_FINAL] || !FrameLoopVK.m_frame_valid)
+	if (!g_rt[TGT_SCENE_FINAL])
+		return;
+	// the SVP frame renders the scope camera: it is not a step of the main camera's history
+	if (!Device.m_SecondViewport.IsSVPFrame())
+		++g_main_seq;
+	if (!FrameLoopVK.m_frame_valid)
 		return;
 
 	bool need = false;
@@ -341,9 +352,15 @@ void r5_ssfx_scope_prepare()
 		    "VK ssfx scope: quad geometry unavailable, temporal upscaled_pos pass off, per-frame copies stay in use");
 	}
 
-	// Cold start: the passes did not run on the previous frame (first reticle frame, or scoped in
-	// again after an idle gap), so the history is stale or empty. The copies below seed it.
-	const bool cold = g_last_run_frame == u32(-1) || Device.dwFrame - g_last_run_frame > 1;
+	// The temporal pass blends the MAIN camera's frames: never on an SVP frame (scope camera, the
+	// copies below serve it), and once per main frame (a second reticle phase in the same frame
+	// keeps the first one's result instead of blending the same frame twice).
+	const bool svp = Device.m_SecondViewport.IsSVPFrame();
+	const bool blended_already = g_upscale_ok && !svp && g_last_run_seq == g_main_seq;
+	const bool run = g_upscale_ok && !svp && !blended_already;
+	// Cold start: the passes did not run on the previous main frame (first reticle frame, or
+	// scoped in again after an idle gap), so the history is stale or empty. The copies seed it.
+	const bool cold = run && (g_last_run_seq == u32(-1) || g_main_seq - g_last_run_seq > 1);
 
 	if (!g_logged_first_prepare)
 	{
@@ -356,16 +373,16 @@ void r5_ssfx_scope_prepare()
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
 	copy_target(cmd, TGT_SCENE_FINAL, T->rt_scene);
 	// the copies are the producer without the temporal pass, and its seed on a cold start
-	if (!g_upscale_ok || cold)
+	if (!blended_already && (!run || cold))
 	{
 		copy_target(cmd, TGT_POS, T->rt_Position);
 		copy_target(cmd, TGT_HEAT, T->rt_Heat);
 	}
 	RCache.invalidate_RT();
 
-	if (g_upscale_ok)
+	if (run)
 	{
-		g_last_run_frame = Device.dwFrame;
+		g_last_run_seq = g_main_seq;
 		run_upscale(cold);
 	}
 }
