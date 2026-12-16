@@ -312,13 +312,17 @@ int r__vk_point_face_cull = 1;
 //	                    before a face's stored verdict becomes not-visible.
 int r__vk_light_occq = 1;
 int r__vk_light_occq_hysteresis = 4;
-//	  r__vk_light_occq_precise  A/B for the light-face flip investigation. 0 (default) =
-//	                    queries begin with flags 0 (non-precise: ANY non-zero
-//	                    count means visible, never threshold it). 1 = begin with
+//	  r__vk_light_occq_precise  1 (default) = queries begin with
 //	                    VK_QUERY_CONTROL_PRECISE_BIT (exact sample counts);
 //	                    clamped to 0 when the device lacks occlusionQueryPrecise.
+//	                    0 = flags 0 (non-precise: ANY non-zero count means visible,
+//	                    never threshold it). Live logs on the RX 6950 XT showed
+//	                    multi-second episodes where every light face flipped to
+//	                    Visible with raw counts of only 1-2 (driver boolean) at
+//	                    +3 ms of point-light shadow cost; real counts (184-677)
+//	                    only appeared with precise on or during level load.
 //	                    Read at every vkCmdBeginQuery, so it toggles live.
-int r__vk_light_occq_precise = 0;
+int r__vk_light_occq_precise = 1;
 //	  r__vk_smap_dyn_apply  5A-1 (wave5a §2.3), shadow-caster dynamic draws only;
 //	                    the scene walk is untouched. 0 = apply_object then
 //	                    apply_lmaterial, as before. 1 (default) = ROS pump only
