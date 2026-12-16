@@ -1335,7 +1335,7 @@ below.
 |---|---|
 | DX11 | everything above |
 | DX10 | targets, history, pixel passes and buffer lanes a shader reads. A `cs` pass and `set_readback` are refused |
-| Vulkan (R5) | constant, object and texture lanes, targets, history, mips and pixel passes into the owner's targets, with `s_image` at `scene` and `post`. A pass that writes `"scene"`, `"albedo"`, `"light"` or `"heat"`, a `cs` pass, `set_readback`, `set_buffer`, `Buffer<T>` lanes and masks are refused |
+| Vulkan (R5) | constant, object and texture lanes, targets, history, mips and pixel passes into the owner's targets, with `s_image` at `scene` and `post`, and a `post` pass that writes `"scene"`. A pass that writes `"albedo"`, `"light"` or `"heat"`, or `"scene"` at another stage, a `cs` pass, `set_readback`, `set_buffer`, `Buffer<T>` lanes and masks are refused |
 | DX9 | `register_target` and `register_pass` return `nil` with one `!` line |
 
 A script can ask before it registers. `gpu_lanes()` is `true` on DX11, `targets()` on DX10, DX11
