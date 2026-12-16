@@ -11,7 +11,7 @@
 #include "r5_bus_textures.h"
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/dxRenderDeviceRender.h" // DEV
-#include "../xrRenderVK/vkSH_Texture.h"       // MarkUsedThisFrame, r5_texture_task_admit_load
+#include "../xrRenderVK/vkSH_Texture.h"       // MarkUsedThisFrame, r5_texture_admit_reload_if_due
 #include "../../xrEngine/shader_bus.h"
 
 // The $user$ name of a bus lane's texture or target, or of its float or uint buffer
@@ -106,7 +106,7 @@ void r5_bus_textures_update()
 		// A texture residency or the stalled-texture sweep already dropped has no
 		// bind to reload it; queue the reload here. $user$ targets have no file.
 		if (!target->flags.bUser && !target->flags.bLoaded && !target->flags.bLoading)
-			(void)r5_texture_task_admit_load(target);
+			r5_texture_admit_reload_if_due(target);
 
 		// The bind accessor, not surface_get(): it takes no reference and never
 		// decodes on this thread (an evicted payload is re-read asynchronously).

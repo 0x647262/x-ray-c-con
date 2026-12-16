@@ -98,6 +98,13 @@ bool r5_texture_ram_first_enabled();
 // lock, no branch beyond the caller's own null check - safe on every draw.
 inline void MarkUsedThisFrame(CTexture* t) { t->dwLastUsedFrame = Device.dwFrame; }
 
+// Re-admits the load of a texture something other than a draw bind wants back
+// (the shader bus lane pass), under apply_load's own gate: the failed-load
+// backoff (r5_texture_retry_due) and the same-frame emergency-eviction guard.
+// Without the gate a lane naming a file that cannot load would queue a load
+// every frame.
+void r5_texture_admit_reload_if_due(CTexture* t);
+
 // Shader bus texture lane lookup (r5_bus_textures.h owns the aliases): the
 // registered `$user$<name>` texture for a shader resource declared `bus_<id>`,
 // nullptr for any other name or when no alias exists. Find-only - never creates

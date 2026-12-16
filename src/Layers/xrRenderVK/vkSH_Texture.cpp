@@ -470,6 +470,14 @@ ID3DBaseTexture* CTexture::surface_get_for_bind_impl(VK_TexturePayload* payload)
 	return pSurface;
 }
 
+void r5_texture_admit_reload_if_due(CTexture* t)
+{
+	// The same gate CTexture::apply_load puts on an evicted texture's reload: the
+	// failed-load backoff, and no re-admit in the frame emergency eviction took it.
+	if (r5_texture_retry_due(t) && !r5_vk_residency_emergency_evicted_this_frame(t))
+		(void)r5_texture_task_admit_load(t);
+}
+
 CTexture* r5_bus_alias_texture(LPCSTR hlsl_name)
 {
 	if (!hlsl_name || 0 != strncmp(hlsl_name, "bus_", 4))
