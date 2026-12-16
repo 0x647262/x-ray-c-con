@@ -4764,6 +4764,12 @@ void CRender::render_rain_smap()
 	render_smap_static(gathered ? rain_casters : Visuals, F, budget, considered, draws, "rain", &rain_draw_scratch,
 	                    true, &ssa_rejected, SMAP_SPLIT_RAIN);
 	m_rain_smap_active = draws > 0;
+	//	phase_rain_smap_begin armed a colour and a depth clear for the scope the first caster
+	//	draw opens. With no caster nothing opens it, and the latch would stay armed until some
+	//	unrelated later scope - the first shader bus stage target or phase_rain's own quads -
+	//	took it and wiped what it holds. The sun, spot and point smaps open their scope eagerly
+	//	for the same reason (set_RT_apply above); do it here too.
+	RCache.set_RT_apply();
 
 	if (RenderDebug::Enabled())
 	{
@@ -12542,6 +12548,11 @@ void CRender::Render()
 				Target->phase_ssfx_volumetric_blur();
 		}
 
+		//	Shader bus stage 'lighting': R4 runs it first thing in phase_combine, after the
+		//	lights and volumetrics and before phase_ssao / the SSFX AO and IL passes, which
+		//	read the light accumulator. R5's accumulate and volumetric blur are done here.
+		r5_bus_phase(ShaderBus::stage_lighting);
+
 		//	Ambient occlusion into rt_ssao. The G-buffer is complete and
 		//	untouched by the accumulator, so AO can read it here; it must
 		//	run before the composite, whose scene_lit consumes the result.
@@ -12607,10 +12618,6 @@ void CRender::Render()
 			//	existed) would feed phase_ssfx_ssr's "s_prev_pos" read THIS
 			//	frame's position instead of last frame's.
 		}
-
-		//	Shader bus stage 'lighting': the start of the combine, after the lights, AO/IL and
-		//	volumetrics (R4: first thing in phase_combine).
-		r5_bus_phase(ShaderBus::stage_lighting);
 
 		//	The sky and the clouds, once, straight into the combine destination
 		//	the staging below clears - R4's own order. The combine blends the lit
@@ -12943,9 +12950,6 @@ void CRender::Render()
 			if (scope_3D_fake_enabled)
 				Target->phase_3DSSReticle();
 		}
-		//	Shader bus stage 'post': before post processing (R4: after the flares, before phase_pp).
-		r5_bus_phase(ShaderBus::stage_post);
-
 		//	Foundation task: R4 runs seven separate phase functions in this
 		//	slot; collapsing them into ONE call site here is what lets..07 each
 		//	add their own stage inside phase_pp_chain() without ever touching
@@ -13020,6 +13024,11 @@ void CRender::Render()
 			R5_PHASE(R5P_flares);
 			g_pGamePersistent->Environment().RenderFlares();
 		}
+
+		//	Shader bus stage 'post', R4's slot exactly: after combine_2 and the lens flares,
+		//	immediately before phase_pp. The image is rt_pp; the final combine wrote it there
+		//	because pp_begin() asks r5_bus_post_needs_image() (see r5_bus_passes.h).
+		r5_bus_phase(ShaderBus::stage_post);
 
 		//	The actor/camera post-process, R4's slot exactly
 		//	(r4_rendertarget_phase_combine.cpp): after combine_2 AND

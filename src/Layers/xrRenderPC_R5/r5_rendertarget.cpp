@@ -44,6 +44,7 @@
 #include "r5.h"
 #include "../xrRender/FBasicVisual.h"
 #include "r5_rendertarget.h"
+#include "r5_bus_passes.h" // r5_bus_post_needs_image
 //	FVF::TL / FVF::F_TL - the "already transformed" vertex R4 feeds every
 //	mounted full-screen stub.vs through (its g_combine, r4_rendertarget.cpp).
 //	Not reachable through any other header in this chain; r5_sectors.cpp and
@@ -20092,7 +20093,10 @@ BOOL CRenderTarget::pp_begin()
 	m_pp_active = FALSE;
 	//	Suppressed under the visualiser for the reason every other grading pass
 	//	is: an instrument frame must reach the screen as buffer values.
-	if (!rt_pp || r__vkdebug_gbuffer || !r5_pp_needed())
+	//	A shader bus post pass that reads s_image or writes "scene" needs the final combine's
+	//	image in a readable target, so it also claims the frame. R4 does the same for a screenshot
+	//	(PP_Complex |= m_bMakeAsyncSS), running phase_pp with whatever identity values are set.
+	if (!rt_pp || r__vkdebug_gbuffer || !(r5_pp_needed() || r5_bus_post_needs_image()))
 		return FALSE;
 	if (!m_pp_ready)
 	{
