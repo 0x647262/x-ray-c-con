@@ -804,10 +804,16 @@ public:
 	ICF void Compute(UINT ThreadGroupCountX, UINT ThreadGroupCountY, UINT ThreadGroupCountZ);
 #endif
 #if defined(USE_DX11)
-	//	DX11 only: ID3D11Buffer does not exist on the VK arm, and R5 has no
-	//	indirect dispatch entry point behind CBackend (the shader bus compute
-	//	passes that call this live in rendertarget_phase_bus.cpp, not built by R5).
+	//	DX11 only: ID3D11Buffer does not exist on the VK arm. R5's counterpart is
+	//	the VkBuffer overload below (the shader bus compute passes that call this
+	//	live in rendertarget_phase_bus.cpp on DX11 and r5_bus_passes.cpp on R5).
 	ICF void ComputeIndirect(ID3D11Buffer* args, UINT offset);
+#endif
+#if defined(USE_VK)
+	//	R5: dispatches with the three group counts read from `args` at byte
+	//	`offset` (a shader bus args lane, r5_bus_buffers.h). Same bound shader,
+	//	textures, UAVs and constants as Compute(); see vk_submit_dispatch_indirect.
+	ICF void ComputeIndirect(VkBuffer args, VkDeviceSize offset);
 #endif
 
 	// Device create / destroy / frame signaling

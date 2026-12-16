@@ -604,6 +604,16 @@ IC void CBackend::Compute(UINT ThreadGroupCountX, UINT ThreadGroupCountY, UINT T
 	                   ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ);
 }
 
+IC void CBackend::ComputeIndirect(VkBuffer args, VkDeviceSize offset)
+{
+	stat.calls++;
+	//	Same hand-over as Compute() above.
+	vk_submit_dispatch_indirect((VkShaderModule)cs, ctable, textures_cs,
+	                            textures_uav[R5_SS_COMPUTE], (const vkState*)state,
+	                            m_aStageConstants[R_constants::BT_Compute],
+	                            args, offset);
+}
+
 IC void CBackend::get_ConstantDirect(shared_str& n, u32 DataSize, void** pVData, void** pGData, void** pPData)
 {
 	R_constant* C = get_c(n);

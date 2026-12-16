@@ -2377,6 +2377,60 @@ static bool r5_write_dummy_buffer(const VK_BufferBind& bb, VkDescriptorBufferInf
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Live texel buffers. The shader bus (r5_bus_buffers.cpp, xrRenderPC_R5, which
+// this layer cannot include) registers a resolver; the draw and dispatch paths
+// ask it for the VkBufferView behind each Buffer<T> / RWBuffer<T> binding
+// before falling back to HWVK's dummy view. The answer is a function of the
+// bound alias CTexture's name, the declaring name and the binding's shape, so
+// the resolver owns every naming rule ($user$busbuf_<id>, $user$busbufu_<id>,
+// bus_<id>).
+// ---------------------------------------------------------------------------
+static VK_TexelBufferResolver s_texel_resolver = nullptr;
+
+void vk_set_texel_buffer_resolver(VK_TexelBufferResolver fn)
+{
+	s_texel_resolver = fn;
+}
+
+// TRUE with `out` filled when the resolver has a live view for this binding.
+// `bound` is the CTexture the blender recorded at the binding's slot (null for
+// none); a name-only lookup still runs when it is null.
+static bool r5_resolve_texel_bind(const VK_BufferBind& bb, const CTexture* bound, VK_TexelBufferBinding& out)
+{
+	out = VK_TexelBufferBinding();
+	if (!s_texel_resolver ||
+	    (VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER != bb.type && VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER != bb.type))
+		return false;
+	if (!s_texel_resolver(bound ? bound->cName.c_str() : nullptr, bb.name.c_str(), bb.type, bb.elem,
+	                      bb.components, out) ||
+	    VK_NULL_HANDLE == out.view)
+	{
+		out = VK_TexelBufferBinding();
+		return false;
+	}
+	return true;
+}
+
+// Fills `w` for one buffer bind with the live view when the resolver has one
+// (the view is copied into `view_slot`, whose address the write names), else
+// with the dummy. `live` carries the fingerprint (zero for the dummy).
+static bool r5_write_buffer_bind(const VK_BufferBind& bb, const CTexture* bound, VkDescriptorBufferInfo& info,
+                                 VkBufferView& view_slot, VkWriteDescriptorSet& w, VK_TexelBufferBinding& live)
+{
+	if (r5_resolve_texel_bind(bb, bound, live))
+	{
+		w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+		w.dstBinding = bb.binding;
+		w.descriptorCount = 1;
+		w.descriptorType = bb.type;
+		view_slot = live.view;
+		w.pTexelBufferView = &view_slot;
+		return true;
+	}
+	return r5_write_dummy_buffer(bb, info, w);
+}
+
 static bool r5_view_type_fits_dim(u32 view_type, u16 dim)
 {
 	switch (dim)
@@ -2650,6 +2704,9 @@ struct VK_DescAssemblyCache
 	u32 write_count = 0;
 	VkDescriptorBufferInfo buffers[R5_MaxDescriptorWrites];
 	VkDescriptorImageInfo images[R5_MaxDescriptorWrites];
+	//	Storage for the VkBufferView a live texel-buffer write names
+	//	(pTexelBufferView == &views[i]); set once with the entry, like images.
+	VkBufferView views[R5_MaxDescriptorWrites];
 	VkWriteDescriptorSet writes[R5_MaxDescriptorWrites];
 
 	//	One fingerprint per entry in writes[0..write_count), same order,
@@ -2688,6 +2745,16 @@ struct VK_DescAssemblyCache
 		//	when `surface_is_rt` is TRUE.
 		BOOL surface_is_rt = FALSE;
 		u32 rt_generation_at_build = 0;
+		//	--- texel-buffer SRV entry (dependency 9) ---
+		//	The VK_BufferBind of a graphics Buffer<T> binding (null for every
+		//	other entry), with the view and creation token the resolver answered
+		//	at build time. A buffer's create, resize and recreate each move the
+		//	token (a recycled VkBufferView handle compares equal otherwise), so
+		//	the clean-check re-resolves and compares both every draw; (stage,
+		//	slot) above name the CBackend slot whose alias CTexture it reads.
+		const VK_BufferBind* bind = nullptr;
+		VkBufferView texel_view = VK_NULL_HANDLE;
+		u64 texel_token = 0;
 	};
 	Entry entries[R5_MaxDescriptorWrites];
 };
@@ -3887,7 +3954,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	//	The caller checks that out_count lands on the old write_count, which is what
 	//	proves the walk and the cached list still agree.
 	auto assemble = [this, &pso, find_texture, find_sampler](
-	    VkDescriptorBufferInfo* out_buffers, VkDescriptorImageInfo* out_images,
+	    VkDescriptorBufferInfo* out_buffers, VkDescriptorImageInfo* out_images, VkBufferView* out_views,
 	    VkWriteDescriptorSet* out_writes, VK_DescAssemblyCache::Entry* out_entries, u32& out_count,
 	    u64 partial_mask, u32 partial_buffer_count) -> BOOL
 	{
@@ -4265,13 +4332,18 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 
 		// --- buffer resources -------------------------------------------
 		//	StructuredBuffer / RWStructuredBuffer / Buffer<T> / RWBuffer<T> are
-		//	declared in the layout (pso.buffers) but nothing in the engine binds
-		//	them for a graphics draw yet. A statically used binding left
-		//	unwritten is VUID-vkCmdDraw-None-08114, so each takes HWVK's 16-byte
-		//	zeroed dummy (reads zero, writes land in the dummy). The list never
-		//	changes while this cache way is valid (it is keyed on the layout), so
-		//	the entries sit after the image run and are only counted, not
-		//	rewritten, by a partial walk. A missing dummy skips the draw.
+		//	declared in the layout (pso.buffers). A statically used binding left
+		//	unwritten is VUID-vkCmdDraw-None-08114, so each takes either the live
+		//	shader bus view the resolver answers for a Buffer<T> SRV (named by the
+		//	alias CTexture the blender bound at the binding's slot, or by the
+		//	declaring name) or HWVK's 16-byte zeroed dummy (reads zero, writes
+		//	land in the dummy). A graphics-stage UAV never takes a live buffer:
+		//	the bus writes its lanes from compute only, and a pixel-stage write
+		//	would have no barrier. The list's shape never changes while this
+		//	cache way is valid (it is keyed on the layout), but a live SRV's view
+		//	does, so a partial walk re-resolves exactly the entries whose bit is
+		//	set in partial_mask and only counts the rest. A missing dummy skips
+		//	the draw.
 		if (pso.buffers)
 		{
 			for (const VK_BufferBind& bb : *pso.buffers)
@@ -4281,25 +4353,37 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 					r5_report_gap("buffer descriptor writes exceed storage - walks diverged from GetLayout");
 					break;
 				}
-				if (partial)
+				if (partial && 0 == ((partial_mask >> out_count) & 1))
 				{
 					++out_count; // untouched cached entry
 					continue;
 				}
 
-				if (!r5_write_dummy_buffer(bb, out_buffers[out_count], out_writes[out_count]))
+				const bool live_srv = !bb.uav && VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER == bb.type;
+				VK_TexelBufferBinding live;
+				const BOOL written = live_srv
+					? r5_write_buffer_bind(bb, find_texture(bb.stage, bb.slot), out_buffers[out_count],
+					                       out_views[out_count], out_writes[out_count], live)
+					: r5_write_dummy_buffer(bb, out_buffers[out_count], out_writes[out_count]);
+				if (!written)
 				{
 					r5_report_gap("buffer resource has no dummy buffer/view - draw skipped");
 					out_count = 0;
 					return FALSE;
 				}
-				r5_report_gap("buffer resource has no draw-path binder - bound to the dummy buffer");
+				if (VK_NULL_HANDLE == live.view)
+					r5_report_gap("buffer resource has no draw-path binder - bound to the dummy buffer");
 
 				if (out_entries)
 				{
 					out_entries[out_count] = VK_DescAssemblyCache::Entry();
 					out_entries[out_count].is_buffer = FALSE;
 					out_entries[out_count].type = bb.type;
+					out_entries[out_count].stage = bb.stage;
+					out_entries[out_count].slot = bb.slot;
+					out_entries[out_count].bind = live_srv ? &bb : nullptr;
+					out_entries[out_count].texel_view = live.view;
+					out_entries[out_count].texel_token = live.token;
 				}
 				++out_count;
 			}
@@ -4340,6 +4424,21 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 			{
 				++buffer_entry_count; // buffer entries are always the leading run of the list
 				continue; // refreshed below regardless of validity - never forces a rebuild
+			}
+			if (e.bind)
+			{
+				//	Dependency 9: a graphics Buffer<T> SRV. Re-resolve through the same
+				//	call the walk makes; the view and the creation token must both
+				//	match what the entry was built from (a buffer recreated under a
+				//	recycled VkBufferView handle moves the token).
+				VK_TexelBufferBinding lb;
+				r5_resolve_texel_bind(*e.bind, find_texture(e.stage, e.slot), lb);
+				if (lb.view != e.texel_view || lb.token != e.texel_token)
+				{
+					stale_mask |= u64(1) << i;
+					++stale_count; // cause stays Other if the partial path has to fall back
+				}
+				continue;
 			}
 			if (VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE != e.type)
 			{
@@ -4438,7 +4537,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 			//	line up (the walk ends somewhere other than the cached count) falls back
 			//	to the full rebuild below, which rewrites everything.
 			u32 walked = 0;
-			const BOOL ok = assemble(dc.buffers, dc.images, dc.writes, dc.entries, walked, stale_mask,
+			const BOOL ok = assemble(dc.buffers, dc.images, dc.views, dc.writes, dc.entries, walked, stale_mask,
 			    buffer_entry_count);
 			if (ok && walked == dc.write_count)
 			{
@@ -4453,7 +4552,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 
 	if (full_rebuild)
 	{
-		if (!assemble(dc.buffers, dc.images, dc.writes, dc.entries, dc.write_count, 0, 0))
+		if (!assemble(dc.buffers, dc.images, dc.views, dc.writes, dc.entries, dc.write_count, 0, 0))
 		{
 			dh.valid = FALSE;
 			return FALSE;
@@ -4573,12 +4672,13 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 		const u64 t_audit0 = CPU::QPC();
 		static VkDescriptorBufferInfo s_verify_buffers[R5_MaxDescriptorWrites];
 		static VkDescriptorImageInfo s_verify_images[R5_MaxDescriptorWrites];
+		static VkBufferView s_verify_views[R5_MaxDescriptorWrites];
 		static VkWriteDescriptorSet s_verify_writes[R5_MaxDescriptorWrites];
 		//	Fingerprints of the live re-resolve, recorded only so the STALE line can say what the
 		//	walk saw (texture, surface, name-fallback); assemble() writes them and reads nothing back.
 		static VK_DescAssemblyCache::Entry s_verify_entries[R5_MaxDescriptorWrites];
 		u32 verify_count = 0;
-		const BOOL verify_ok = assemble(s_verify_buffers, s_verify_images, s_verify_writes, s_verify_entries, verify_count, 0, 0);
+		const BOOL verify_ok = assemble(s_verify_buffers, s_verify_images, s_verify_views, s_verify_writes, s_verify_entries, verify_count, 0, 0);
 
 		BOOL mismatch = !verify_ok || (verify_count != dc.write_count);
 		u32 bad_index = ~0u;
@@ -4603,6 +4703,17 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 			else if (s_verify_writes[i].pImageInfo)
 			{
 				if (0 != memcmp(&s_verify_images[i], &dc.images[i], sizeof(VkDescriptorImageInfo)))
+				{
+					mismatch = TRUE;
+					bad_index = i;
+					break;
+				}
+			}
+			else if (s_verify_writes[i].pTexelBufferView)
+			{
+				//	Compared by value: the dummy's write names an HWVK member, a live one names
+				//	views[i], and a stale cached view is the fault this audit exists to catch.
+				if (!dc.writes[i].pTexelBufferView || *s_verify_writes[i].pTexelBufferView != *dc.writes[i].pTexelBufferView)
 				{
 					mismatch = TRUE;
 					bad_index = i;
@@ -4711,6 +4822,15 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 						xr_sprintf(detail, "set 1 binding differs: cached %u %s, live %u %s",
 						    cw.dstBinding, dtype_name(cw.descriptorType), lw.dstBinding,
 						    dtype_name(lw.descriptorType));
+					else if (lw.pTexelBufferView)
+					{
+						xr_sprintf(detail,
+						    "set 1 binding %u %s (texel buffer entry, resource '%s') | cached view %llx token %llu | "
+						    "live view %llx token %llu",
+						    cw.dstBinding, dtype_name(cw.descriptorType),
+						    ce.bind ? ce.bind->name.c_str() : "?", hv(ce.texel_view), (unsigned long long)ce.texel_token,
+						    hv(le.texel_view), (unsigned long long)le.texel_token);
+					}
 					else if (lw.pBufferInfo)
 					{
 						const VkDescriptorBufferInfo& cb = dc.buffers[bad_index];
@@ -5544,11 +5664,56 @@ struct R5_ComputeBarrierBatch
 	}
 };
 
-void vk_submit_dispatch(VkShaderModule cs, const R_constant_table* ctable,
-                        CTexture* const* textures_cs, CTexture* const* uav_cs,
-                        const vkState* state,
-                        VK_ConstantBufferShadow* const* compute_constants,
-                        u32 groupsX, u32 groupsY, u32 groupsZ)
+//	One buffer barrier for a live shader bus texel buffer a dispatch binds.
+//	`pre` (a buffer the dispatch writes): every earlier reader and writer of any
+//	stage - earlier dispatches, draws of this and the previous frames, copies,
+//	indirect reads - against this dispatch's reads and writes, which covers
+//	write-after-read and write-after-write. Not needed for a buffer the dispatch
+//	only reads: its writers (a dispatch, an upload, a fill) each end with their own
+//	barrier into every consumer stage. `post` (a buffer the dispatch wrote): the
+//	storage writes against every consumer, the later shader stages, copies for a
+//	readback and indirect reads.
+static VkPipelineStageFlags2 r5_texel_buffer_stages()
+{
+	return HWVK.UploadConsumerStages() | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
+}
+
+static void r5_texel_buffer_barrier(VkBufferMemoryBarrier2& b, VkBuffer buffer, BOOL post)
+{
+	b = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+	const VkAccessFlags2 all = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
+		VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+	if (post)
+	{
+		b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+		b.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+		b.dstStageMask = r5_texel_buffer_stages();
+		b.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
+			VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+	}
+	else
+	{
+		b.srcStageMask = r5_texel_buffer_stages();
+		b.srcAccessMask = all;
+		b.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+		b.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+	}
+	b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	b.buffer = buffer;
+	b.offset = 0;
+	b.size = VK_WHOLE_SIZE;
+}
+
+//	The one dispatch implementation behind vk_submit_dispatch and
+//	vk_submit_dispatch_indirect: same close-the-scope, pipeline, descriptor and
+//	UAV-restore path; only the final command (and the args barrier) differs.
+static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable,
+                               CTexture* const* textures_cs, CTexture* const* uav_cs,
+                               const vkState* state,
+                               VK_ConstantBufferShadow* const* compute_constants,
+                               u32 groupsX, u32 groupsY, u32 groupsZ,
+                               BOOL indirect, VkBuffer args_buf, VkDeviceSize args_offset)
 {
 	//	CBackend cannot name R5_VK_StageOrdinal (shared header), so the UAV
 	//	array's stage count is written out there; it has to match the ordinal
@@ -5558,6 +5723,12 @@ void vk_submit_dispatch(VkShaderModule cs, const R_constant_table* ctable,
 	if (VK_NULL_HANDLE == cs)
 	{
 		r5_report_gap("dispatch reached the backend with no compute shader bound");
+		++DrawStatsVK.dispatches_skipped;
+		return;
+	}
+	if (indirect && (VK_NULL_HANDLE == args_buf || 0 != (args_offset & 3)))
+	{
+		r5_report_gap("indirect dispatch has no args buffer or an unaligned offset - dispatch skipped");
 		++DrawStatsVK.dispatches_skipped;
 		return;
 	}
@@ -5596,8 +5767,16 @@ void vk_submit_dispatch(VkShaderModule cs, const R_constant_table* ctable,
 	enum { MaxWrites = R5_MaxDescriptorWrites };
 	VkDescriptorBufferInfo buffers[MaxWrites];
 	VkDescriptorImageInfo images[MaxWrites];
+	VkBufferView views[MaxWrites]; // what a live texel-buffer write's pTexelBufferView names
 	VkWriteDescriptorSet writes[MaxWrites];
 	u32 write_count = 0;
+
+	//	Live shader bus buffers this dispatch binds (the resolver answered), with
+	//	whether the binding is a storage one. Barriers around the dispatch are
+	//	recorded for them; the dummy needs none.
+	VkBuffer live_buffers[MaxWrites];
+	BOOL live_written[MaxWrites];
+	u32 live_count = 0;
 
 	//	UAVs this dispatch moved to GENERAL, restored to shader-read once it
 	//	returns - see the note on VK_RenderTargets::TransitionForCompute. Sized
@@ -5735,7 +5914,12 @@ void vk_submit_dispatch(VkShaderModule cs, const R_constant_table* ctable,
 					//	push assumes that), so they cannot double as a GENERAL
 					//	target here - a dedicated storage-capable dummy avoids
 					//	the layout clash (VUID-VkWriteDescriptorSet-descriptorType-00339).
-					img.imageView = surface ? TexturesVK.View(surface) : TexturesVK.FallbackViewForStorage(s.dim);
+					//	A render target (a bus UAV target) binds through its own level-0
+					//	view: the sampled view of a mipped target spans the whole chain,
+					//	and a storage image descriptor names one level.
+					VkImageView rt_storage = surface ? RenderTargetsVK.StorageViewOf(surface) : VK_NULL_HANDLE;
+					img.imageView = rt_storage ? rt_storage
+					                           : (surface ? TexturesVK.View(surface) : TexturesVK.FallbackViewForStorage(s.dim));
 				}
 				else
 				{
@@ -5809,9 +5993,12 @@ void vk_submit_dispatch(VkShaderModule cs, const R_constant_table* ctable,
 		}
 	}
 
-	//	Buffer resources: no compute binder either, so a statically used binding
-	//	would be left unwritten (VUID-vkCmdDispatch-None-08114). Same dummy as the
-	//	draw path; a missing dummy drops the dispatch (the UAV restore still runs).
+	//	Buffer resources. A statically used binding left unwritten is
+	//	VUID-vkCmdDispatch-None-08114, so each takes the live shader bus view the
+	//	resolver answers - named by the alias CTexture the blender bound at the
+	//	binding's slot (t# from textures_cs, u# from uav_cs) or by the declaring
+	//	name - or the dummy. A missing dummy drops the dispatch (the UAV restore
+	//	still runs).
 	BOOL set_ready = TRUE;
 	if (pso.buffers)
 	{
@@ -5822,11 +6009,20 @@ void vk_submit_dispatch(VkShaderModule cs, const R_constant_table* ctable,
 				r5_report_gap("compute buffer descriptor writes exceed storage - walks diverged from GetLayout");
 				break;
 			}
-			if (!r5_write_dummy_buffer(bb, buffers[write_count], writes[write_count]))
+			CTexture* const* const from = bb.uav ? uav_cs : textures_cs;
+			const CTexture* const bound = (bb.slot < CBackend::mtMaxPixelShaderTextures) ? from[bb.slot] : nullptr;
+			VK_TexelBufferBinding live;
+			if (!r5_write_buffer_bind(bb, bound, buffers[write_count], views[write_count], writes[write_count], live))
 			{
 				r5_report_gap("compute buffer resource has no dummy buffer/view - dispatch skipped");
 				set_ready = FALSE;
 				break;
+			}
+			if (VK_NULL_HANDLE != live.view && VK_NULL_HANDLE != live.buffer && live_count < MaxWrites)
+			{
+				live_buffers[live_count] = live.buffer;
+				live_written[live_count] = (VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER == bb.type);
+				++live_count;
 			}
 			++write_count;
 		}
@@ -5835,6 +6031,40 @@ void vk_submit_dispatch(VkShaderModule cs, const R_constant_table* ctable,
 	//	Every layout transition the walk above queued, before anything reads or
 	//	writes the images (the push below only names them).
 	pre_barriers.Flush(cmd);
+
+	//	Buffer barriers before the dispatch: each written live buffer against
+	//	everything that touched it before (see r5_texel_buffer_barrier), and an
+	//	indirect args buffer made visible to INDIRECT_COMMAND_READ - a compute
+	//	write or a transfer (a CPU row upload) of it is the source.
+	if (set_ready)
+	{
+		VkBufferMemoryBarrier2 pre[MaxWrites + 1];
+		u32 pre_count = 0;
+		for (u32 i = 0; i < live_count; ++i)
+			if (live_written[i])
+				r5_texel_buffer_barrier(pre[pre_count++], live_buffers[i], FALSE);
+		if (indirect)
+		{
+			VkBufferMemoryBarrier2& a = pre[pre_count++];
+			a = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+			a.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+			a.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+			a.dstStageMask = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
+			a.dstAccessMask = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+			a.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			a.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			a.buffer = args_buf;
+			a.offset = 0;
+			a.size = VK_WHOLE_SIZE;
+		}
+		if (pre_count)
+		{
+			VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+			di.bufferMemoryBarrierCount = pre_count;
+			di.pBufferMemoryBarriers = pre;
+			vkCmdPipelineBarrier2(cmd, &di);
+		}
+	}
 
 	//	pso.set0 (3.5C-3): a kernel whose Set 0 exceeds maxPushDescriptors takes
 	//	an allocated set (write it, bind it) instead of the push. The UAV
@@ -5868,7 +6098,28 @@ void vk_submit_dispatch(VkShaderModule cs, const R_constant_table* ctable,
 		                            write_count, writes);
 
 	if (set_ready)
-		vkCmdDispatch(cmd, groupsX, groupsY, groupsZ);
+	{
+		if (indirect)
+			vkCmdDispatchIndirect(cmd, args_buf, args_offset);
+		else
+			vkCmdDispatch(cmd, groupsX, groupsY, groupsZ);
+
+		//	The storage writes of this dispatch against every later consumer of
+		//	each written live buffer - the next dispatch of a multi-run pass, the
+		//	draws that read the lane, a readback copy, an indirect args read.
+		VkBufferMemoryBarrier2 post[MaxWrites];
+		u32 post_count = 0;
+		for (u32 i = 0; i < live_count; ++i)
+			if (live_written[i])
+				r5_texel_buffer_barrier(post[post_count++], live_buffers[i], TRUE);
+		if (post_count)
+		{
+			VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+			di.bufferMemoryBarrierCount = post_count;
+			di.pBufferMemoryBarriers = post;
+			vkCmdPipelineBarrier2(cmd, &di);
+		}
+	}
 
 	//	Restore every UAV to the layout the graphics path assumes, so the draw
 	//	that reads this dispatch's output next needs no special case for it.
@@ -5882,4 +6133,24 @@ void vk_submit_dispatch(VkShaderModule cs, const R_constant_table* ctable,
 		++DrawStatsVK.dispatches;
 	else
 		++DrawStatsVK.dispatches_skipped;
+}
+
+void vk_submit_dispatch(VkShaderModule cs, const R_constant_table* ctable,
+                        CTexture* const* textures_cs, CTexture* const* uav_cs,
+                        const vkState* state,
+                        VK_ConstantBufferShadow* const* compute_constants,
+                        u32 groupsX, u32 groupsY, u32 groupsZ)
+{
+	r5_dispatch_common(cs, ctable, textures_cs, uav_cs, state, compute_constants, groupsX, groupsY, groupsZ,
+	                   FALSE, VK_NULL_HANDLE, 0);
+}
+
+void vk_submit_dispatch_indirect(VkShaderModule cs, const R_constant_table* ctable,
+                                 CTexture* const* textures_cs, CTexture* const* uav_cs,
+                                 const vkState* state,
+                                 VK_ConstantBufferShadow* const* compute_constants,
+                                 VkBuffer args_buf, VkDeviceSize args_offset)
+{
+	r5_dispatch_common(cs, ctable, textures_cs, uav_cs, state, compute_constants, 0, 0, 0,
+	                   TRUE, args_buf, args_offset);
 }
