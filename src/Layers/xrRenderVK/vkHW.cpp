@@ -2786,7 +2786,7 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 	ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
 		VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 	//	A usage the surface does not support fails vkCreateSwapchainKHR
-	//	(VUID-01427), and only after the old chain has been retired. Refused
+	//	(VUID-VkSwapchainCreateInfoKHR-imageUsage-01274), and only after the old chain has been retired. Refused
 	//	here instead, with the current swapchain still live.
 	if (ci.imageUsage & ~caps.supportedUsageFlags)
 	{
@@ -2966,12 +2966,14 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 		vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
 		vci.format = swapchain_format;
 		vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-		if (VK_SUCCESS != vkCreateImageView(device, &vci, nullptr, &swapchain_views[i]))
+		VkImageView view = VK_NULL_HANDLE;
+		if (VK_SUCCESS != vkCreateImageView(device, &vci, nullptr, &view))
 		{
 			VkLog(ELogCategory::Presentation, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
 				"VK: swapchain image view %u creation failed", i);
 			return discard_chain();
 		}
+		swapchain_views[i] = view;
 		if (ext_debug_utils && RenderDebug::MarkersEnabled())
 		{
 			string64 sc_name;
