@@ -199,15 +199,16 @@ private:
 struct VK_ConstantProbe
 {
 	//	FALSE means nothing below carries information: the constant is not
-	//	written to this stage at all, its run-time class is not a scalar or
-	//	vector one (this probe reads a single float4's worth of lanes, not a
-	//	matrix), or its block/offset lands outside the shadow. Deliberately NOT
+	//	written to this stage at all, its run-time class is not a scalar, vector
+	//	or matrix one (the value fields hold a single float4's worth of lanes; a
+	//	matrix reports its first stored row there and its whole extent in the
+	//	hashes), or its block/offset lands outside the shadow. Deliberately NOT
 	//	the clamp GetCBuffer applies - reporting block 0's bytes as this
 	//	constant's would invent evidence rather than admit the lookup failed.
 	bool     found = false;
 	u32      block = 0;			//	block index within the stage
 	u32      offset = 0;		//	byte offset of the constant inside the block
-	u32      bytes = 0;			//	bytes its reflected class covers, 4..16
+	u32      bytes = 0;			//	bytes its reflected class covers, 4..64
 
 	//	CPU shadow half: what set() last wrote, as the shadow holds it now.
 	//	`changed` is the upload gate - TRUE means the next draw re-uploads;
@@ -219,6 +220,7 @@ struct VK_ConstantProbe
 	bool     shadow_changed = false;
 	bool     shadow_ring_direct = false;
 	Fvector4 shadow_value{};
+	u32      shadow_hash = 0;	//	FNV-1a of all `bytes` of the shadow's copy
 
 	//	Dynamic-ring half: the slice this shadow was last uploaded into, and
 	//	the same constant read back out of it. `where` names which of the
@@ -239,6 +241,7 @@ struct VK_ConstantProbe
 	u32      ring_frame = u32(-1);
 	bool     ring_read = false;
 	Fvector4 ring_value{};
+	u32      ring_hash = 0;		//	FNV-1a of all `bytes` read back from the ring; valid with ring_read
 };
 
 //	Fills `out` for C's writes into `stage`, overwriting every field. Pure
@@ -246,7 +249,9 @@ struct VK_ConstantProbe
 //	cursor, so bracketing a draw with two calls cannot change what that draw
 //	uploads or binds. The ring half reads back HOST_ACCESS_SEQUENTIAL_WRITE
 //	(write-combined) memory, which is orders of magnitude slower to read than
-//	to write - for a throttled diagnostic, never a per-draw path.
-void vk_probe_constant(const R_constant* C, R_constants::BufferType stage, VK_ConstantProbe& out);
+//	to write - for a throttled diagnostic, never a per-draw path. `read_ring`
+//	FALSE skips that read: everything else (the shadow half, ring_offset/_size/
+//	_frame, `where`) is still filled and ring_read stays FALSE.
+void vk_probe_constant(const R_constant* C, R_constants::BufferType stage, VK_ConstantProbe& out, bool read_ring = true);
 
 #endif	//	vkR_constants_cacheH

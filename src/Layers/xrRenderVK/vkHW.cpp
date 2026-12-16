@@ -53,6 +53,7 @@ VK_HW HWVK;
 //	exists in a -dxdebug run, the one state where the dedicated sink opens.
 extern float r__vk_streaming_budget;
 extern int r__vk_light_occq_precise; // r5.cpp: 0 = occlusion queries begin with flags 0, 1 = PRECISE_BIT
+extern int r__vk_occq_cmd_reset;     // r5.cpp: 0 = occlusion pool reset on the host when supported, 1 = vkCmdResetQueryPool
 
 namespace
 {
@@ -4704,6 +4705,12 @@ void VK_HW::OccqClearBookkeeping()
 	occq_result_count = 0;
 	occq_harvest_slot = R5_OCCQ_NONE;
 	occq_result_epoch = 0;
+	for (u32 s = 0; s < R5_FRAMES_IN_FLIGHT; ++s)
+	{
+		occq_reset_frame[s] = 0;
+		occq_reset_cmd[s] = false;
+	}
+	occq_harvest_info = VK_OccqHarvestInfo{};
 }
 
 void VK_HW::OccqResetSlot(VkCommandBuffer cmd, u32 slot)
@@ -4724,7 +4731,14 @@ void VK_HW::OccqResetSlot(VkCommandBuffer cmd, u32 slot)
 	//	Host reset when enabled: BeginFrame already waited out the slot's previous
 	//	submit and OccqCollectSlot already read its results, so nothing can still
 	//	be using or need these queries (VUID-vkResetQueryPool-firstQuery-02741).
-	if (has_host_query_reset)
+	//	r__vk_occq_cmd_reset 1 (S2.7a, hypothesis H5: a driver that mishandles the
+	//	host reset) records the GPU command instead, exactly what the no-host-reset
+	//	fallback has always done; the cvar is re-read per slot reset so it toggles
+	//	live. Default 0 keeps the original choice.
+	const bool host_reset = has_host_query_reset && !r__vk_occq_cmd_reset;
+	occq_reset_frame[slot] = Device.dwFrame;
+	occq_reset_cmd[slot] = !host_reset;
+	if (host_reset)
 		vkResetQueryPool(device, occq_pool, slot * R5_OCCQ_PER_SLOT, R5_OCCQ_PER_SLOT);
 	else
 		vkCmdResetQueryPool(cmd, occq_pool, slot * R5_OCCQ_PER_SLOT, R5_OCCQ_PER_SLOT);
@@ -4817,6 +4831,13 @@ void VK_HW::OccqCollectSlot(u32 slot)
 	memset(occq_raw_samples, 0, sizeof(occq_raw_samples));
 
 	const u32 used = occq_used[slot];
+	//	The READ use's reset provenance, before OccqResetSlot (later in BeginFrame)
+	//	overwrites it for the new use. For the -vkdebug flip report only.
+	occq_harvest_info = VK_OccqHarvestInfo{};
+	occq_harvest_info.reset_frame = occq_reset_frame[slot];
+	occq_harvest_info.reset_cmd = occq_reset_cmd[slot];
+	occq_harvest_info.collect_frame = Device.dwFrame;
+	occq_harvest_info.used = used;
 	//	Epoch, submitted and the timeline counter all gate the read (see
 	//	OccqSlotComplete): an un-submitted use (failed vkEndCommandBuffer) never
 	//	executed its reset, so its range still holds the use before it, and an
@@ -4836,6 +4857,8 @@ void VK_HW::OccqCollectSlot(u32 slot)
 	if (VK_ERROR_DEVICE_LOST == res)
 		device_lost.fetch_add(1, std::memory_order_relaxed);
 	const bool usable = (VK_SUCCESS == res || VK_NOT_READY == res); // anything else: all Invalid, fail open
+	occq_harvest_info.read = true;
+	occq_harvest_info.vk_result = s32(res);
 
 	u32 hidden = 0, visible = 0, invalid = 0;
 	for (u32 i = 0; i < used; ++i)

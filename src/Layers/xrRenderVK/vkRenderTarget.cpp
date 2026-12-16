@@ -2498,6 +2498,7 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 	VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
 	m_depth_format = VK_FORMAT_UNDEFINED;
 	m_depth_shadow_map = FALSE;
+	m_open_depth_clear = FALSE;
 	if (zb)
 	{
 		depth.imageView = zb;
@@ -2509,6 +2510,7 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 		//	because everything drawing in those phases passes a 1.0-cleared test
 		//	anyway.
 		depth.loadOp = m_clear_depth_next ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+		m_open_depth_clear = m_clear_depth_next;
 		//	Depth clears to 1.0 against a LESSEQUAL test; stencil starts at 0.
 		depth.clearValue.depthStencil = {m_clear_depth_value, 0};
 		depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -2611,6 +2613,13 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 	m_open = TRUE;
 	++m_generation;
 	++m_opens;
+	if (m_open_depth_clear)
+	{
+		m_last_depth_clear_frame = Device.dwFrame;
+		m_last_depth_clear_opens = m_opens;
+		m_last_depth_clear_view = zb;
+		m_last_depth_clear_who = m_clear_armed_by;
+	}
 	m_ring_at_open = u64(ConstantRingVK.cursor);
 	m_qpc_at_open = RenderDebug::Enabled() ? CPU::QPC() : 0;
 	m_draws_at_open = DrawStatsVK.draws;

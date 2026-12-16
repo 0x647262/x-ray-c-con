@@ -671,6 +671,22 @@ public:
 	u32 ColorCount() const { return m_color_count; }
 	VkFormat ColorFormat(u32 i) const { return (i < 4) ? m_color_formats[i] : VK_FORMAT_UNDEFINED; }
 	VkFormat DepthFormat() const { return m_depth_format; }
+	// The open (or last open) scope's depth attachment view, VK_NULL_HANDLE for none.
+	VkImageView DepthView() const { return m_zb; }
+	// Depth/stencil clear provenance for the -vkdebug occlusion flip report
+	// (CRender::occq_apply_harvest): whether the CURRENT scope opened with a
+	// CLEAR depth load op (stencil shares the depth attachment's load op, except
+	// for a shadow map), and the last scope open that cleared depth - the engine
+	// frame, the opens counter (Opens() - LastDepthClearOpens() = scope opens
+	// since, all of which LOADed), the view cleared and ClearArmedBy() as it
+	// stood then (a later ClearNextOpen can have renamed the armer, so read it as
+	// "who armed last", not a proof of who armed depth). Plain stores at scope
+	// open; nothing reads them in a normal run.
+	BOOL OpenedWithDepthClear() const { return m_open_depth_clear; }
+	u32 LastDepthClearFrame() const { return m_last_depth_clear_frame; }
+	u32 LastDepthClearOpens() const { return m_last_depth_clear_opens; }
+	VkImageView LastDepthClearView() const { return m_last_depth_clear_view; }
+	LPCSTR LastDepthClearWho() const { return m_last_depth_clear_who; }
 	// TRUE when the scope's depth attachment carries a stencil plane that holds
 	// defined contents: false for none, for depth-only formats such as a
 	// D32_SFLOAT shadow map, and for a shadow map on the D32_SFLOAT_S8_UINT
@@ -948,6 +964,11 @@ private:
 	VkImageView m_last_color_clear_view = VK_NULL_HANDLE;
 	BOOL m_clear_depth_next = FALSE;
 	float m_clear_depth_value = 1.f;
+	BOOL m_open_depth_clear = FALSE;
+	u32 m_last_depth_clear_frame = 0;
+	u32 m_last_depth_clear_opens = 0;
+	VkImageView m_last_depth_clear_view = VK_NULL_HANDLE;
+	LPCSTR m_last_depth_clear_who = nullptr;
 	BOOL m_use_color_mask = FALSE;
 	u32 m_color_clear_mask = 0;
 	u32 m_generation = 0;

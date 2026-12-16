@@ -8292,6 +8292,10 @@ void CRenderTarget::phase_occq()
 	bool bound = false;
 	bool scope_ok = true;
 	const Fvector no_roll = {0.f, 0.f, 0.f};
+	//	S2.7a diagnostics (-vkdebug only, CRender::occq_log_harvest): per-hull identity and what
+	//	its draw bound. Pure reads of CPU state; nothing below changes a draw or a decision.
+	const bool occq_dbg = RenderDebug::Enabled();
+	u32 occq_ring_reads = 0;
 
 	for (CLight_R5* L : RImplementation.v_all_lights)
 	{
@@ -8401,7 +8405,8 @@ void CRenderTarget::phase_occq()
 				//	re-bind. If a dispatch closed it, RCache's RT cache was
 				//	invalidated by the dispatch; the explicit invalidate here makes
 				//	the reopen unconditional even if that ever stops being true.
-				if (!RenderScopeVK.IsOpen())
+				const bool scope_was_open = RenderScopeVK.IsOpen();
+				if (!scope_was_open)
 					RCache.invalidate_RT();
 				RCache.set_RT(rt_Position->pRT, 0);
 				RCache.set_RT(rt_Color->pRT, 1);
@@ -8413,6 +8418,30 @@ void CRenderTarget::phase_occq()
 				scope_ok = RenderScopeVK.IsOpen() ? true : false;
 				if (!scope_ok)
 					break; // a hull drawn outside a scope would be dropped and read as hidden
+				if (occq_dbg)
+				{
+					//	First-hull draw state: is the depth the hulls test the scene's own, when was
+					//	it last cleared, and what viewport/scissor the hull draws will see (H1, H2).
+					CRender::OccqScopeProbe sp{};
+					sp.frame = frame;
+					sp.depth_view = u64((uintptr_t)RenderScopeVK.DepthView());
+					sp.depth_image = u64((uintptr_t)RenderTargetsVK.ImageOf(RenderScopeVK.DepthView()));
+					sp.scene_depth_image = u64((uintptr_t)RenderTargetsVK.ImageOf((VkImageView)rt_Depth->pZRT));
+					sp.extent_w = RenderScopeVK.Extent().width;
+					sp.extent_h = RenderScopeVK.Extent().height;
+					sp.opens = RenderScopeVK.Opens();
+					sp.depth_clear_frame = RenderScopeVK.LastDepthClearFrame();
+					sp.depth_clear_opens = RenderScopeVK.LastDepthClearOpens();
+					sp.depth_clear_who = RenderScopeVK.LastDepthClearWho();
+					sp.open_cleared_depth = RenderScopeVK.OpenedWithDepthClear() ? true : false;
+					sp.scope_was_open = scope_was_open;
+					sp.scissor_enabled = RCache.m_scissor_enabled;
+					sp.scissor = RCache.m_scissor;
+					sp.vp_override_w = RCache.get_ViewportSizeOverride().x;
+					sp.vp_override_h = RCache.get_ViewportSizeOverride().y;
+					sp.depth_format = u32(RenderScopeVK.DepthFormat());
+					RImplementation.occq_note_scope(sp);
+				}
 			}
 
 			Fmatrix volume;
@@ -8441,11 +8470,61 @@ void CRenderTarget::phase_occq()
 			RCache.set_CullMode(CULL_CCW);
 			RCache.set_Stencil(TRUE, D3DCMP_LESSEQUAL, 0x01, 0xff, 0x00);
 			const u32 draws0 = DrawStatsVK.draws;
+			const u32 pushes_skipped0 = occq_dbg ? DrawStatsVK.descriptor_pushes_skipped : 0;
 			r5_accum_draw_volume(g_accum_mask, shape);
+			//	Right after the draw: the VS block's ring offset still names the slice this draw's
+			//	descriptor bound. Ring bytes are read back (write-combined memory) for the first few
+			//	hulls of the frame only.
+			CRender::OccqIssueDiag diag{};
+			if (occq_dbg)
+			{
+				diag.light_id = u32(uintptr_t(L) >> 4) & 0xFFFFFFu;
+				diag.face = u8(f);
+				diag.is_spot = is_spot ? 1 : 0;
+				diag.dist = Device.vCameraPosition.distance_to(posWS);
+				diag.range = L->get_range();
+				//	The matrix in the byte layout VK_ConstantBufferShadow::set stores it (row r =
+				//	column r of the engine matrix), hashed with the probe's FNV-1a.
+				const float rows[16] = {wvp._11, wvp._21, wvp._31, wvp._41, wvp._12, wvp._22, wvp._32, wvp._42,
+				                        wvp._13, wvp._23, wvp._33, wvp._43, wvp._14, wvp._24, wvp._34, wvp._44};
+				auto fnv = [](const void* p, u32 n) {
+					u32 h = 2166136261u;
+					for (u32 i = 0; i < n; ++i)
+						h = (h ^ static_cast<const u8*>(p)[i]) * 16777619u;
+					return h;
+				};
+				diag.wvp_hash = fnv(rows, sizeof(rows));
+				VK_ConstantProbe cp;
+				vk_probe_constant(RCache.get_c(m_const_names.m_WVP), R_constants::BT_VertexBuffer, cp,
+				                  occq_ring_reads < CRender::R5_OCCQ_DIAG_RING_READS);
+				diag.ring_off = u32(-1);
+				diag.where = '-';
+				if (cp.found)
+				{
+					diag.flags |= CRender::OCCQ_D_PROBE;
+					diag.ring_off = cp.ring_offset;
+					diag.where = u8(cp.where[0] & ~0x20); // 'p','s','r','u','o','n' -> upper case
+					//	A 3x4/2x4 reflection stores fewer rows than the 4x4 hashed above.
+					if (cp.shadow_hash != fnv(rows, _min(cp.bytes, u32(sizeof(rows)))))
+						diag.flags |= CRender::OCCQ_D_SHADOW_BAD;
+					if (cp.ring_frame != frame)
+						diag.flags |= CRender::OCCQ_D_STALE_FRAME;
+					if (cp.ring_read)
+					{
+						++occq_ring_reads;
+						diag.flags |= CRender::OCCQ_D_RING_READ;
+						diag.ring_hash = cp.ring_hash;
+						if (cp.ring_hash != cp.shadow_hash)
+							diag.flags |= CRender::OCCQ_D_RING_BAD;
+					}
+				}
+				if (DrawStatsVK.descriptor_pushes_skipped != pushes_skipped0)
+					diag.flags |= CRender::OCCQ_D_PUSH_ELIDED;
+			}
 			HWVK.OccqEnd(cmd, idx);
 			if (DrawStatsVK.draws == draws0)
 				HWVK.OccqCancel(idx); // PrepareDrawVK refused the draw: 0 samples would be a lie
-			RImplementation.occq_record(idx, L, f);
+			RImplementation.occq_record(idx, L, f, occq_dbg ? &diag : nullptr);
 			if (RenderDebug::Enabled())
 				++g_occq_faces_queried;
 			//	Re-arm now so the harvest latency does not re-query this face meanwhile.

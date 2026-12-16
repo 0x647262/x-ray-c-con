@@ -330,6 +330,17 @@ int r__vk_light_occq_hysteresis = 4;
 //	                    only appeared with precise on or during level load.
 //	                    Read at every vkCmdBeginQuery, so it toggles live.
 int r__vk_light_occq_precise = 1;
+//	  r__vk_occq_cmd_reset  S2.7a diagnostic A/B for the occlusion pool reset
+//	                    (VK_HW::OccqResetSlot). 0 (default) = the original
+//	                    behaviour: vkResetQueryPool on the host where the device
+//	                    supports hostQueryReset. 1 = record vkCmdResetQueryPool
+//	                    into the frame's command buffer instead (what a device
+//	                    without hostQueryReset always does). Tests the hypothesis
+//	                    that the false-visible flips come from the driver's host
+//	                    reset path; a harvest line's `reset=host|cmd` says which a
+//	                    use really took. No effect on devices without host reset.
+//	                    Re-read at every slot reset, so it toggles live.
+int r__vk_occq_cmd_reset = 0;
 //	  r__vk_smap_dyn_apply  5A-1 (wave5a §2.3), shadow-caster dynamic draws only;
 //	                    the scene walk is untouched. 0 = apply_object then
 //	                    apply_lmaterial, as before. 1 (default) = ROS pump only
@@ -372,6 +383,7 @@ namespace
 		CMD4(CCC_R5IntNoSave, "r__vk_light_occq", &r__vk_light_occq, 0, 2);
 		CMD4(CCC_R5IntNoSave, "r__vk_light_occq_hysteresis", &r__vk_light_occq_hysteresis, 1, 8);
 		CMD4(CCC_R5IntNoSave, "r__vk_light_occq_precise", &r__vk_light_occq_precise, 0, 1);
+		CMD4(CCC_R5IntNoSave, "r__vk_occq_cmd_reset", &r__vk_occq_cmd_reset, 0, 1);
 		CMD4(CCC_R5IntNoSave, "r__vk_smap_dyn_apply", &r__vk_smap_dyn_apply, 0, 2);
 		CMD4(CCC_R5IntNoSave, "r__vk_shadow_mdi", &r__vk_shadow_mdi, 0, 2);
 		CMD4(CCC_R5IntNoSave, "r__vk_shadow_mdi_indirect", &r__vk_shadow_mdi_indirect, 0, 1);
@@ -5275,7 +5287,7 @@ u32 g_occq_pop_resets = 0;
 
 //	4B-HWOCC-2 pending table and harvest. Contract: r5.h (CRender::m_occq_pending),
 //	primitives: vkHW.h (VK_HW::Occq*). Render thread only.
-void CRender::occq_record(u32 idx, CLight_R5* L, u32 face)
+void CRender::occq_record(u32 idx, CLight_R5* L, u32 face, const OccqIssueDiag* diag)
 {
 	if (R5_OCCQ_NONE == idx || idx >= R5_OCCQ_PER_SLOT)
 		return;
@@ -5299,7 +5311,19 @@ void CRender::occq_record(u32 idx, CLight_R5* L, u32 face)
 		probe.vp_zmax = r5_vp_depth_max;
 		probe.depth_format = u32(RenderScopeVK.DepthFormat());
 		probe.precise = (r__vk_light_occq_precise && HWVK.has_occlusion_query_precise) ? 1 : 0;
+		if (diag)
+		{
+			m_occq_diag[slot][idx] = *diag;
+			m_occq_diag[slot][idx].valid = 1;
+		}
 	}
+}
+
+void CRender::occq_note_scope(const OccqScopeProbe& probe)
+{
+	const u32 slot = FrameLoopVK.frame_index;
+	if (slot < R5_FRAMES_IN_FLIGHT)
+		m_occq_scope[slot] = probe;
 }
 
 void CRender::occq_forget_light(const CLight_R5* L)
@@ -5397,45 +5421,223 @@ void CRender::occq_apply_harvest()
 	//	Flip probe (see m_occq_probe, r5.h): a harvest of at least 4 results that
 	//	all agree is a decisive one; a decisive harvest that disagrees with the
 	//	previous decisive one is the moment the whole population changed verdict.
-	if (RenderDebug::Enabled() && applied_visible + applied_hidden >= 4 &&
-	    (0 == applied_visible || 0 == applied_hidden))
+	//	S2.7a: that harvest gets the full report (occq_log_harvest), and any other
+	//	harvest with results gets its summary once per 10 s as 'VK occq probe:'.
+	if (RenderDebug::Enabled())
 	{
-		const u8 regime = applied_visible ? 1 : 2;
-		if (m_occq_regime && m_occq_regime != regime)
+		bool flip = false, to_visible = false;
+		if (applied_visible + applied_hidden >= 4 && (0 == applied_visible || 0 == applied_hidden))
 		{
-			const OccqIssueProbe& probe = m_occq_probe[slot];
-			//	Raw counts of this harvest's non-Invalid results: all 1 = driver booleans,
-			//	small = edge pixels, large = full-hull counts. Gathered only here, at flip time.
+			const u8 regime = applied_visible ? 1 : 2;
+			flip = m_occq_regime && m_occq_regime != regime;
+			to_visible = 1 == regime;
+			m_occq_regime = regime;
+		}
+		static u32 s_occq_probe_next = 0;
+		if (flip || ((applied_visible + applied_hidden) && r5_throttled(s_occq_probe_next, 10000)))
+		{
 			u64 raw[R5_OCCQ_PER_SLOT];
 			const u32 n_raw = HWVK.OccqRawSamples(slot, raw, R5_OCCQ_PER_SLOT);
-			u32 n_valid = 0;
-			for (u32 i = 0; i < n_raw && i < n; ++i)
-				if (EOccqResult::Invalid != res[i])
-					raw[n_valid++] = raw[i];
-			u64 raw_min = 0, raw_p50 = 0, raw_max = 0;
-			if (n_valid)
-			{
-				std::sort(raw, raw + n_valid);
-				raw_min = raw[0];
-				raw_p50 = raw[n_valid / 2];
-				raw_max = raw[n_valid - 1];
-			}
-			VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-			    "VK light occq flip: %s | %u results in one harvest at frame %u, issued frame %u | issuing "
-			    "frame's last hull ran with viewport depth [%.5f %.5f], scope depth format %u (0 = none) | "
-			    "camera (%.2f %.2f %.2f) | raw samples over %u results min %llu p50 %llu max %llu, precise %d",
-			    1 == regime ? "hidden -> visible" : "visible -> hidden", applied_visible + applied_hidden, frame,
-			    probe.frame, probe.vp_zmin, probe.vp_zmax, probe.depth_format, VPUSH(Device.vCameraPosition),
-			    n_valid, static_cast<unsigned long long>(raw_min), static_cast<unsigned long long>(raw_p50),
-			    static_cast<unsigned long long>(raw_max), int(probe.precise));
+			occq_log_harvest(slot, res, raw, n_raw < n ? n_raw : n, applied_visible, applied_hidden, flip, to_visible);
 		}
-		m_occq_regime = regime;
+		ZeroMemory(m_occq_diag[slot], used * sizeof(OccqIssueDiag));
 	}
 	//	Once-only guarantee: the slot's range is empty from here, so a second call
 	//	for the same slot (HWVK.OccqHarvest returns the same cache again) finds
 	//	used == 0 and returns above.
 	ZeroMemory(row, used * sizeof(OccqPending));
 	m_occq_pending_used[slot] = 0;
+}
+
+//	S2.7a (occq false-visible root cause). Report of one harvest, -vkdebug only.
+//	Lines (grep tokens), one flip = the first four kinds back to back:
+//	  VK light occq flip: ...   unchanged legacy line (regime, counts, camera, raw min/p50/max).
+//	  VK occq probe: ...        same summary for a non-flip harvest, at most once per 10 s.
+//	  VK occq scope: ...        slot/frame provenance and the issuing frame's first-hull draw state.
+//	  VK occq stats: ...        the discriminators below.
+//	  VK occq row NN: ...       flip only, the first 16 non-Invalid queries in issue order.
+//	Reading `stats` (each is a count of this harvest's non-Invalid results):
+//	  distinct lights/raw/wvp/ring_off   how many different values the harvest holds. Identical raw
+//	      counts across different lights with different wvp = the GPU measured the same pixels.
+//	  same ring_off but different wvp (H2-GPU)   a hull whose constant-ring offset equals an earlier
+//	      hull's though its matrix differs: the draw bound the earlier hull's constants.
+//	  same wvp across different lights (H2-CPU)   the CPU built the same matrix for two lights.
+//	  one light's faces with the same raw (H5)   faces of one light, with different matrices, that
+//	      returned an identical count: a counter that repeated rather than measured.
+//	  shadow!=wvp / ring!=shadow   the VS shadow, or the bytes read back from the ring slice, do not
+//	      hold the matrix phase_occq set (ring reads cover the first R5_OCCQ_DIAG_RING_READS hulls
+//	      of the frame only: write-combined memory).
+//	Reading `scope`: `depth image == scene depth image` must read match; a depth cleared in the
+//	issue frame with `opens earlier` small is normal (the G-buffer clear), one cleared AFTER the scene
+//	pass or on another view is H1. `viewport override` must be 0x0 and `scissor` off for a hull.
+void CRender::occq_log_harvest(u32 slot, const EOccqResult* res, const u64* raw, u32 n, u32 applied_visible,
+                               u32 applied_hidden, bool flip, bool to_visible)
+{
+	const OccqIssueProbe& probe = m_occq_probe[slot];
+	const OccqScopeProbe& sp = m_occq_scope[slot];
+	const OccqIssueDiag* dg = m_occq_diag[slot];
+	const VK_OccqHarvestInfo& hi = HWVK.OccqHarvestInfo();
+	const u32 frame = Device.dwFrame;
+	typedef unsigned long long ull;
+
+	//	Non-Invalid results in issue order; `sorted` is the same raw counts for the percentiles.
+	u32 idx[R5_OCCQ_PER_SLOT];
+	u64 sorted[R5_OCCQ_PER_SLOT];
+	u32 nv = 0;
+	for (u32 i = 0; i < n && i < R5_OCCQ_PER_SLOT; ++i)
+		if (EOccqResult::Invalid != res[i])
+		{
+			idx[nv] = i;
+			sorted[nv] = raw[i];
+			++nv;
+		}
+	u64 raw_min = 0, raw_p50 = 0, raw_max = 0;
+	if (nv)
+	{
+		std::sort(sorted, sorted + nv);
+		raw_min = sorted[0];
+		raw_p50 = sorted[nv / 2];
+		raw_max = sorted[nv - 1];
+	}
+
+	//	Raw counts of this harvest's non-Invalid results: all 1 = driver booleans,
+	//	small = edge pixels, large = full-hull counts.
+	if (flip)
+		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
+		    "VK light occq flip: %s | %u results in one harvest at frame %u, issued frame %u | issuing "
+		    "frame's last hull ran with viewport depth [%.5f %.5f], scope depth format %u (0 = none) | "
+		    "camera (%.2f %.2f %.2f) | raw samples over %u results min %llu p50 %llu max %llu, precise %d",
+		    to_visible ? "hidden -> visible" : "visible -> hidden", applied_visible + applied_hidden, frame,
+		    probe.frame, probe.vp_zmin, probe.vp_zmax, probe.depth_format, VPUSH(Device.vCameraPosition),
+		    nv, ull(raw_min), ull(raw_p50), ull(raw_max), int(probe.precise));
+	else
+		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
+		    "VK occq probe: %u visible %u hidden at frame %u, issued frame %u | issuing "
+		    "frame's last hull ran with viewport depth [%.5f %.5f], scope depth format %u (0 = none) | "
+		    "camera (%.2f %.2f %.2f) | raw samples over %u results min %llu p50 %llu max %llu, precise %d",
+		    applied_visible, applied_hidden, frame, probe.frame, probe.vp_zmin, probe.vp_zmax, probe.depth_format,
+		    VPUSH(Device.vCameraPosition), nv, ull(raw_min), ull(raw_p50), ull(raw_max), int(probe.precise));
+
+	VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
+	    "VK occq scope: slot %u | issued frame %u (scope probe frame %u), harvested frame %u, slot reset in frame %u "
+	    "via %s, results %s rc %d for %u queries | depth image 0x%llx vs scene depth image 0x%llx (%s), scope depth "
+	    "view 0x%llx format %u, extent %ux%u | scope opens %u, depth last cleared in frame %u (%u opens before this "
+	    "scope's first hull, armed by %s), this scope opened with a depth clear %d, scope already open at phase entry "
+	    "%d | viewport override %.0fx%.0f, scissor %s [%d %d %d %d]",
+	    slot, probe.frame, sp.frame, hi.collect_frame, hi.reset_frame, hi.reset_cmd ? "cmd" : "host",
+	    hi.read ? "read" : "not read", int(hi.vk_result), hi.used, ull(sp.depth_image), ull(sp.scene_depth_image),
+	    sp.depth_image == sp.scene_depth_image ? "match" : "DIFFERENT", ull(sp.depth_view), sp.depth_format,
+	    sp.extent_w, sp.extent_h, sp.opens, sp.depth_clear_frame, sp.opens - sp.depth_clear_opens,
+	    sp.depth_clear_who ? sp.depth_clear_who : "?", int(sp.open_cleared_depth), int(sp.scope_was_open),
+	    sp.vp_override_w, sp.vp_override_h, sp.scissor_enabled ? "ON" : "off", sp.scissor.x1, sp.scissor.y1,
+	    sp.scissor.x2, sp.scissor.y2);
+
+	static const u64 k_hist_hi[7] = {0, 1, 4, 16, 256, 4096, 65536};
+	u32 hist[8] = {};
+	u32 d_lights = 0, d_raw = 0, d_wvp = 0, d_off = 0;
+	u32 same_off_diff_wvp = 0, same_wvp_diff_light = 0, same_light_same_raw = 0;
+	u32 shadow_bad = 0, ring_read = 0, ring_bad = 0, push_elided = 0, stale = 0, with_diag = 0;
+	u64 mode_raw = 0;
+	u32 mode_n = 0;
+	for (u32 a = 0; a < nv; ++a)
+	{
+		const u32 i = idx[a];
+		const OccqIssueDiag& d = dg[i];
+		const u64 r = raw[i];
+		u32 h = 0;
+		while (h < 7 && r > k_hist_hi[h])
+			++h;
+		++hist[h];
+		u32 cnt = 0;
+		for (u32 b = 0; b < nv; ++b)
+			if (raw[idx[b]] == r)
+				++cnt;
+		if (cnt > mode_n)
+		{
+			mode_n = cnt;
+			mode_raw = r;
+		}
+		bool new_raw = true, new_light = true, new_wvp = true, new_off = true;
+		bool off_dw = false, wvp_dl = false, light_raw = false;
+		for (u32 b = 0; b < a; ++b)
+		{
+			const u32 j = idx[b];
+			const OccqIssueDiag& e = dg[j];
+			if (raw[j] == r)
+				new_raw = false;
+			if (!d.valid || !e.valid)
+				continue;
+			if (e.light_id == d.light_id)
+			{
+				new_light = false;
+				if (raw[j] == r && e.face != d.face)
+					light_raw = true;
+			}
+			if (e.wvp_hash == d.wvp_hash)
+			{
+				new_wvp = false;
+				if (e.light_id != d.light_id)
+					wvp_dl = true;
+			}
+			if (e.where == d.where && e.ring_off == d.ring_off)
+			{
+				new_off = false;
+				if (e.wvp_hash != d.wvp_hash)
+					off_dw = true;
+			}
+		}
+		d_raw += new_raw ? 1u : 0u;
+		if (!d.valid)
+			continue;
+		++with_diag;
+		d_lights += new_light ? 1u : 0u;
+		d_wvp += new_wvp ? 1u : 0u;
+		d_off += new_off ? 1u : 0u;
+		same_off_diff_wvp += off_dw ? 1u : 0u;
+		same_wvp_diff_light += wvp_dl ? 1u : 0u;
+		same_light_same_raw += light_raw ? 1u : 0u;
+		shadow_bad += (d.flags & OCCQ_D_SHADOW_BAD) ? 1u : 0u;
+		ring_read += (d.flags & OCCQ_D_RING_READ) ? 1u : 0u;
+		ring_bad += (d.flags & OCCQ_D_RING_BAD) ? 1u : 0u;
+		push_elided += (d.flags & OCCQ_D_PUSH_ELIDED) ? 1u : 0u;
+		stale += (d.flags & OCCQ_D_STALE_FRAME) ? 1u : 0u;
+	}
+	VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
+	    "VK occq stats: %u results, %u with issue data | distinct lights %u raw %u wvp %u ring_off %u | most "
+	    "common raw %llu x%u | raw histogram 0:%u 1:%u 2-4:%u 5-16:%u 17-256:%u 257-4096:%u 4097-65536:%u "
+	    ">65536:%u | same ring_off but different wvp (H2-GPU) %u, same wvp across different lights (H2-CPU) %u, "
+	    "one light's faces with the same raw (H5) %u | shadow!=wvp %u, ring reads %u (ring!=shadow %u), push "
+	    "elided %u, stale ring frame %u",
+	    nv, with_diag, d_lights, d_raw, d_wvp, d_off, ull(mode_raw), mode_n, hist[0], hist[1], hist[2], hist[3],
+	    hist[4], hist[5], hist[6], hist[7], same_off_diff_wvp, same_wvp_diff_light, same_light_same_raw,
+	    shadow_bad, ring_read, ring_bad, push_elided, stale);
+
+	if (!flip)
+		return;
+	const u32 rows = nv < 16u ? nv : 16u;
+	for (u32 k = 0; k < rows; ++k)
+	{
+		const u32 i = idx[k];
+		const OccqIssueDiag& d = dg[i];
+		if (!d.valid)
+		{
+			VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
+			    "VK occq row %02u: q%u %s raw=%llu (no issue data)", k, i,
+			    EOccqResult::Visible == res[i] ? "visible" : "hidden", ull(raw[i]));
+			continue;
+		}
+		char ring_hash[16];
+		if (d.flags & OCCQ_D_RING_READ)
+			xr_sprintf(ring_hash, sizeof(ring_hash), "%08x", d.ring_hash);
+		else
+			xr_strcpy(ring_hash, sizeof(ring_hash), "-");
+		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
+		    "VK occq row %02u: q%u L%06x f%u %s %s raw=%llu wvp=%08x off=%u%c ring=%s dist=%.1f range=%.1f "
+		    "flags=0x%02x",
+		    k, i, d.light_id, u32(d.face), d.is_spot ? "spot" : "point",
+		    EOccqResult::Visible == res[i] ? "visible" : "hidden", ull(raw[i]), d.wvp_hash, d.ring_off,
+		    char(d.where), ring_hash, d.dist, d.range, d.flags);
+	}
 }
 
 //	The stored verdict, whatever the mode. The staleness rule is applied HERE too,

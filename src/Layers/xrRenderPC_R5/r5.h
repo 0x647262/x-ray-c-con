@@ -668,6 +668,7 @@ extern float r_ssaGLOD_start, r_ssaGLOD_end;
 extern int r__vk_light_occq;
 extern int r__vk_light_occq_hysteresis;
 extern int r__vk_light_occq_precise; // A/B: 1 = VK_QUERY_CONTROL_PRECISE_BIT on light occlusion queries (r5.cpp)
+extern int r__vk_occq_cmd_reset;     // A/B: 1 = reset the occlusion query pool with vkCmdResetQueryPool even where host reset exists (r5.cpp)
 //	5B (shadow static multi-draw-indirect), console only, never saved.
 //	r__vk_shadow_mdi: 0 = per-draw replay, 1 (default) = the sun-cascade and
 //	frozen local-light static replays are ordered by (SPass*, SGeometry*) and
@@ -3281,9 +3282,80 @@ public:
 	};
 	OccqIssueProbe m_occq_probe[R5_FRAMES_IN_FLIGHT] = {};
 	u8 m_occq_regime = 0;
+
+	//	S2.7a root-cause diagnostics, all written only under RenderDebug::Enabled()
+	//	(-vkdebug) and read only by occq_apply_harvest's report; none of it feeds
+	//	back into any decision.
+	//	OccqScopeProbe: the draw state of the issuing frame's FIRST hull, taken once
+	//	per frame by phase_occq after it bound the G-buffer set. Separates H1 (the
+	//	depth the hulls test against is not the scene's: wrong image, a clear since)
+	//	and the viewport/scissor half of H2 from the per-query columns below.
+	struct OccqScopeProbe
+	{
+		u32 frame;                 //	Device.dwFrame of the issuing frame
+		u64 depth_view;            //	the open scope's depth attachment view (handle bits)
+		u64 depth_image;           //	... and its VkImage
+		u64 scene_depth_image;     //	VkImage of rt_Depth, what the hulls are meant to test against
+		u32 extent_w, extent_h;    //	scope extent
+		u32 opens;                 //	RenderScopeVK.Opens() at the first hull
+		u32 depth_clear_frame;     //	frame of the last scope open that cleared depth
+		u32 depth_clear_opens;     //	RenderScopeVK.Opens() at that open
+		LPCSTR depth_clear_who;    //	ClearArmedBy() at that open (may name a later colour-clear armer)
+		bool open_cleared_depth;   //	the scope the hulls drew in opened with a CLEAR depth/stencil load op
+		bool scope_was_open;       //	a scope was already open when phase_occq entered (false = it had to reopen one)
+		bool scissor_enabled;
+		Irect scissor;             //	RCache.m_scissor as the hull draws saw it
+		float vp_override_w, vp_override_h; //	CBackend::m_viewport_size_override (0,0 = full scope extent)
+		u32 depth_format;
+	};
+	OccqScopeProbe m_occq_scope[R5_FRAMES_IN_FLIGHT] = {};
+	//	OccqIssueDiag: one hull's identity and what its draw bound, indexed like
+	//	m_occq_pending (slot, query index). `light_id` is the light's address >> 4
+	//	(24 bits), NOT stable across a light's destruction and only meaningful to tell
+	//	lights apart inside one report. wvp_hash hashes the hull matrix in the byte
+	//	layout the VS block stores it; ring_off is the offset of the VS constant block
+	//	the draw bound (VK_ConstantBufferShadow::RingOffset right after the draw), so
+	//	two hulls with different wvp_hash and the same ring_off in one frame mean the
+	//	second draw reused the first's constants (H2-GPU). ring_hash is the same
+	//	matrix read BACK from the ring (only for the first R5_OCCQ_DIAG_RING_READS
+	//	hulls of a frame - write-combined memory), shadow_hash the shadow's copy.
+	static constexpr u32 R5_OCCQ_DIAG_RING_READS = 8;
+	enum : u32
+	{
+		OCCQ_D_PROBE = 1,        //	vk_probe_constant found the VS m_WVP constant
+		OCCQ_D_SHADOW_BAD = 2,   //	shadow_hash != wvp_hash: set_c did not leave the matrix in the shadow
+		OCCQ_D_RING_READ = 4,    //	ring_hash is valid
+		OCCQ_D_RING_BAD = 8,     //	ring_hash != shadow_hash: the ring slice does not hold the shadow's bytes
+		OCCQ_D_PUSH_ELIDED = 16, //	the draw's descriptor push was skipped as identical to the previous draw's
+		OCCQ_D_STALE_FRAME = 32  //	the ring offset belongs to an earlier engine frame
+	};
+	struct OccqIssueDiag
+	{
+		u32 light_id;
+		u32 wvp_hash;
+		u32 ring_off;
+		u32 ring_hash;
+		float dist, range;
+		u32 flags;  //	OCCQ_D_*
+		u8 face;
+		u8 is_spot;
+		u8 where;   //	'P' primary 'S' spill 'R' retired 'U' unmapped 'O' out-of-range 'N' never, '-' no probe
+		u8 valid;   //	written by phase_occq this use; cleared at harvest
+	};
+	OccqIssueDiag m_occq_diag[R5_FRAMES_IN_FLIGHT][R5_OCCQ_PER_SLOT] = {};
 	//	Records the query `idx` (returned by HWVK.OccqBegin for the CURRENT frame
 	//	slot) as testing `face` of `L`. R5_OCCQ_NONE / out of range is a no-op.
-	void occq_record(u32 idx, CLight_R5* L, u32 face);
+	//	`diag` (null outside -vkdebug) is stored in m_occq_diag.
+	void occq_record(u32 idx, CLight_R5* L, u32 face, const OccqIssueDiag* diag = nullptr);
+	//	Stores the issuing frame's first-hull draw state (see OccqScopeProbe).
+	void occq_note_scope(const OccqScopeProbe& probe);
+	//	-vkdebug report of one harvest of `slot` (res/raw: HWVK.OccqHarvest/
+	//	OccqRawSamples, n entries): the legacy 'VK light occq flip:' line when `flip`
+	//	(to_visible = the new regime is Visible), else the 10 s 'VK occq probe:'
+	//	heartbeat, then 'VK occq scope:' / 'VK occq stats:' and, on a flip, up to 16
+	//	'VK occq row' lines. See r5.cpp for the formats and how to read them.
+	void occq_log_harvest(u32 slot, const EOccqResult* res, const u64* raw, u32 n, u32 applied_visible,
+	                      u32 applied_hidden, bool flip, bool to_visible);
 	//	Nulls every pending entry that names `L`. Called from ~CLight_R5, which
 	//	also covers address reuse (a later light allocated at the same address).
 	void occq_forget_light(const CLight_R5* L);

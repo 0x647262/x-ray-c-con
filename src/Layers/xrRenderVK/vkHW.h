@@ -104,6 +104,21 @@ struct VK_OccqStats
 	u32 overflow = 0;  // OccqBegin calls refused because the slot's 512 were used
 };
 
+// What the last harvest read, kept for the -vkdebug flip report (r5.cpp,
+// CRender::occq_apply_harvest). Captured by OccqCollectSlot BEFORE
+// OccqResetSlot overwrites the slot's per-use bookkeeping for the NEW use, so
+// it describes the use whose results were read. Written unconditionally (a
+// handful of stores per frame); only the report is gated on RenderDebug.
+struct VK_OccqHarvestInfo
+{
+	u32 reset_frame = 0;   // Device.dwFrame the READ use's slot reset was recorded
+	u32 collect_frame = 0; // Device.dwFrame of the harvest read
+	u32 used = 0;          // queries the read use issued
+	s32 vk_result = 0;     // vkGetQueryPoolResults' VkResult (0 = SUCCESS, 1 = NOT_READY); 0 when no read happened
+	bool reset_cmd = false; // the READ use's reset was vkCmdResetQueryPool (else vkResetQueryPool on the host)
+	bool read = false;     // a vkGetQueryPoolResults call happened for this harvest
+};
+
 // Where a VK_QueueGuard acquisition of VK_HW::queue_guard happens, for the
 // -dxdebug 'VK lock:' census. Submit is the frame-end scope in
 // VK_FrameLoop::EndFrame: upload flush + vkQueueSubmit2 + vkQueuePresentKHR
@@ -1309,12 +1324,22 @@ public:
 	u32 occq_harvest_slot = R5_OCCQ_NONE; // slot occq_result belongs to
 	u64 occq_result_epoch = 0;
 	VK_OccqStats occq_stats;
+	// Per slot, the CURRENT use: which frame its reset was recorded in and
+	// whether that reset was the GPU command (r__vk_occq_cmd_reset 1 or no host
+	// reset support) rather than the host call. Moved into occq_harvest_info when
+	// the use is harvested; see VK_OccqHarvestInfo.
+	u32 occq_reset_frame[R5_FRAMES_IN_FLIGHT] = {};
+	bool occq_reset_cmd[R5_FRAMES_IN_FLIGHT] = {};
+	VK_OccqHarvestInfo occq_harvest_info;
+	const VK_OccqHarvestInfo& OccqHarvestInfo() const { return occq_harvest_info; }
 
 	// TRUE when the pool exists. FALSE = every primitive is a no-op.
 	bool OccqAvailable() const { return VK_NULL_HANDLE != occq_pool; }
 
 	// Resets the slot's whole range - on the host (vkResetQueryPool) when
-	// has_host_query_reset, else by recording vkCmdResetQueryPool - and zeroes the slot's
+	// has_host_query_reset and r__vk_occq_cmd_reset is 0, else by recording
+	// vkCmdResetQueryPool (the cvar is the S2.7a A/B for a driver that
+	// mishandles host reset; 0 = the original behaviour) - and zeroes the slot's
 	// current-use bookkeeping (used, submitted, harvested, cancel marks) and
 	// stamps its epoch. Called by BeginFrame next to GpuTimestampResetSlot:
 	// outside any render scope, unconditional (not gated on RenderDebug::Enabled()).

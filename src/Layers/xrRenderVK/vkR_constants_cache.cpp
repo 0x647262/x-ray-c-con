@@ -109,9 +109,10 @@ const R_constant_load* r5_probe_load(const R_constant* C, R_constants::BufferTyp
 
 // Bytes the reflected run-time class actually covers, mirroring
 // VK_ConstantBufferShadow::set's own class switch for the scalar/vector
-// classes. A class outside that set - a matrix, or one the write path itself
-// rejects - reads as zero rather than as a plausible 16: the probe compares
-// one float4's worth of lanes, and inventing a width would report the next
+// classes, plus the matrix classes (2/3/4 float4 rows, as the shadow stores
+// them - see VK_ConstantProbe: only the first row is copied out, the whole
+// extent is hashed). A class the write path itself rejects reads as zero
+// rather than as a plausible 16: inventing a width would report the next
 // member of the block as a mismatched component of this one.
 u32 r5_probe_bytes(u16 cls)
 {
@@ -121,12 +122,24 @@ u32 r5_probe_bytes(u16 cls)
 	case RC_1x2: return u32(2 * sizeof(float));
 	case RC_1x3: return u32(3 * sizeof(float));
 	case RC_1x4: return u32(4 * sizeof(float));
+	case RC_2x4: return u32(2 * sizeof(Fvector4));
+	case RC_3x4: return u32(3 * sizeof(Fvector4));
+	case RC_4x4: return u32(4 * sizeof(Fvector4));
 	default: return 0;
 	}
 }
+
+// FNV-1a over `n` bytes.
+u32 r5_probe_hash(const u8* p, u32 n)
+{
+	u32 h = 2166136261u;
+	for (u32 i = 0; i < n; ++i)
+		h = (h ^ p[i]) * 16777619u;
+	return h;
+}
 } // namespace
 
-void vk_probe_constant(const R_constant* C, R_constants::BufferType stage, VK_ConstantProbe& out)
+void vk_probe_constant(const R_constant* C, R_constants::BufferType stage, VK_ConstantProbe& out, bool read_ring)
 {
 	out = VK_ConstantProbe();
 	if (!C || 0 == (C->destination & r5_probe_dest_bit(stage)))
@@ -159,7 +172,11 @@ void vk_probe_constant(const R_constant* C, R_constants::BufferType stage, VK_Co
 	out.shadow_active = S.ActiveSize();
 	out.shadow_changed = S.Changed();
 	out.shadow_ring_direct = S.RingDirect();
-	CopyMemory(&out.shadow_value[0], (const u8*)S.Data() + offset, bytes);
+	//	shadow_value/ring_value hold one float4: a matrix reports its first row there
+	//	and the hash of its whole extent.
+	const u32 copy_bytes = bytes < u32(sizeof(Fvector4)) ? bytes : u32(sizeof(Fvector4));
+	CopyMemory(&out.shadow_value[0], (const u8*)S.Data() + offset, copy_bytes);
+	out.shadow_hash = r5_probe_hash((const u8*)S.Data() + offset, bytes);
 
 	out.ring_offset = S.RingOffset();
 	out.ring_size = S.RingSize();
@@ -213,6 +230,9 @@ void vk_probe_constant(const R_constant* C, R_constants::BufferType stage, VK_Co
 		return;
 	}
 
-	CopyMemory(&out.ring_value[0], base + out.ring_offset + offset, bytes);
+	if (!read_ring)
+		return; // the caller wants the offset and where it points, not a read of write-combined memory
+	CopyMemory(&out.ring_value[0], base + out.ring_offset + offset, copy_bytes);
+	out.ring_hash = r5_probe_hash(base + out.ring_offset + offset, bytes);
 	out.ring_read = true;
 }
