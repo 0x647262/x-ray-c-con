@@ -1633,7 +1633,17 @@ void CRender::ImportParticles()
 	PSLibrary.Reload();
 }
 
-IRenderVisual* CRender::model_Create(LPCSTR name, IReader* data) { return Models->Create(name, data); }
+//	Defined in r5_loader.cpp: warms the pipelines a late-created model (weapon HUD
+//	skins and other dynamic models created after the level prewarm ran) will need,
+//	so its first draw is a cache hit instead of a 10-60 ms main-thread build.
+void r5_prewarm_model(IRenderVisual* iv);
+
+IRenderVisual* CRender::model_Create(LPCSTR name, IReader* data)
+{
+	IRenderVisual* V = Models->Create(name, data);
+	r5_prewarm_model(V);
+	return V;
+}
 IRenderVisual* CRender::model_CreateChild(LPCSTR name, IReader* data) { return Models->CreateChild(name, data); }
 IRenderVisual* CRender::model_Duplicate(IRenderVisual* V) { return Models->Instance_Duplicate((dxRender_Visual*)V); }
 void CRender::model_Logging(BOOL bEnable) { Models->Logging(bEnable); }
@@ -8207,9 +8217,9 @@ static void r5_render_hud_ui3d()
 	if (g_hud->RenderActiveItemUIQuery())
 	{
 		CHudInitializer hud_xform(true);
-		rmNear();
+		RImplementation.rmNear();
 		g_hud->RenderActiveItemUI();
-		rmNormal();
+		RImplementation.rmNormal();
 	}
 
 	//	The int overload, not the bool one: its switch maps 1 to
@@ -8220,9 +8230,9 @@ static void r5_render_hud_ui3d()
 	if (g_hud->RenderCamAttachedUIQuery())
 	{
 		CHudInitializer cam_xform(2);
-		rmNear();
+		RImplementation.rmNear();
 		g_hud->RenderCamAttachedUI();
-		rmNormal();
+		RImplementation.rmNormal();
 	}
 }
 
