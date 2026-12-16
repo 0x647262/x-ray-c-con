@@ -36,6 +36,7 @@ void r5_blend_constants_reset();
 
 int r__vk_bus_mask_dev = 0;
 bool g_r5_bus_mask_on = false;
+bool g_r5_bus_hud = false;
 u32 g_r5_bus_live = 0;
 u32 g_r5_bus_layer = 0;
 
@@ -104,6 +105,8 @@ struct mask_state
 	u32 layer = 0;
 	u32 hidden = 0;
 	u32 forward = 0;
+	// the HUD lane is declared (or forced) and the mask target exists
+	bool hud = false;
 	bool active = false;
 	u32 epoch = u32(-1);
 	// the engine lanes, registered by the first update
@@ -118,9 +121,11 @@ struct mask_state
 	xr_map<u64, UniqueVkState> derived;
 	xr_map<merged_key, merged_entry> merged;
 	xr_vector<R5BusMaskDraw> world;
+	xr_vector<R5BusMaskDraw> hud_list;
 
 	// -vkdebug counters, printed and reset about every 10 s
 	u32 stat_world = 0;
+	u32 stat_hud = 0;
 	u32 stat_ids = 0;
 	u32 stat_layer = 0;
 	u32 stat_derived_new = 0;
@@ -360,8 +365,9 @@ void run_walk(const xr_vector<R5BusMaskDraw>& list, walk_kind walk, CRT* target,
 	}
 }
 
-// Redraws a record list into the mask targets and drops it.
-void replay(xr_vector<R5BusMaskDraw>& list)
+// Redraws a record list into the mask targets and drops it. The world records also draw the id
+// walk and the layer walk, the HUD records the tag walk alone.
+void replay(xr_vector<R5BusMaskDraw>& list, bool hud)
 {
 	CRenderTarget* T = RImplementation.Target;
 	if (!FrameLoopVK.m_frame_valid || !g.rt[t_mask] || !g.rt[t_mask]->pRT || !g.ps_mask || !T || !T->rt_Depth ||
@@ -377,11 +383,11 @@ void replay(xr_vector<R5BusMaskDraw>& list)
 	if (g.exist & ~g.cleared)
 		clear_targets(g.exist & ~g.cleared);
 
-	run_walk(list, walk_tag, g.rt[t_mask]._get(), true, 0, g.stat_world);
-	if (g.rt[t_ids])
+	run_walk(list, walk_tag, g.rt[t_mask]._get(), true, 0, hud ? g.stat_hud : g.stat_world);
+	if (!hud && g.rt[t_ids])
 		run_walk(list, walk_id, g.rt[t_ids]._get(), true, 0, g.stat_ids);
 	// the layer bits draw with no depth test, so walls hide nothing
-	if (g_r5_bus_layer && g.rt[t_layer])
+	if (!hud && g_r5_bus_layer && g.rt[t_layer])
 		run_walk(list, walk_layer, g.rt[t_layer]._get(), false, g_r5_bus_layer, g.stat_layer);
 
 	RCache.bus_object.redraw = false;
@@ -408,14 +414,17 @@ void teardown(bool lanes_off)
 	drop_draw_resources();
 	g.ps_mask = ref_ps();
 	g.world.clear();
+	g.hud_list.clear();
 	g.exist = 0;
 	g.cleared = 0;
 	g.live = g.layer = g.hidden = g.forward = 0;
+	g.hud = false;
 	g.width = g.height = 0;
 	g.epoch = u32(-1);
 	g.log_signature = 0;
 	g.active = false;
 	g_r5_bus_mask_on = false;
+	g_r5_bus_hud = false;
 	g_r5_bus_live = 0;
 	g_r5_bus_layer = 0;
 }
@@ -528,6 +537,7 @@ void r5_bus_mask_update()
 	g.forward = g.rt[t_cover] ? forward : 0;
 	if (!g.rt[t_mask])
 		g.live = 0;
+	g.hud = hud && g.rt[t_mask];
 
 	if (hud)
 		ShaderBus::set(g.lane_hud, g.rt[t_mask] ? 1.f : 0.f, 0.f, 0.f, 0.f);
@@ -552,9 +562,9 @@ void r5_bus_mask_update()
 			g.stat_next_log = Device.dwTimeGlobal + 10000;
 			if (g.exist)
 				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-				    "VK bus mask: world %u draws, ids %u, layer %u (pso new %u)", g.stat_world, g.stat_ids,
-				    g.stat_layer, g.stat_derived_new);
-			g.stat_world = g.stat_ids = g.stat_layer = g.stat_derived_new = 0;
+				    "VK bus mask: world %u draws, hud %u, ids %u, layer %u (pso new %u)", g.stat_world, g.stat_hud,
+				    g.stat_ids, g.stat_layer, g.stat_derived_new);
+			g.stat_world = g.stat_hud = g.stat_ids = g.stat_layer = g.stat_derived_new = 0;
 		}
 	}
 }
@@ -564,7 +574,9 @@ void r5_bus_mask_frame(bool svp_frame)
 	if (!g.active)
 		return;
 	g.world.clear();
+	g.hud_list.clear();
 	g_r5_bus_live = g.live;
+	g_r5_bus_hud = g.hud && !svp_frame;
 	g_r5_bus_mask_on = g.live != 0 && !svp_frame;
 	g_r5_bus_layer = g_r5_bus_mask_on ? g.layer : 0;
 }
@@ -581,8 +593,8 @@ bool r5_bus_mask_layer_bypass_slow(const IRenderable* object)
 	return (object->renderable.bus_mask & g_r5_bus_layer) || ShaderBus::layer_root(object);
 }
 
-void r5_bus_mask_capture(dxRender_Visual* v, ShaderElement* e, const Fmatrix& xform, IRenderable* obj, float lod,
-                         float fov, u32 tag)
+void r5_bus_mask_capture(bool hud, dxRender_Visual* v, ShaderElement* e, const Fmatrix& xform, IRenderable* obj,
+                         float lod, float fov, u32 tag)
 {
 	R5BusMaskDraw d;
 	d.v = v;
@@ -592,13 +604,19 @@ void r5_bus_mask_capture(dxRender_Visual* v, ShaderElement* e, const Fmatrix& xf
 	d.lod = lod;
 	d.fov = fov;
 	d.tag = tag;
-	g.world.push_back(d);
+	(hud ? g.hud_list : g.world).push_back(d);
 }
 
 void r5_bus_mask_replay_world()
 {
 	if (!g.world.empty())
-		replay(g.world);
+		replay(g.world, false);
+}
+
+void r5_bus_mask_replay_hud()
+{
+	if (!g.hud_list.empty())
+		replay(g.hud_list, true);
 }
 
 void r5_bus_mask_flush()

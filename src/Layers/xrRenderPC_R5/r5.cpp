@@ -11516,6 +11516,10 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 				//	both the ordinary scene-dynamic walk and the smap walk.
 				if (scope_3D_fake_enabled && m_in_hud)
 				{
+					//	The mask redraw of this plain HUD entry (the lens entries above carry no tag)
+					if (r5_bus_mask_wants(true, val_busTag))
+						r5_bus_mask_capture(true, V, E, *xform, val_pObject, calcLOD(ssa, V->vis.sphere.R),
+						                    val_fCustomFOV, val_busTag);
 					m_scope_back.push_back({V, E, *xform, val_pObject, distSQ, ssa, false});
 				}
 				else
@@ -11527,11 +11531,12 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 					//	r5_report_scope_mismatch's own header comment.
 					const bool forward_class = !is_particle && (E->flags.iPriority / 2 != 0);
 					//	Shader bus object mask: a tagged opaque draw is recorded for the replay into
-					//	the mask targets (r5_bus_mask.h). Not under a shadow capture; a forward-class
-					//	particle drains after the replay site.
-					if (!smap && !m_in_hud && !m_particles_draining && r5_bus_mask_wants(val_busTag))
-						r5_bus_mask_capture(V, E, *xform, val_pObject, calcLOD(ssa, V->vis.sphere.R), val_fCustomFOV,
-						                    val_busTag);
+					//	the mask targets (r5_bus_mask.h); a HUD draw replays inside the HUD bracket.
+					//	Not under a shadow capture; a forward-class particle drains after the replay
+					//	site.
+					if (!smap && !m_particles_draining && r5_bus_mask_wants(m_in_hud, val_busTag))
+						r5_bus_mask_capture(m_in_hud, V, E, *xform, val_pObject, calcLOD(ssa, V->vis.sphere.R),
+						                    val_fCustomFOV, val_busTag);
 					//	R4 files dynamic visuals into mapDynamicPasses per pass and
 					//	renders every pass bucket (r__dsgraph_build.cpp,
 					//	r__dsgraph_render.cpp); drawing all passes here is the
@@ -12333,6 +12338,10 @@ void CRender::Render()
 			//	why this call sits here, still inside the CHudInitializer
 			//	bracket this block opened above, ahead of the rmNormal() below.
 			render_scope_hud();
+			//	Shader bus HUD mask: redrawn into the mask target under the HUD projection and the
+			//	near depth range, which render_scope_hud's own rmNormal() may have left.
+			rmNear();
+			r5_bus_mask_replay_hud();
 			rmNormal();
 			set_Object();
 		}
@@ -12372,7 +12381,7 @@ void CRender::Render()
 
 		//	Shader bus object masks, world records: the scene depth is complete here (dynamics,
 		//	impostors, details), still in the G-buffer scope. R4 redraws them right after the scene
-		//	phase (r4_R_render.cpp).
+		//	phase (r4_R_render.cpp). The HUD's own redraw is inside its bracket above.
 		r5_bus_mask_replay_world();
 
 		//	Wall marks: R4's slot exactly (r4_R_render.cpp) - after

@@ -10,11 +10,12 @@
 //  - add_Dynamic records every tagged opaque dynamic draw it makes (r5_bus_mask_capture): the
 //    visual, the element, the world matrix, the object and the tag. The colour draw is untouched.
 //  - A replay site redraws the records into the mask targets, once the scene depth they test
-//    against is complete: the world records after Details->Render() (r5_bus_mask_replay_world).
-//    A replay draws each pass with the pass's own vertex shader, constants and textures, the mask
-//    pixel shader, depth test EQUAL with the depth write off and the tag as the blend constant.
-//    Nothing a colour draw computes for lighting is repeated: no apply_object (it advances the
-//    light tracer) and no apply_lmaterial.
+//    against is complete: the world records after Details->Render() (r5_bus_mask_replay_world),
+//    the HUD records inside the HUD bracket (r5_bus_mask_replay_hud, under the HUD projection and
+//    depth range). A replay draws each pass with the pass's own vertex shader, constants and
+//    textures, the mask pixel shader, depth test EQUAL with the depth write off and the tag as
+//    the blend constant. Nothing a colour draw computes for lighting is repeated: no
+//    apply_object (it advances the light tracer) and no apply_lmaterial.
 //  - Every live target is cleared once per frame, before the first draw into any of them; a
 //    target nothing drew into is cleared at r5_bus_mask_flush.
 //
@@ -32,6 +33,7 @@ extern int r__vk_bus_mask_dev;
 
 // Per-frame state the hooks read; written only by r5_bus_mask_update / r5_bus_mask_frame.
 extern bool g_r5_bus_mask_on; // the world mask runs this Render: live bits, a mask target, not a second viewport
+extern bool g_r5_bus_hud;     // HUD draws redraw into the mask: the HUD lane is declared and the target exists
 extern u32 g_r5_bus_live;     // mask bits live this frame, what set_Object stamps
 extern u32 g_r5_bus_layer;    // the layer bits among them, 0 while no layer target exists
 
@@ -49,10 +51,11 @@ struct R5BusMaskDraw
 	u32 tag;
 };
 
-// True when a draw with this tag is to be recorded: a tagged draw while the world mask runs.
-inline bool r5_bus_mask_wants(u32 tag)
+// True when a draw with this tag is to be recorded: a tagged HUD draw while the HUD mask runs, a
+// tagged world draw while the world mask runs.
+inline bool r5_bus_mask_wants(bool hud, u32 tag)
 {
-	return tag && g_r5_bus_mask_on;
+	return tag && (hud ? g_r5_bus_hud : g_r5_bus_mask_on);
 }
 
 // True while the world mask runs: tagged skeletons need their bones for the mask (R4's
@@ -87,14 +90,20 @@ inline bool r5_bus_mask_layer_bypass(const IRenderable* object)
 	return g_r5_bus_layer && r5_bus_mask_layer_bypass_slow(object);
 }
 
-// Records one tagged draw; the caller tested r5_bus_mask_wants.
-void r5_bus_mask_capture(dxRender_Visual* v, ShaderElement* e, const Fmatrix& xform, IRenderable* obj,
+// Records one tagged draw; the caller tested r5_bus_mask_wants. `hud` files it with the HUD
+// records, which replay inside the HUD bracket.
+void r5_bus_mask_capture(bool hud, dxRender_Visual* v, ShaderElement* e, const Fmatrix& xform, IRenderable* obj,
                          float lod, float fov, u32 tag);
 
 // Redraws the world records into the mask targets (tag walk, then the id walk and the layer walk
 // when those targets exist) and drops them. Inside the scene's G-buffer scope with the scene depth
 // complete. Restores the staged targets afterwards.
 void r5_bus_mask_replay_world();
+
+// Redraws the HUD records into the mask target and drops them. Inside the HUD bracket
+// (CHudInitializer and rmNear already applied), tag walk only, LOADing what the frame holds: the
+// frame's one clear is taken by whichever replay or flush comes first.
+void r5_bus_mask_replay_hud();
 
 // Clears the live targets nothing drew into this frame, before the first stage that can read them.
 void r5_bus_mask_flush();
