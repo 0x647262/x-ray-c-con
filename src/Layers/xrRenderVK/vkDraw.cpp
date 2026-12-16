@@ -4335,23 +4335,20 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 						//	publish re-checks loading and pSurface under the seqlock, so a
 						//	Load/Unload/seq repoint that started while the view resolved
 						//	never leaves a fill for the old surface behind.
-						if (fp_surface && VK_NULL_HANDLE != img.imageView &&
+						u32 published_token = 0;
+						const bool published = fp_surface && VK_NULL_HANDLE != img.imageView &&
 						    VK_IMAGE_VIEW_TYPE_MAX_ENUM != resolved_type &&
 						    r5_view_type_fits_dim(resolved_type, s.dim) &&
 						    t->vk_view_publish((ID3DBaseTexture*)fp_surface, u32(resolved_type),
-						                       (u64)(uintptr_t)img.imageView, view_token))
+						                       (u64)(uintptr_t)img.imageView, view_token, &published_token);
+						if (published)
 							++s_view_cache_fills;
-						//	publish moves the token by exactly 2 when it wins the swap, ok or
-						//	not. Fold that in only when nothing else wrote since the build-time
-						//	read (view_token == fp_view_token) and the token is exactly one
-						//	publish ahead; any other write leaves the fingerprint behind, so
-						//	the next draw re-resolves.
-						if (fp_surface && view_token == fp_view_token)
-						{
-							const u32 after = t->vk_view_token();
-							if (after == view_token + 2)
-								fp_view_token = after;
-						}
+						//	A winning publish stores exactly the token it reports; fold that in
+						//	only when nothing else wrote since the build-time read
+						//	(view_token == fp_view_token). Any other write leaves the
+						//	fingerprint behind, so the next draw re-resolves.
+						if (published && view_token == fp_view_token)
+							fp_view_token = published_token;
 					}
 					img.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
