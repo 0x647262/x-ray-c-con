@@ -186,7 +186,8 @@ void dxUIRender::GetActiveTextureResolution(Fvector2& res)
 		if (RenderDebug::Enabled())
 		{
 			static xr_vector<xr_string> s_reported;
-			const xr_string name = RCache.ps_name ? RCache.ps_name : "?";
+			LPCSTR ps_name = RCache.get_ps_name();
+			const xr_string name = ps_name ? ps_name : "?";
 			if (std::find(s_reported.begin(), s_reported.end(), name) == s_reported.end())
 			{
 				s_reported.push_back(name);

@@ -492,6 +492,8 @@ public:
 					return w * 64 + b;
 		return ~0u;
 	}
+	//	Name of the pixel shader of the current draw, for diagnostics (may be null).
+	IC LPCSTR get_ps_name() const { return ps_name; }
 #endif
 	IC CTexture* get_ActiveTexture(u32 stage)
 	{
