@@ -24,13 +24,19 @@ void bus_alias(LPSTR out, u32 size, LPCSTR id, bool buffer, bool uint_rows)
 namespace
 {
 // A lane's `$user$bus_<id>` alias and the texture it shows. `applied` is the
-// surface the alias currently holds, so the per-frame pass touches the alias
+// surface the alias currently holds and `target_view_token` the target's
+// vk_view_token() when it was applied, so the per-frame pass touches the alias
 // (a seqlock view-cache invalidation and a descriptor rebuild) only on change.
+// The token matters because a render target that is destroyed and recreated can
+// get the same VkImage handle value back: the handle compares equal, but the
+// recreate went through the target's surface_set(), which moved its token, and
+// the alias's cached VkImageView is for the destroyed image.
 struct bus_texture_slot
 {
 	ref_texture alias;
 	ref_texture target;
 	ID3DBaseTexture* applied = nullptr;
+	u32 target_view_token = 0;
 };
 
 xr_vector<bus_texture_slot> g_bus_texture_slots;
@@ -107,11 +113,15 @@ void r5_bus_textures_update()
 		// The borrow is safe because this runs on the render thread right after
 		// r5_vk_residency_tick, where residency publishes replacement surfaces, and
 		// surface_set takes the alias's own reference before anything can release it.
+		// The token is read first: a surface write landing after it leaves the
+		// stored token stale, so the next frame re-applies rather than missing it.
+		const u32 token = target->vk_view_token();
 		ID3DBaseTexture* const surface = target->surface_get_for_bind();
-		if (surface != slot.applied)
+		if (surface != slot.applied || token != slot.target_view_token)
 		{
 			slot.alias->surface_set(surface);
 			slot.applied = surface;
+			slot.target_view_token = token;
 		}
 	}
 }
