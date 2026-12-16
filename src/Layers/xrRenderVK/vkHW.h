@@ -300,21 +300,26 @@ public:
 	xr_vector<VkImage> swapchain_images;
 	xr_vector<VkImageView> swapchain_views;
 	VkColorSpaceKHR swapchain_color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-	// HDR10 hard-off latch. CreateSwapchain's HDR10 surface-format negotiation
-	// is fully implemented and probes real hardware every (re)creation, but a
-	// negotiated HDR swapchain with no tonemap/FP16 scene-path consumer would
-	// present un-tonemapped PQ/scRGB values as if they were SDR - visibly wrong
-	// on an HDR display. Deliberately not wired to R5's own
-	// R5_ShaderOptions::dx11_hdr10 either: this header is self-contained by
-	// design and dx11_hdr10 lives behind RImplementation, a dependency it does
-	// not carry. This constexpr is the wiring seam, but flipping it alone is
-	// not enough, and swapping it for a read of dx11_hdr10 is not either -
-	// that field is pinned to 0 in r5_setup_shader_options precisely because
-	// no HDR10 output family exists to consume a negotiated HDR swapchain.
-	// Landing HDR10 is one change that derives dx11_hdr10 from ps_r4_hdr10_on,
-	// mounts the hdr10 tonemap/bloom/lens-flare passes, and replaces this
-	// latch last, in that order.
-	static constexpr BOOL k_hdr10_negotiation_enabled = FALSE;
+	// HDR10 negotiation. CreateSwapchain requests HDR10 when the shared
+	// console var ps_r4_hdr10_on is set (R4's switch, read the same way) and
+	// grants it only for VK_FORMAT_A2B10G10R10_UNORM_PACK32 +
+	// VK_COLOR_SPACE_HDR10_ST2084_EXT - the one pair the dev-mt PQ/Rec.2020
+	// output shaders target. There is deliberately no scRGB/FP16 fallback: that
+	// would present PQ-encoded values as linear scRGB. An unsupported request
+	// falls back to the SDR pair.
+	//
+	// hdr10_requested is the request CreateSwapchain last honoured. A full
+	// teardown/rebuild (vid_restart, resize, surface loss) re-reads the console
+	// var, because it also recreates the render targets that read it; the
+	// in-place same-shape rebuild (RebuildSwapchainSameShape) keeps targets
+	// and therefore keeps this value, so toggling the cvar only takes effect
+	// on a restart, as in R4.
+	BOOL hdr10_requested = FALSE;
+	// TRUE only while the live swapchain actually negotiated
+	// A2B10G10R10_UNORM_PACK32 + HDR10_ST2084_EXT. FALSE when HDR10 was not
+	// requested, was requested but unsupported, or no swapchain exists.
+	BOOL hdr10_negotiated = FALSE;
+	bool hdr10_active() const { return !!hdr10_negotiated; }
 
 	VmaAllocator vma_allocator = VK_NULL_HANDLE;
 	// Largest DEVICE_LOCAL heap (index, physical size), resolved once right
@@ -338,8 +343,7 @@ public:
 	// reporting VK_COLOR_SPACE_SRGB_NONLINEAR_KHR alone, and using any other
 	// VkColorSpaceKHR value in vkCreateSwapchainKHR is spec-undefined
 	// without it. Prerequisite for CreateSwapchain's HDR10 negotiation (gated
-	// separately by k_hdr10_negotiation_enabled above) to see or select
-	// anything beyond today's SDR pair at all.
+	// by ps_r4_hdr10_on) to see or select anything beyond the SDR pair at all.
 	BOOL ext_swapchain_colorspace = FALSE;
 
 	// tessellationShader, probed at device creation and enabled only when the
@@ -950,7 +954,10 @@ public:
 	// afterward; this only replaces `surface`.
 	[[nodiscard]] BOOL RecreateSurface(HWND hwnd);
 	// also handles resize: passes the old swapchain to vkCreateSwapchainKHR
-	[[nodiscard]] BOOL CreateSwapchain(u32 width, u32 height);
+	// relatch_hdr10_request: TRUE re-reads ps_r4_hdr10_on (full rebuild, which
+	// also recreates the render targets that read it); FALSE keeps the request
+	// the live swapchain was created with (in-place rebuild, targets kept).
+	[[nodiscard]] BOOL CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request = TRUE);
 	// Swapchain-only rebuild: TRUE iff the replacement swapchain has the same
 	// extent/format/colour space/image count as the one it replaced (see the
 	// definition for the preconditions and the FALSE contract).
