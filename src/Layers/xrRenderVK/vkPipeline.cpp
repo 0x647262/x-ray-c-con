@@ -1293,13 +1293,24 @@ void VK_PipelineManager::PurgeModule(u64 module_uid)
 	m_purge_epoch.store(epoch + 1, std::memory_order_release);
 }
 
-void VK_PipelineManager::NoteBuildTime(u64 t0_qpc)
+void VK_PipelineManager::NoteBuildTime(u64 t0_qpc, LPCSTR vs_name, LPCSTR ps_name)
 {
 	if (!t0_qpc)
 		return;
 	const u64 ticks = CPU::QPC() - t0_qpc;
 	if (GetCurrentThreadId() == Device.main_thread_id.load(std::memory_order_relaxed))
+	{
 		build_main_stats.Record(ticks);
+		//	Same 8 ms threshold as the census' over_b. 32 lines per run is
+		//	enough to name every hitch of a session without a flood on a
+		//	cold pipeline cache.
+		const u64 freq = CPU::qpc_freq ? CPU::qpc_freq : 1;
+		const u64 us = ticks * 1000000ull / freq;
+		static volatile LONG s_spike_lines = 0;
+		if (us > 8000 && vs_name && ps_name && ::InterlockedIncrement(&s_spike_lines) <= 32)
+			VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
+			    "VK pso spike: %.1f ms on the main thread, vs='%s' ps='%s'", double(us) / 1000.0, vs_name, ps_name);
+	}
 	else
 		build_other_count.fetch_add(1, std::memory_order_relaxed);
 }
@@ -1467,7 +1478,7 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 	entry.set0 = le->sig->set0_allocated ? &le->sig->set0 : nullptr;
 	VkResult build_result = VK_SUCCESS;
 	entry.pipeline = Build(key, info, entry.layout, &build_result);
-	NoteBuildTime(t_miss0);
+	NoteBuildTime(t_miss0, info.vs_name, info.ps_name);
 
 	xrCriticalSectionGuard guard(m_guard);
 	auto existing = m_cache.find(key);

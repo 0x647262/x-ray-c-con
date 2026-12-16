@@ -548,7 +548,10 @@ public:
 	std::atomic<u32> feedback_cache_hits{0};
 	std::atomic<u64> feedback_duration_ns{0};
 	//	t0_qpc == 0 means "not collecting" (-dxdebug was off at the miss).
-	void NoteBuildTime(u64 t0_qpc);
+	//	A main-thread build above 8 ms also logs one 'VK pso spike:' line naming
+	//	the shaders (vs_name/ps_name, graphics only), capped per run: the
+	//	histogram above says a hitch happened, this says which pipeline it was.
+	void NoteBuildTime(u64 t0_qpc, LPCSTR vs_name = nullptr, LPCSTR ps_name = nullptr);
 
 	//	Layout dedupe telemetry: constant-table layout entries built vs distinct
 	//	descriptor signatures (VkDescriptorSetLayout + VkPipelineLayout pairs)
