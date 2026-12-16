@@ -24,6 +24,7 @@
 #include "../xrRender/dxRenderDeviceRender.h" // DEV - r5_texture_prefetch_adopt's deferred-load check
 #include "vkResidency.h" // r5_vk_residency_below_content
 #include "../../xrEngine/x_ray.h"
+#include "../../xrEngine/shader_bus.h" // ShaderBus::count_pass_texture
 
 void fix_texture_name(LPSTR fn);
 
@@ -133,6 +134,19 @@ SState* CResourceManager::_CreateState(SimulatorStates& state_code)
 	// its uid, so the dedup above keeps one pipeline set per distinct state.
 	v_states.back()->state = ID3DState::Create(state_code);
 	v_states.back()->state_code = state_code;
+	// Shader bus object-mask classification; mirrors dx10ResourceManager_Resources.cpp.
+	const bool blend = state_code.get_RS(D3DRS_ALPHABLENDENABLE, FALSE) != FALSE;
+	const u32 dst = state_code.get_RS(D3DRS_DESTBLEND, D3DBLEND_ZERO);
+	v_states.back()->bus_additive = blend && dst == D3DBLEND_ONE;
+	const u32 src = state_code.get_RS(D3DRS_SRCBLEND, D3DBLEND_ONE);
+	if (v_states.back()->bus_additive && src == D3DBLEND_ONE)
+		v_states.back()->bus_add_source = SState::bus_add_one;
+	else if (v_states.back()->bus_additive && src == D3DBLEND_SRCALPHA)
+		v_states.back()->bus_add_source = SState::bus_add_alpha;
+	v_states.back()->bus_alpha_blend = blend && dst == D3DBLEND_INVSRCALPHA;
+	v_states.back()->bus_zwrite = state_code.get_RS(D3DRS_ZENABLE, TRUE) != FALSE
+		&& state_code.get_RS(D3DRS_ZFUNC, D3DCMP_LESSEQUAL) != D3DCMP_ALWAYS
+		&& state_code.get_RS(D3DRS_ZWRITEENABLE, TRUE) != FALSE;
 	return v_states.back();
 }
 
@@ -143,6 +157,19 @@ void CResourceManager::_DeleteState(const SState* state)
 	if (reclaim(v_states, state)) return;
 	RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		"ERROR: Failed to find compiled stateblock");
+}
+
+bool bus_slot_fits(u32 slot);
+
+// Counts the engine bus textures a pass samples, so their targets live while the
+// pass does (ShaderBus::samples_* stay false without it and no target is created).
+static void bus_count_pass_textures(const SPass* P, bool live)
+{
+	if (!P->constants._get())
+		return;
+	for (const ref_constant& C : P->constants->table)
+		if (C->type == RC_dx10texture && 0 == strncmp(C->name.c_str(), "bus_engine_", 11) && bus_slot_fits(C->samp.index))
+			ShaderBus::count_pass_texture(C->name.c_str(), live);
 }
 
 //--------------------------------------------------------------------------------------------------------------
@@ -157,6 +184,8 @@ SPass* CResourceManager::_CreatePass(const SPass& proto)
 	P->dwFlags |= xr_resource_flagged::RF_REGISTERED;
 	P->state = proto.state;
 	P->ps = proto.ps;
+	// _aref in the pixel shader title marks a pass that clips at def_aref
+	P->bus_aref = proto.ps._get() && strstr(proto.ps->cName.c_str(), "_aref");
 	P->vs = proto.vs;
 	P->gs = proto.gs;
 	P->hs = proto.hs;
@@ -168,6 +197,7 @@ SPass* CResourceManager::_CreatePass(const SPass& proto)
 	P->M = proto.M;
 #endif
 	P->C = proto.C;
+	bus_count_pass_textures(P, true);
 
 	v_passes.push_back(P);
 	return v_passes.back();
@@ -177,7 +207,11 @@ void CResourceManager::_DeletePass(const SPass* P)
 {
 	if (0 == (P->dwFlags & xr_resource_flagged::RF_REGISTERED)) return;
 	xrCriticalSectionGuard guard(creationGuard);
-	if (reclaim(v_passes, P)) return;
+	if (reclaim(v_passes, P))
+	{
+		bus_count_pass_textures(P, false);
+		return;
+	}
 	RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		"ERROR: Failed to find compiled pass");
 }

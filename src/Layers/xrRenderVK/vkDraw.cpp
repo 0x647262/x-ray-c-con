@@ -2118,6 +2118,37 @@ struct VK_StencilOps
 	VkCompareOp func;
 };
 
+//	The blend constants (r5_set_blend_constants, vkDraw.h). A struct rather than float[4] so the
+//	state cache's ChangedBytes can assign it. The stamp is the engine frame the value was set in;
+//	a stale stamp reads as zeros, which is this slot's frame-begin reset: no per-frame hook in
+//	this file runs unconditionally (r5_vk_stats_end_frame is -dxdebug gated, and resetting with the
+//	draw cache would wipe a live value when a frame splits its command buffer), and the stamp needs
+//	none.
+struct VK_BlendConstants
+{
+	float v[4];
+};
+static VK_BlendConstants s_blend_constants = {{0.0f, 0.0f, 0.0f, 0.0f}};
+static u32 s_blend_constants_frame = 0;
+
+void r5_set_blend_constants(const float rgba[4])
+{
+	memcpy(s_blend_constants.v, rgba, sizeof(s_blend_constants.v));
+	s_blend_constants_frame = Device.dwFrame;
+}
+
+void r5_blend_constants_reset()
+{
+	memset(s_blend_constants.v, 0, sizeof(s_blend_constants.v));
+	s_blend_constants_frame = Device.dwFrame;
+}
+
+static VK_BlendConstants r5_blend_constants_current()
+{
+	static const VK_BlendConstants zero = {{0.0f, 0.0f, 0.0f, 0.0f}};
+	return s_blend_constants_frame == Device.dwFrame ? s_blend_constants : zero;
+}
+
 struct VK_DrawStateCache
 {
 	VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -2164,6 +2195,7 @@ struct VK_DrawStateCache
 	VkBool32 stencil_test = VK_FALSE;
 	VK_StencilOps stencil_ops{};
 	u32 stencil_mask = 0, stencil_writemask = 0, stencil_ref = 0;
+	VK_BlendConstants blend_const = {{0.0f, 0.0f, 0.0f, 0.0f}};
 
 	VkBuffer vb = VK_NULL_HANDLE, ib = VK_NULL_HANDLE;
 	VkDeviceSize vb_offset = 0, ib_offset = 0;
@@ -3821,25 +3853,28 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 		c.stencil_primed = TRUE;
 	}
 
-	//	The two states that never vary. Front face is a compile-time constant
-	//	(R5_FRONT_FACE), and no blender in the r3 corpus asks for
-	//	D3DBLEND_BLENDFACTOR, so the blend constants are always zero - but
-	//	VK_DYNAMIC_STATE_BLEND_CONSTANTS is in every pipeline, so leaving it
-	//	unset would be undefined the day something does consume it. Recording
-	//	both once per command buffer is enough: nothing after that changes them.
+	//	Front face is a compile-time constant (R5_FRONT_FACE), recorded once per
+	//	command buffer. The blend constants are {0,0,0,0} unless a bus object mask
+	//	replay set a factor (r5_set_blend_constants); VK_DYNAMIC_STATE_BLEND_CONSTANTS
+	//	is in every pipeline, so they are recorded on the first draw of a command
+	//	buffer even when nothing set them, and afterwards only when the value
+	//	changes. This sits outside `!c.primed` so a mask draw records its factor
+	//	mid-buffer, and before `c.primed = TRUE` so ChangedBytes sees the
+	//	pre-record flag (unprimed: always issues, counts issued, like before).
 	if (!c.primed)
 	{
 		vkCmdSetFrontFace(cmd, R5_FRONT_FACE);
-		static constexpr float k_blend_constants[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-		vkCmdSetBlendConstants(cmd, k_blend_constants);
 		++DrawStatsVK.dynstate_issued[VK_DYNSTATE_FRONT_FACE];
-		++DrawStatsVK.dynstate_issued[VK_DYNSTATE_BLEND_CONSTANTS];
 	}
 	else
 	{
-		DrawStatsVK.dynstate_skipped += 2;
+		++DrawStatsVK.dynstate_skipped;
 		++DrawStatsVK.dynstate_elided[VK_DYNSTATE_FRONT_FACE];
-		++DrawStatsVK.dynstate_elided[VK_DYNSTATE_BLEND_CONSTANTS];
+	}
+	{
+		const VK_BlendConstants bc = r5_blend_constants_current();
+		if (c.ChangedBytes(c.blend_const, bc, VK_DYNSTATE_BLEND_CONSTANTS))
+			vkCmdSetBlendConstants(cmd, c.blend_const.v);
 	}
 	//	Last statement of the block on purpose: every Changed() above has to see
 	//	the pre-record value of this flag.

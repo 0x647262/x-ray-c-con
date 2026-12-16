@@ -165,6 +165,17 @@ typedef bool (*VK_TexelBufferResolver)(LPCSTR alias_name, LPCSTR hlsl_name, VkDe
 // Registers the resolver, null unregisters it. Render thread, at device create and destroy.
 void vk_set_texel_buffer_resolver(VK_TexelBufferResolver fn);
 
+// Blend constants (VK_DYNAMIC_STATE_BLEND_CONSTANTS is declared by every pipeline) for draws whose
+// state uses D3DBLEND_BLENDFACTOR, the shader bus object masks (r5_bus_mask). VK-global, render
+// thread only. PrepareDrawVK records them on the first draw of each command buffer and again
+// whenever they differ from what the buffer last received, so a frame that never calls this
+// still records exactly one vkCmdSetBlendConstants({0,0,0,0}) per command buffer.
+// The value is valid for the engine frame (Device.dwFrame) it was set in only: a later frame reads
+// zeros again without an explicit reset, so an unbalanced caller cannot leak a factor across frames.
+void r5_set_blend_constants(const float rgba[4]);
+// Back to {0,0,0,0}. Call at the end of a replay and from RCache.Invalidate-style resets.
+void r5_blend_constants_reset();
+
 // Names each of the 14 dynamic states VK_PipelineManager::Build declares, in
 // that exact order, so VK_DrawStats::dynstate_issued/_elided below can report
 // per state rather than as one aggregate rate - which cannot distinguish
