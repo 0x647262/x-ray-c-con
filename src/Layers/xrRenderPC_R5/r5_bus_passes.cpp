@@ -458,6 +458,12 @@ void r5_bus_phase(u32 stage)
 	const bool svp = Device.m_SecondViewport.IsSVPFrame();
 	CRT* const scene = bus_scene(stage);
 
+	// a scissor a phase left on would cut every pass to a corner of its target; put it back after
+	const bool saved_scissor_on = RCache.m_scissor_enabled;
+	Irect saved_scissor = RCache.m_scissor;
+	if (saved_scissor_on)
+		RCache.set_Scissor(nullptr, "shader bus phase");
+
 	// what the phases around this one staged, put back at the end
 	ID3DRenderTargetView* saved_rt[4];
 	for (u32 i = 0; i < 4; ++i)
@@ -559,4 +565,6 @@ void r5_bus_phase(u32 stage)
 	RCache.set_ZB(saved_zb);
 	if (saved_vp_override.x > 0.f && saved_vp_override.y > 0.f)
 		RCache.set_ViewportSizeOverride(saved_vp_override.x, saved_vp_override.y);
+	if (saved_scissor_on)
+		RCache.set_Scissor(&saved_scissor, "shader bus phase restore");
 }

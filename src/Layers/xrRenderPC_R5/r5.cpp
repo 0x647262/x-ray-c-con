@@ -4764,6 +4764,12 @@ void CRender::render_rain_smap()
 	render_smap_static(gathered ? rain_casters : Visuals, F, budget, considered, draws, "rain", &rain_draw_scratch,
 	                    true, &ssa_rejected, SMAP_SPLIT_RAIN);
 	m_rain_smap_active = draws > 0;
+	//	phase_rain_smap_begin armed a colour and a depth clear for the scope the first caster
+	//	draw opens. With no caster nothing opens it, and the latch would stay armed until some
+	//	unrelated later scope - the first shader bus stage target or phase_rain's own quads -
+	//	took it and wiped what it holds. The sun, spot and point smaps open their scope eagerly
+	//	for the same reason (set_RT_apply above); do it here too.
+	RCache.set_RT_apply();
 
 	if (RenderDebug::Enabled())
 	{
