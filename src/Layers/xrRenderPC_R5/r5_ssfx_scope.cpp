@@ -13,16 +13,21 @@
 // shaders ssfx_upscale_pos / ssfx_upscale_pos_pack) when the install ships both: the position and
 // heat buffers are blended with last frame's (`$user$upscaled_pos_pv`, `$user$upscaled_data_pv`,
 // reprojected by the motion vectors), which is what keeps thermal contours stable under TAA
-// jitter. It runs only while a reticle is queued, not every frame as in R4, so the first run
-// after an idle gap is a cold start: the copies seed the history, so the first blended frame
-// equals the current one instead of smearing stale positions for ~30 frames.
+// jitter. With both shaders installed it runs every non-SVP frame in R4's slot
+// (r5_ssfx_upscale_frame), because night vision, heat vision and fake scope sample the result
+// whether or not a reticle is queued; an SVP frame takes the plain copies instead, so those
+// stages see the scope camera's own position. A run after a gap in main frames is a cold start:
+// the copies seed the history, so the first blended frame equals the current one instead of
+// smearing stale positions for ~30 frames. Without the shader pair only the reticle phase
+// refreshes the targets, from copies.
 //
 // Rules this module keeps (see the wave notes):
 //  - Nothing is recorded in create()/destroy(): they run at device/target create, outside
 //    BeginFrame, where a transfer has no command buffer. The one-time clear is prime(), called
 //    from CRenderTarget::phase_frame_begin(), so no target is ever sampled in UNDEFINED layout.
-//  - Every function is a no-op when the 3DSS scope shaders of this install do not read the
-//    targets (SSS23 installs share o.ssfx_core), so stock installs create nothing.
+//  - Every function is a no-op when this install neither has the 3DSS scope shaders that read the
+//    targets (SSS23 installs share o.ssfx_core) nor the upscale shader pair, so stock installs
+//    create nothing.
 //  - Transfers need no open rendering scope: r5_rt_close_scope() first, and the caller re-stages
 //    its render targets afterwards (it invalidates the staged binding).
 
@@ -70,8 +75,12 @@ bool g_upscale_ok = false;
 // would make every consecutive main frame look like a gap. Stepped in prime(), which
 // phase_frame_begin runs once per rendered frame.
 u32 g_main_seq = 0;
-// g_main_seq of the last prepare that ran the temporal passes, -1 for none since create
+// g_main_seq of the last refresh that ran the temporal passes, -1 for none since create
 u32 g_last_run_seq = u32(-1);
+// The temporal pass is the per-frame producer of upscaled_pos/upscaled_heat: set at create when
+// o.ssfx_core and the upscale shaders both came up. Only then may the night vision, heat vision
+// and fake scope stages bind those targets instead of rt_Position/rt_Heat.
+bool g_per_frame = false;
 
 class CBlender_ssfx_scope_upscale : public IBlender
 {
@@ -239,20 +248,64 @@ void copy_target(VkCommandBuffer cmd, scope_target_id id, const ref_rt& src)
 	    "the lens keeps stale contents; logged once",
 	    g_names[id], src ? int(src->fmt) : -1, dst ? int(dst->fmt) : -1);
 }
+
+// Brings upscaled_pos/upscaled_heat up to date for this frame, after the caller closed the open
+// scope: the temporal pass when it can run, else plain copies of rt_Position/rt_Heat. The
+// temporal pass blends the MAIN camera's frames: never on an SVP frame (scope camera, the copies
+// serve it), and once per main frame (a second caller in the same frame keeps the first one's
+// result instead of blending the same frame twice). Invalidates the staged render targets.
+void refresh_pos_heat(CRenderTarget* T, VkCommandBuffer cmd)
+{
+	if (g_upscale_ok && !geom_ensure())
+	{
+		g_upscale_ok = false;
+		RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+		    "VK ssfx scope: quad geometry unavailable, temporal upscaled_pos pass off, per-frame copies stay in use");
+	}
+
+	const bool svp = Device.m_SecondViewport.IsSVPFrame();
+	const bool blended_already = g_upscale_ok && !svp && g_last_run_seq == g_main_seq;
+	const bool run = g_upscale_ok && !svp && !blended_already;
+	// Cold start: the passes did not run on the previous main frame (first frame, or scoped in
+	// again after an idle gap), so the history is stale or empty. The copies seed it.
+	const bool cold = run && (g_last_run_seq == u32(-1) || g_main_seq - g_last_run_seq > 1);
+
+	// the copies are the producer without the temporal pass, and its seed on a cold start
+	if (!blended_already && (!run || cold))
+	{
+		copy_target(cmd, TGT_POS, T->rt_Position);
+		copy_target(cmd, TGT_HEAT, T->rt_Heat);
+	}
+	RCache.invalidate_RT();
+
+	if (run)
+	{
+		g_last_run_seq = g_main_seq;
+		run_upscale(cold);
+	}
+}
 } // namespace
 
 bool r5_ssfx_scope_create(u32 w, u32 h, D3DFORMAT scene_fmt)
 {
 	r5_ssfx_scope_destroy();
 
-	if (!scope_shaders_installed())
+	// scene_final only exists for the SSS24 reticle shaders; the position/heat pair also serves
+	// night vision, heat vision and fake scope, so the upscale shader pair alone brings it up.
+	const bool scope = scope_shaders_installed();
+	const bool upscale = RImplementation.o.ssfx_core && upscale_shaders_installed();
+	if (!scope && !upscale)
 		return false;
 
-	g_rt[TGT_SCENE_FINAL].create(r2_RT_sceneFinal, w, h, scene_fmt);
+	if (scope)
+		g_rt[TGT_SCENE_FINAL].create(r2_RT_sceneFinal, w, h, scene_fmt);
 	g_rt[TGT_POS].create(r2_RT_upscaled_pos, w, h, D3DFMT_A16B16G16R16F);
 	g_rt[TGT_HEAT].create(r2_RT_upscaled_heat, w, h, D3DFMT_A8R8G8B8);
 
 	for (u32 i = 0; i < TGT_POS_PV; ++i)
+	{
+		if (i == TGT_SCENE_FINAL && !scope)
+			continue;
 		if (!g_rt[i] || !g_rt[i]->pRT)
 		{
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
@@ -260,10 +313,11 @@ bool r5_ssfx_scope_create(u32 w, u32 h, D3DFORMAT scene_fmt)
 			r5_ssfx_scope_destroy();
 			return false;
 		}
+	}
 
 	// S5: the temporal pass needs both shaders of this install. Without them, or when anything
 	// below fails, the per-frame copies of S1 stay the producer.
-	if (upscale_shaders_installed())
+	if (upscale)
 	{
 		g_rt[TGT_POS_PV].create(r2_RT_upscaled_pos_pv, w, h, D3DFMT_A16B16G16R16F);
 		g_rt[TGT_DATA_PV].create(r2_RT_upscaled_data_pv, w, h, D3DFMT_A8R8G8B8);
@@ -282,9 +336,11 @@ bool r5_ssfx_scope_create(u32 w, u32 h, D3DFORMAT scene_fmt)
 		}
 	}
 
+	g_per_frame = g_upscale_ok;
+
 	RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
-	    "VK ssfx scope: 3DSS scope inputs created %ux%u (scene_final fmt %d, upscaled_pos, upscaled_heat%s)", w, h,
-	    int(scene_fmt), g_upscale_ok ? ", temporal upscaled_pos_pv/upscaled_data_pv" : "");
+	    "VK ssfx scope: inputs created %ux%u (%s, upscaled_pos, upscaled_heat%s)", w, h,
+	    scope ? "scene_final" : "no 3DSS scope shaders", g_upscale_ok ? ", temporal upscaled_pos_pv/upscaled_data_pv" : "");
 	return true;
 }
 
@@ -294,6 +350,7 @@ void r5_ssfx_scope_destroy()
 	g_upscale.destroy();
 	g_geom.destroy();
 	g_upscale_ok = false;
+	g_per_frame = false;
 	g_last_run_seq = u32(-1);
 	for (u32 i = 0; i < TGT_COUNT; ++i)
 	{
@@ -306,7 +363,7 @@ void r5_ssfx_scope_destroy()
 
 void r5_ssfx_scope_prime()
 {
-	if (!g_rt[TGT_SCENE_FINAL])
+	if (!g_rt[TGT_POS])
 		return;
 	// the SVP frame renders the scope camera: it is not a step of the main camera's history
 	if (!Device.m_SecondViewport.IsSVPFrame())
@@ -345,23 +402,6 @@ void r5_ssfx_scope_prepare()
 	if (!T || !T->Valid() || !T->rt_scene || !T->rt_Position || !T->rt_Heat || !r5_rt_close_scope())
 		return;
 
-	if (g_upscale_ok && !geom_ensure())
-	{
-		g_upscale_ok = false;
-		RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-		    "VK ssfx scope: quad geometry unavailable, temporal upscaled_pos pass off, per-frame copies stay in use");
-	}
-
-	// The temporal pass blends the MAIN camera's frames: never on an SVP frame (scope camera, the
-	// copies below serve it), and once per main frame (a second reticle phase in the same frame
-	// keeps the first one's result instead of blending the same frame twice).
-	const bool svp = Device.m_SecondViewport.IsSVPFrame();
-	const bool blended_already = g_upscale_ok && !svp && g_last_run_seq == g_main_seq;
-	const bool run = g_upscale_ok && !svp && !blended_already;
-	// Cold start: the passes did not run on the previous main frame (first reticle frame, or
-	// scoped in again after an idle gap), so the history is stale or empty. The copies seed it.
-	const bool cold = run && (g_last_run_seq == u32(-1) || g_main_seq - g_last_run_seq > 1);
-
 	if (!g_logged_first_prepare)
 	{
 		g_logged_first_prepare = true;
@@ -372,17 +412,25 @@ void r5_ssfx_scope_prepare()
 
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
 	copy_target(cmd, TGT_SCENE_FINAL, T->rt_scene);
-	// the copies are the producer without the temporal pass, and its seed on a cold start
-	if (!blended_already && (!run || cold))
-	{
-		copy_target(cmd, TGT_POS, T->rt_Position);
-		copy_target(cmd, TGT_HEAT, T->rt_Heat);
-	}
-	RCache.invalidate_RT();
+	refresh_pos_heat(T, cmd);
+}
 
-	if (run)
-	{
-		g_last_run_seq = g_main_seq;
-		run_upscale(cold);
-	}
+void r5_ssfx_upscale_frame()
+{
+	if (!g_per_frame || !FrameLoopVK.m_frame_valid)
+		return;
+	CRenderTarget* const T = RImplementation.Target;
+	if (!T || !T->Valid() || !T->rt_Position || !T->rt_Heat || !r5_rt_close_scope())
+		return;
+	refresh_pos_heat(T, FrameLoopVK.current().cmd);
+}
+
+CRT* r5_ssfx_upscaled_pos()
+{
+	return g_per_frame ? g_rt[TGT_POS]._get() : nullptr;
+}
+
+CRT* r5_ssfx_upscaled_heat()
+{
+	return g_per_frame ? g_rt[TGT_HEAT]._get() : nullptr;
 }

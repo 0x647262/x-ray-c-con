@@ -162,16 +162,18 @@ enum eR5Phase
 	R5P_ssfx_mblur, // phase_ssfx_motion_blur, R4's slot immediately after fog
 	                // scattering, before the blur-pyramid rebuild
 	                // (R5P_ppchain)
-	R5P_3dss_reticle, // phase_3DSSReticle (3D shader scopes), R4's slot
-	                // exactly: between motion blur and the blur-pyramid
-	                // rebuild (R5P_ppchain), gated on scope_3D_fake_enabled
-	                // as R4 gates it.
+	R5P_3dss_reticle, // phase_3DSSReticle (3D shader scopes), R4's slots:
+	                // vanilla path, between motion blur and the pp chain;
+	                // o.ssfx_core path, after TAA together with the
+	                // upscaled-position pass (phase_ssfx_upscale_pos).
+	                // Gated on scope_3D_fake_enabled as R4 gates it.
 	R5P_ppchain,    // phase_pp_chain (blur/pp_bloom/dof/lut/gasmask/
-	                // nightvision/heatvision/fakescope), R4's slot between
-	                // phase_bloom and phase_smaa
-	R5P_smaa,       // phase_smaa
-	R5P_ssfx_taa,   // phase_ssfx_taa, R4's slot: after SMAA, before the final
-	                // combine
+	                // nightvision/heatvision/fakescope), R4's slot: before
+	                // phase_smaa on the vanilla path, after TAA and the
+	                // 3DSS stages on the o.ssfx_core path
+	R5P_smaa,       // phase_smaa (vanilla path only)
+	R5P_ssfx_taa,   // phase_ssfx_taa, R4's slot: first stage of the
+	                // o.ssfx_core path, before the pp chain
 	R5P_combine2,   // phase_combine_final
 	R5P_flares,     // RenderFlares
 	R5P_pp,         // phase_pp

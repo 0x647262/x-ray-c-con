@@ -13413,72 +13413,98 @@ void CRender::Render()
 			if (RImplementation.o.ssfx_motionblur && ps_ssfx_motionblur.y > 0.f)
 				Target->phase_ssfx_motion_blur();
 		}
-		//	3DSS (3D Shader Scopes) phase - R4's exact slot
-		//	(r4_rendertarget_phase_combine.cpp: `if (scope_3D_fake_enabled) {
-		//	phase_3DSSReticle(); }`), between fog/motion-blur and the blur-
-		//	pyramid rebuild. See CRenderTarget::phase_3DSSReticle()'s own header
-		//	comment (r5_rendertarget.cpp) for the copy/bind/state/ drain
-		//	sequence it ports.
-		{
-			R5_PHASE(R5P_3dss_reticle);
-			if (scope_3D_fake_enabled)
-				Target->phase_3DSSReticle();
-		}
-		//	Foundation task: R4 runs seven separate phase functions in this
-		//	slot; collapsing them into ONE call site here is what lets..07 each
-		//	add their own stage inside phase_pp_chain() without ever touching
-		//	this file again. phase_pp_chain() gates itself on
-		//	Device.m_SecondViewport.IsSVPFrame() internally (its own header
-		//	comment) - do not add a second IsSVPFrame() check here, it would be
-		//	redundant with, not additive to, that gate.
-		{
-			R5_PHASE(R5P_ppchain);
-			Target->phase_pp_chain();
-		}
-		//	R4's SMAA slot exactly (r4_rendertarget_phase_combine.cpp: `if
-		//	(ps_smaa_quality) { phase_smaa();... }`), which sits AFTER the
-		//	forward/bloom block and BEFORE combine_2 - so the antialiasing runs
-		//	on the tonemapped LDR frame and the grading runs on the antialiased
-		//	one, the DX11 order. Self-gating on r2_smaa; with it off nothing
-		//	here executes and combine_final keeps its rt_scene binding, so the
-		//	frame is the pre-SMAA frame bit for bit.
-		{
-			R5_PHASE(R5P_smaa);
-			Target->phase_smaa();
-		}
-		//	R4's SSFX TAA arm (CRenderTarget::phase_ssfx_taa,
-		//	rendertarget_phase_smaa.cpp), R4's own position and gate
-		//	(r4_rendertarget_phase_combine.cpp: `if (o. ssfx_taa &&
-		//	ps_ssfx_taa.x > 0) { phase_ssfx_taa(); }`) - after SMAA, before
-		//	combine_2/g_FinalPS below. See phase_ssfx_taa's own header comment
-		//	(r5_rendertarget.cpp/.h) for the rt_prev_color history-reuse
-		//	rationale and the rt_MotionVectors input-fidelity disposition.
+		//	Two post-combine pipelines, selected exactly as R4 selects them
+		//	(r4_rendertarget_phase_combine.cpp: `if (!o.ssfx_core) { vanilla }
+		//	else { SSS }`); the shared tail is combine_2.
+		//
 		//	Reset every frame, unconditionally, before TAA gets a chance to set
 		//	it - CaptureFrameHistory (below, end of this function) reads this
 		//	to decide whether phase_ssfx_taa already refreshed rt_prev_color
 		//	itself this frame (see that copy's own comment,
 		//	r5_rendertarget.cpp).
 		m_taa_history_fresh = false;
+		if (RImplementation.o.ssfx_core)
 		{
-			R5_PHASE(R5P_ssfx_taa);
-			if (RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0.f)
-				Target->phase_ssfx_taa();
-		}
+			//	SSS path. R4 runs TAA first, on the scene as the combine and
+			//	the fog/motion-blur stages left it, and everything after it -
+			//	blur pyramid, bloom, DoF, LUT, gas mask, night/heat vision, fake
+			//	scope - works on the TAA output. SMAA never runs here, whatever
+			//	r2_smaa says. Neither ping-pong flag has moved yet this frame
+			//	(phase_pp_chain resets m_pp_chain itself later; nothing sets
+			//	m_smaa_drew on this path), so TAA reads and sharpens rt_scene
+			//	in place and the chain starts from there.
+			Target->ssfx_core_chain_reset();
+			{
+				R5_PHASE(R5P_ssfx_taa);
+				if (RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0.f)
+					Target->phase_ssfx_taa();
+			}
 
-		//	R4's ssfx_PrevPos_Requiered copy is the LAST thing in this slot:
-		//	`if (ssfx_taa...) { phase_ssfx_taa(); } if (ssfx_PrevPos_Requiered) {
-		//	CopyResource (rt_ssfx_prevPos, rt_Position); }` - AFTER SMAA and
-		//	AFTER TAA, not right after the AO/IL/SSR gates above. TAA's own
-		//	resolve (phase_ssfx_taa, rendertarget_phase_smaa.cpp) binds
-		//	rt_ssfx_prevPos as s_previous_depth to reconstruct last frame's
-		//	position for its disocclusion test; refreshing the copy before TAA
-		//	runs feeds that test THIS frame's depth as "previous", collapsing
-		//	the depth-delta check to zero and letting rejected history blend
-		//	through every moving/disoccluded edge. One refresh per frame, after
-		//	every consumer (AO, IL, SSR, TAA) has read last frame's value - not
-		//	one per consumer.
-		if (ssfx_prevpos_required)
-			Target->ssfx_prevpos_update();
+			//	R4's ssfx_PrevPos_Requiered copy (`CopyResource(rt_ssfx_prevPos,
+			//	rt_Position)`): AFTER TAA, which binds rt_ssfx_prevPos as
+			//	s_previous_depth to reconstruct last frame's position for its
+			//	disocclusion test - refreshing the copy before TAA would feed
+			//	that test THIS frame's depth as "previous", collapsing the
+			//	depth-delta check to zero. One refresh per frame, after every
+			//	consumer (AO, IL, SSR, TAA) has read last frame's value, and
+			//	before the HUD/scope passes below, none of which write
+			//	rt_Position.
+			if (ssfx_prevpos_required)
+				Target->ssfx_prevpos_update();
+
+			//	Upscaled position/heat for 3DSS, night vision, heat vision and
+			//	fake scope, then the 3DSS reticle, in R4's order. Counted in the
+			//	3DSS census slot.
+			{
+				R5_PHASE(R5P_3dss_reticle);
+				Target->phase_ssfx_upscale_pos();
+				if (scope_3D_fake_enabled)
+					Target->phase_3DSSReticle();
+			}
+			//	Foundation task: R4 runs seven separate phase functions in this
+			//	slot; collapsing them into ONE call site here is what lets..07 each
+			//	add their own stage inside phase_pp_chain() without ever touching
+			//	this file again. phase_pp_chain() gates itself on
+			//	Device.m_SecondViewport.IsSVPFrame() internally (its own header
+			//	comment) - do not add a second IsSVPFrame() check here, it would be
+			//	redundant with, not additive to, that gate.
+			{
+				R5_PHASE(R5P_ppchain);
+				Target->phase_pp_chain();
+			}
+		}
+		else
+		{
+			//	Vanilla path, R4's order: 3DSS reticle, the pp chain, then SMAA
+			//	(r4_rendertarget_phase_combine.cpp: `if (scope_3D_fake_enabled)
+			//	phase_3DSSReticle();` ... `if (ps_smaa_quality) phase_smaa();`).
+			//	No TAA here: R4 only ever runs it on the SSS path.
+			//	See CRenderTarget::phase_3DSSReticle()'s own header comment
+			//	(r5_rendertarget.cpp) for the copy/bind/state/ drain sequence it
+			//	ports.
+			{
+				R5_PHASE(R5P_3dss_reticle);
+				if (scope_3D_fake_enabled)
+					Target->phase_3DSSReticle();
+			}
+			{
+				R5_PHASE(R5P_ppchain);
+				Target->phase_pp_chain();
+			}
+			//	R4's SMAA slot exactly (r4_rendertarget_phase_combine.cpp: `if
+			//	(ps_smaa_quality) { phase_smaa();... }`), which sits AFTER the
+			//	forward/bloom block and BEFORE combine_2 - so the antialiasing runs
+			//	on the tonemapped LDR frame and the grading runs on the antialiased
+			//	one, the DX11 order. Self-gating on r2_smaa; with it off nothing
+			//	here executes and combine_final keeps its rt_scene binding, so the
+			//	frame is the pre-SMAA frame bit for bit.
+			{
+				R5_PHASE(R5P_smaa);
+				Target->phase_smaa();
+			}
+			if (ssfx_prevpos_required)
+				Target->ssfx_prevpos_update();
+		}
 		{
 			R5_PHASE(R5P_combine2);
 			Target->phase_combine_final();

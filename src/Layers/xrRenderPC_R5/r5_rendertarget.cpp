@@ -14599,9 +14599,21 @@ BOOL CRenderTarget::nightvision_init()
 			if (const R_constant* c = table.get(name))
 				list->push_back(std::make_pair(u32(c->samp.index), rt->pTexture));
 		};
+		auto bind_crt_if = [](STextureList* list, R_constant_table& table, LPCSTR name, CRT* rt)
+		{
+			if (const R_constant* c = table.get(name))
+				list->push_back(std::make_pair(u32(c->samp.index), rt->pTexture));
+		};
+		//	Under o.ssfx_core R4 binds $user$upscaled_pos as s_position in all three
+		//	generations (blender_nightvision.cpp), falling back to the G-buffer
+		//	position when the SSS upscale producer is not running; s_heat stays the
+		//	plain heat buffer here, as in R4.
+		CRT* pos_src = r5_ssfx_upscaled_pos();
+		if (!pos_src)
+			pos_src = rt_Position._get();
 		for (u32 c = 0; c < 2; ++c)
 		{
-			bind_if(g_nightvision_tex[g][c], g_nightvision_table[g], "s_position", rt_Position);
+			bind_crt_if(g_nightvision_tex[g][c], g_nightvision_table[g], "s_position", pos_src);
 			bind_if(g_nightvision_tex[g][c], g_nightvision_table[g], "s_bloom_new", rt_pp_bloom);
 			bind_if(g_nightvision_tex[g][c], g_nightvision_table[g], "s_blur_2", rt_blur_2);
 			bind_if(g_nightvision_tex[g][c], g_nightvision_table[g], "s_blur_4", rt_blur_4);
@@ -14644,14 +14656,28 @@ BOOL CRenderTarget::heatvision_init()
 		if (const R_constant* c = table.get(name))
 			list->push_back(std::make_pair(u32(c->samp.index), rt->pTexture));
 	};
+	auto bind_crt_if = [](STextureList* list, R_constant_table& table, LPCSTR name, CRT* rt)
+	{
+		if (const R_constant* c = table.get(name))
+			list->push_back(std::make_pair(u32(c->samp.index), rt->pTexture));
+	};
+	//	Under o.ssfx_core R4 binds $user$upscaled_pos / $user$upscaled_heat here
+	//	(blender_nightvision.cpp, heatvision element), falling back to the G-buffer
+	//	position and heat buffers when the SSS upscale producer is not running.
+	CRT* pos_src = r5_ssfx_upscaled_pos();
+	if (!pos_src)
+		pos_src = rt_Position._get();
+	CRT* heat_src = r5_ssfx_upscaled_heat();
+	if (!heat_src)
+		heat_src = rt_Heat._get();
 	for (u32 c = 0; c < 2; ++c)
 	{
-		bind_if(g_heatvision_tex[c], g_heatvision_table, "s_position", rt_Position);
+		bind_crt_if(g_heatvision_tex[c], g_heatvision_table, "s_position", pos_src);
 		bind_if(g_heatvision_tex[c], g_heatvision_table, "s_bloom_new", rt_pp_bloom);
 		bind_if(g_heatvision_tex[c], g_heatvision_table, "s_blur_2", rt_blur_2);
 		bind_if(g_heatvision_tex[c], g_heatvision_table, "s_blur_4", rt_blur_4);
 		bind_if(g_heatvision_tex[c], g_heatvision_table, "s_blur_8", rt_blur_8);
-		bind_if(g_heatvision_tex[c], g_heatvision_table, "s_heat", rt_Heat);
+		bind_crt_if(g_heatvision_tex[c], g_heatvision_table, "s_heat", heat_src);
 	}
 
 	VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK pp_chain: heatvision ready");
@@ -14702,9 +14728,16 @@ BOOL CRenderTarget::fakescope_init()
 		if (const R_constant* c = table.get(name))
 			list->push_back(std::make_pair(u32(c->samp.index), tex));
 	};
+	//	Under o.ssfx_core R4 binds $user$upscaled_pos as s_position here
+	//	(CBlender_fakescope), falling back to the G-buffer position when the SSS
+	//	upscale producer is not running.
+	CRT* pos_src = r5_ssfx_upscaled_pos();
+	if (!pos_src)
+		pos_src = rt_Position._get();
 	for (u32 c = 0; c < 2; ++c)
 	{
-		bind_if(g_fakescope_tex[c], g_fakescope_table, "s_position", rt_Position);
+		if (const R_constant* c_pos = g_fakescope_table.get("s_position"))
+			g_fakescope_tex[c]->push_back(std::make_pair(u32(c_pos->samp.index), pos_src->pTexture));
 		bind_if(g_fakescope_tex[c], g_fakescope_table, "s_bloom_new", rt_pp_bloom);
 		bind_if(g_fakescope_tex[c], g_fakescope_table, "s_blur_2", rt_blur_2);
 		bind_if(g_fakescope_tex[c], g_fakescope_table, "s_blur_4", rt_blur_4);
@@ -15128,6 +15161,20 @@ void CRenderTarget::ssfx_generic_temp_update()
 	//	what this discriminates.
 	g_generic_temp_last_writer = "generic_temp_update";
 	g_generic_temp_last_writer_frame = Device.dwFrame;
+}
+
+//	R4's phase_ssfx_upscale_pos (SSFX_POS_UPSCALE), o.ssfx_core only: refreshes
+//	$user$upscaled_pos/$user$upscaled_heat every frame, ahead of the 3DSS
+//	reticle that samples them and of the night vision, heat vision and fake
+//	scope stages that bind them as s_position/s_heat. The work lives in the
+//	SSS scope module (r5_ssfx_scope.h); a no-op when the install ships no
+//	ssfx_upscale_pos pair. Closes the open scope, so the next pass stages its
+//	own targets.
+void CRenderTarget::phase_ssfx_upscale_pos()
+{
+	if (!RImplementation.o.ssfx_core || !Valid())
+		return;
+	r5_ssfx_upscale_frame();
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -18455,9 +18502,11 @@ BOOL CRenderTarget::phase_ssfx_rain()
 
 //////////////////////////////////////////////////////////////////////////
 //	R4's SSFX TAA arm. Gated on the TAA option and its own quality value at
-//	the r5.cpp call site, R4's own condition and position - after SMAA, before
-//	the final combine pass. See phase_ssfx_taa's own header declaration for
-//	the history-reuse rationale and the motion-vector input disposition.
+//	the r5.cpp call site, R4's own condition and position - the first stage of
+//	the o.ssfx_core post-combine path, reading the scene before the blur
+//	pyramid, bloom and grading run. See phase_ssfx_taa's own header
+//	declaration for the history-reuse rationale and the motion-vector input
+//	disposition.
 //////////////////////////////////////////////////////////////////////////
 
 static VkShaderModule g_ssfxtaa_prep_ps = VK_NULL_HANDLE;
@@ -18473,12 +18522,10 @@ static R_constant_table g_ssfxtaa_prep_table;
 static R_constant_table g_ssfxtaa_resolve_table;
 static R_constant_table g_ssfxtaa_sharp_table;
 static STextureList* g_ssfxtaa_prep_tex = nullptr;
-//	Trap 1 (CBackend::set_Textures early-outs on pointer equality): three
-//	DISTINCT lists, one per possible FinalCompositeSource() identity, never one
-//	mutated in place - same shape as g_final_naa[].tex[m_pp_chain][aa].
+//	The resolve always reads rt_scene: TAA is the first stage after the
+//	combine and runs before the pp chain and SMAA, so neither ping-pong flag
+//	has moved yet.
 static STextureList* g_ssfxtaa_resolve_tex_scene = nullptr;
-static STextureList* g_ssfxtaa_resolve_tex_smaa = nullptr;
-static STextureList* g_ssfxtaa_resolve_tex_ppscratch = nullptr;
 static STextureList* g_ssfxtaa_sharp_tex = nullptr;
 static STextureList* g_ssfxtaa_copy_from_accum = nullptr;
 //	Source list for the mid-pass copy that refreshes
@@ -18499,8 +18546,6 @@ static void r5_ssfxtaa_shutdown()
 	g_ssfxtaa_sharp_table.clear();
 	xr_delete(g_ssfxtaa_prep_tex);
 	xr_delete(g_ssfxtaa_resolve_tex_scene);
-	xr_delete(g_ssfxtaa_resolve_tex_smaa);
-	xr_delete(g_ssfxtaa_resolve_tex_ppscratch);
 	xr_delete(g_ssfxtaa_sharp_tex);
 	xr_delete(g_ssfxtaa_copy_from_accum);
 	xr_delete(g_ssfxtaa_copy_from_resolve);
@@ -18556,14 +18601,8 @@ BOOL CRenderTarget::ssfxtaa_init()
 		return FALSE;
 	}
 	xr_delete(g_ssfxtaa_resolve_tex_scene);
-	xr_delete(g_ssfxtaa_resolve_tex_smaa);
-	xr_delete(g_ssfxtaa_resolve_tex_ppscratch);
 	g_ssfxtaa_resolve_tex_scene = xr_new<STextureList>();
-	g_ssfxtaa_resolve_tex_smaa = xr_new<STextureList>();
-	g_ssfxtaa_resolve_tex_ppscratch = xr_new<STextureList>();
 	g_ssfxtaa_resolve_tex_scene->push_back(std::make_pair(u32(c_cur->samp.index), rt_scene->pTexture));
-	g_ssfxtaa_resolve_tex_smaa->push_back(std::make_pair(u32(c_cur->samp.index), rt_smaa_out->pTexture));
-	g_ssfxtaa_resolve_tex_ppscratch->push_back(std::make_pair(u32(c_cur->samp.index), rt_pp_scratch->pTexture));
 	//	R4's r2_RT_ssfx_taa_pv_frame - R5 reuses the same registry-named
 	//	buffer, rt_prev_color, for E[1]'s "s_previous" read here. Correct
 	//	only because phase_ssfx_taa now ALSO writes rt_prev_color itself,
@@ -18571,8 +18610,8 @@ BOOL CRenderTarget::ssfxtaa_init()
 	//	comment) - without that write this read would see whatever
 	//	CaptureFrameHistory (r5.cpp) last blitted in, which by the time it
 	//	runs already holds THIS frame's SHARPENED output.
-	for (STextureList* list : {g_ssfxtaa_resolve_tex_scene, g_ssfxtaa_resolve_tex_smaa, g_ssfxtaa_resolve_tex_ppscratch})
 	{
+		STextureList* list = g_ssfxtaa_resolve_tex_scene;
 		bind_if(list, g_ssfxtaa_resolve_table, "s_previous", rt_prev_color);
 		bind_if(list, g_ssfxtaa_resolve_table, "s_motion_vectors", rt_ssfx_taa);
 		bind_if(list, g_ssfxtaa_resolve_table, "s_mv", rt_MotionVectors);
@@ -18650,10 +18689,9 @@ BOOL CRenderTarget::phase_ssfx_taa()
 
 	//	Frame-start contract ("first frame contains no garbage", "reset...
 	//	clear[s] history correctly") - same gate every other temporal consumer
-	//	in this file uses. Skipping the whole pass leaves
-	//	FinalCompositeSource() exactly as phase_smaa/phase_pp_chain left it -
-	//	no TAA applied that frame, not a blend against invalid
-	//	rt_prev_color/rt_ssfx_taa.
+	//	in this file uses. Skipping the whole pass leaves rt_scene exactly as
+	//	the combine stages left it - no TAA applied that frame, not a blend
+	//	against invalid rt_prev_color/rt_ssfx_taa.
 	if (!RImplementation.m_history_valid)
 		return FALSE;
 
@@ -18662,8 +18700,12 @@ BOOL CRenderTarget::phase_ssfx_taa()
 	//	E[0]: prepare -> rt_ssfx_accum, then copy into rt_ssfx_taa (R4's
 	//	own two-step shape - a direct write would read-and-write the same
 	//	resource in one draw, since s_ssfx_taa reads LAST frame's value).
+	//	All three full-resolution draws of this pass write every pixel opaque
+	//	through a blend-off, depth-off state with no discard in the mounted
+	//	bodies, so each opens through r5_open_overwrite (discard) instead of a
+	//	zero clear.
 	r5_set_single_RT(rt_ssfx_accum->pRT, nullptr);
-	RenderScopeVK.ClearNextOpen("ssfx_taa prepare", 0.f);
+	r5_open_overwrite(rt_ssfx_accum, "ssfx_taa prepare");
 	r5_set_pass(g_ssfxtaa_prep_state, g_ssfxtaa_prep_ps, "r5_ssfx_taa_prep", &g_ssfxtaa_prep_table,
 	            g_ssfxtaa_prep_tex);
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
@@ -18678,19 +18720,16 @@ BOOL CRenderTarget::phase_ssfx_taa()
 		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 	}
 
-	//	E[1]: resolve. taa_src is the SAME "which buffer is current"
-	//	pointer phase_combine_final's own final-combine texture-list selection uses -
-	//	captured once, reused below as E[2]'s destination too, since
-	//	nothing between here and there flips m_smaa_drew/m_pp_chain.
-	ref_rt& taa_src = FinalCompositeSource();
-	STextureList* resolve_tex = m_smaa_drew ? g_ssfxtaa_resolve_tex_smaa
-	                                        : (m_pp_chain ? g_ssfxtaa_resolve_tex_ppscratch
-	                                                      : g_ssfxtaa_resolve_tex_scene);
+	//	E[1]: resolve. taa_src is the current-image pointer the later stages
+	//	read: this pass runs before the pp chain and SMAA, so it is always
+	//	rt_scene, and E[2] below sharpens straight back into it for the pp chain
+	//	to read.
+	ref_rt& taa_src = rt_scene;
 	RCache.set_VS(g_ssfxtaa_resolve_vs);
 	r5_set_single_RT(rt_ssfx_generic_temp->pRT, nullptr);
-	RenderScopeVK.ClearNextOpen("ssfx_taa resolve", 0.f);
+	r5_open_overwrite(rt_ssfx_generic_temp, "ssfx_taa resolve");
 	r5_set_pass(g_ssfxtaa_resolve_state, g_ssfxtaa_resolve_ps, "r5_ssfx_taa_resolve", &g_ssfxtaa_resolve_table,
-	            resolve_tex);
+	            g_ssfxtaa_resolve_tex_scene);
 	//	"ssfx_jitter" needs no manual upload here: r5_corpus_shader_load's
 	//	r5_attach_standard_binders wires this name to the DX/VK standard
 	//	binder (Blender_Recorder_StandartBinding.cpp's ssfx_jitter class,
@@ -18703,21 +18742,15 @@ BOOL CRenderTarget::phase_ssfx_taa()
 	g_generic_temp_last_writer = "taa_resolve";
 	g_generic_temp_last_writer_frame = Device.dwFrame;
 
-	//	VK chain trace instrument: chain_name covers BOTH resolve_tex
-	//	(s_current, above) and taa_src (E[2]'s destination, below) - the
-	//	two are selected by the identical m_smaa_drew/m_pp_chain predicate,
-	//	so a genuine divergence between them would only show up as a
-	//	handle mismatch against the pp_chain-end/final-combine trace lines
-	//	below, never in this label. Expected signature this build: chain
-	//	tracks "scene" on smear frames, "ppscratch" on clean ones (per the
-	//	parity recount), last_writer always taa_resolve@this frame.
+	//	VK chain trace instrument: taa_src is always rt_scene here, so the
+	//	line ties the TAA destination to the later pp-chain-end/final-combine
+	//	trace lines by handle; last_writer is always taa_resolve@this frame.
 	static u32 s_chaintrace_taa_next = 0;
 	if (r5_throttled(s_chaintrace_taa_next, 1000))
 	{
-		LPCSTR chain_name = m_smaa_drew ? "smaa" : (m_pp_chain ? "ppscratch" : "scene");
 		VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-		    "VK chain trace: taa resolve chain=%s taa_src=%p generic_temp=%p last_writer=%s@%u frame=%u",
-		    chain_name, (void*)(VkImage)taa_src->pTexture->surface_get_raw(),
+		    "VK chain trace: taa resolve chain=scene taa_src=%p generic_temp=%p last_writer=%s@%u frame=%u",
+		    (void*)(VkImage)taa_src->pTexture->surface_get_raw(),
 		    (void*)(VkImage)rt_ssfx_generic_temp->pTexture->surface_get_raw(),
 		    g_generic_temp_last_writer, g_generic_temp_last_writer_frame, Device.dwFrame);
 	}
@@ -18746,12 +18779,11 @@ BOOL CRenderTarget::phase_ssfx_taa()
 	}
 	RImplementation.m_taa_history_fresh = TRUE;
 
-	//	E[2]: sharpen, straight into whatever taa_src still references -
-	//	phase_combine_final and next frame's CaptureFrameHistory both
-	//	read that same buffer afterward, so neither needs to know TAA ran.
+	//	E[2]: sharpen, straight into rt_scene - the pp chain reads it from
+	//	there, and rt_prev_color already holds the pre-sharpen resolve.
 	RCache.set_VS(g_ssfxtaa_sharp_vs);
 	r5_set_single_RT(taa_src->pRT, nullptr);
-	RenderScopeVK.ClearNextOpen("ssfx_taa sharpen", 0.f);
+	r5_open_overwrite(taa_src, "ssfx_taa sharpen");
 	r5_set_pass(g_ssfxtaa_sharp_state, g_ssfxtaa_sharp_ps, "r5_ssfx_taa_sharp", &g_ssfxtaa_sharp_table,
 	            g_ssfxtaa_sharp_tex);
 	RCache.set_c("taa_setup", ps_ssfx_taa);

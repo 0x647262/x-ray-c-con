@@ -257,6 +257,13 @@ public:
 	//	resolution, a different shape for a different reason - see its own
 	//	header comment), so no multiplexing is needed here and this pair stays
 	//	TAA-dedicated.
+	//	Under o.ssfx_core the full-resolution HUD pass (phase_ssfx_hudfull)
+	//	repurposes rt_ssfx_taa after TAA each frame, exactly as R4 does: it is
+	//	cleared and the un-jittered HUD G-buffer output is drawn into it, which
+	//	is what the upscaled-position pass samples as s_fullres_hud. TAA only
+	//	reads it earlier in the same frame, before that pass, so the one
+	//	cross-frame consequence is R4's own: next frame's E[0] history read
+	//	sees the HUD pass output instead of the TAA copy.
 	ref_rt rt_ssfx_taa;
 	ref_rt rt_ssfx_accum;
 
@@ -1762,17 +1769,17 @@ public: //	called from CRender::Render (r5.cpp) - cross-class, same
 private:
 
 	//	R4's SSFX TAA arm. Gated on the TAA option and its own quality value at
-	//	the r5.cpp call site, R4's own condition and position - after SMAA,
-	//	before the final combine pass.
+	//	the r5.cpp call site, R4's own condition and position - the first
+	//	stage of the o.ssfx_core post-combine path (before the pp chain; SMAA
+	//	never runs on that path). Under !o.ssfx_core TAA does not run, as R4.
 	//
 	//	History reuse: the resolve element's previous-frame input reads
 	//	rt_prev_color rather than a dedicated target, because rt_prev_color
 	//	already occupies R4's own registry string for that role. The sharpened
-	//	result is written back into whatever FinalCompositeSource() currently
-	//	references - the same pointer indirection the final combine's own list
-	//	selection uses - so the end-of-frame history capture picks up the
-	//	TAA-resolved frame automatically. That reproduces R4's contract of TAA
-	//	being the previous-frame buffer's only writer with no extra copy step.
+	//	result is written back into rt_scene, which the pp chain then reads, so
+	//	the end-of-frame history capture still sees the final composite
+	//	source. rt_prev_color itself is refreshed from the pre-sharpen
+	//	resolve inside the pass (m_taa_history_fresh).
 	//
 	//	INPUT FIDELITY, stated rather than hidden: every element of this family
 	//	samples rt_MotionVectors for reprojection and for a disocclusion mask.
@@ -1806,8 +1813,8 @@ private:
 	//	mounted body's own math runs on it.
 	//
 	//	First-frame and reset safety: gated on the history-valid latch, so the
-	//	whole pass is skipped - leaving whatever FinalCompositeSource() already
-	//	holds - rather than blending against invalid history. A resolution change
+	//	whole pass is skipped - leaving rt_scene as the combine left it -
+	//	rather than blending against invalid history. A resolution change
 	//	destroys and recreates both targets and routes through the same reset
 	//	every level transition uses. Camera cuts within a level are not
 	//	separately detected; the body's own colour clip is R4's actual defence
@@ -1826,6 +1833,22 @@ public: //	called from CRender::Render (r5.cpp) - cross-class, same
 	//	field meaning identical on both sides without inventing a shared enum.
 	BOOL SsfxTaaReady() const { return m_ssfxtaa_ready; }
 	BOOL SsfxTaaFailed() const { return m_ssfxtaa_failed; }
+	//	Start of the o.ssfx_core post-combine path (r5.cpp): TAA is its first
+	//	stage and reads/sharpens rt_scene in place, so both "which image is
+	//	current" flags must name rt_scene before it runs. phase_pp_chain resets
+	//	m_pp_chain again itself; this also clears m_smaa_drew, which only
+	//	phase_smaa sets and the SSS path never runs.
+	void ssfx_core_chain_reset()
+	{
+		m_pp_chain = 0;
+		m_smaa_drew = FALSE;
+	}
+	//	R4's phase_ssfx_upscale_pos (SSFX_POS_UPSCALE), o.ssfx_core only: the
+	//	temporal $user$upscaled_pos/$user$upscaled_heat pass, once per non-SVP
+	//	frame whether or not a 3DSS reticle is queued, so night vision, heat
+	//	vision and fake scope can sample them. See r5_ssfx_scope.h. A no-op
+	//	when the install ships no ssfx_upscale_pos pair.
+	void phase_ssfx_upscale_pos();
 private:
 
 
