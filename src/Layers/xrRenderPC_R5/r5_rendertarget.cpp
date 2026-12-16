@@ -2702,7 +2702,7 @@ BOOL CRenderTarget::Create()
 //	Takes the once-per-frame depth snapshot the type-2 scope-lens shaders
 //	sample, so they read a static reference while the live base depth keeps
 //	moving under later work. It runs between the scene draws (the dynamic and
-//	particle G-buffer passes) and the HUD block, and a layout transition
+//	particle G-buffer passes, then the details) and the HUD block, and a layout transition
 //	is illegal inside an open vkCmdBeginRendering scope - the same constraint
 //	r5_transfer_blit's own header comment documents - so this closes the scope,
 //	runs the barrier/copy/barrier sequence via r5_transfer_copy_depth above,

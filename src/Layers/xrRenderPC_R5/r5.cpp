@@ -12635,15 +12635,41 @@ void CRender::Render()
 		//	after every opaque scene draw that writes the depth the hulls test
 		//	against (flat walk, dynamics, particle G-buffer draws; the verified
 		//	order is render_scene_dynamic ->
-		//	render_scene_particles_gbuffer -> THIS -> gbuffer_prehud_snapshot
-		//	-> HUD -> lods), still inside the G-buffer scope, strictly BEFORE
-		//	the 3DSS depth snapshot and the HUD pass (the weapon never occludes
-		//	a light) and well before phase_accumulate. SVP/scope frames never
-		//	issue: the second camera's narrow FOV would read zero samples for
-		//	lights outside it and write false verdicts. Cvar 0 costs this one
-		//	branch.
+		//	render_scene_particles_gbuffer -> THIS -> Details ->
+		//	gbuffer_prehud_snapshot -> HUD -> lods), still inside the G-buffer
+		//	scope, strictly BEFORE the 3DSS depth snapshot and the HUD pass (the
+		//	weapon never occludes a light) and well before phase_accumulate.
+		//	SVP/scope frames never issue: the second camera's narrow FOV would
+		//	read zero samples for lights outside it and write false verdicts.
+		//	Cvar 0 costs this one branch.
 		if (r__vk_light_occq && !m_svp_frame && Target)
 			Target->phase_occq();
+
+		//	R4's slot exactly (r4_R_render.cpp: `if (Details) Details->Render();`
+		//	right after phase_scene_begin of its second G-buffer part, ahead of
+		//	the rt_Position -> rt_Accumulator copy, the HUD and the lods), so the
+		//	details land in the G-buffer with the depth already written by the
+		//	terrain under them AND in the pre-HUD position snapshot taken just
+		//	below, without any HUD geometry in it. CDetailManager::Render runs
+		//	MT_CALC itself as its synchronization point, so there is no
+		//	separate calculate call to place - the parallel hook is installed
+		//	by Load() and drained by the engine's seqParallelRender.
+		if (Details)
+		{
+			R5_PHASE(R5P_details);
+			Details->Render();
+			//	See r5_vk_demand_touch_details' own header comment. Post-
+			//	Render, not pre-: Render() itself runs MT_CALC (cache_Update +
+			//	UpdateVisibleM), so m_visibles here is the SAME data hw_Render
+			//	just drew from, not last frame's.
+			const u64 touch_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
+			r5_vk_demand_touch_details(Details);
+			if (RenderDebug::Enabled())
+			{
+				g_vk_details_touch_ticks += CPU::QPC() - touch_t0;
+				++g_vk_details_touch_calls;
+			}
+		}
 
 		//	3DSS (3D Shader Scopes) producer 1 of 2 - R4's own depth snapshot:
 		//	"after main Part-0 scene draws, before the HUD/secondary scene
@@ -12703,30 +12729,6 @@ void CRender::Render()
 		{
 			R5_PHASE(R5P_lods);
 			render_scene_lods();
-		}
-
-		//	Same place r4_R_render.cpp puts it: inside the scene phase, after
-		//	the static walk and before the phase closes, so details land in the
-		//	same G-buffer with the same depth already written by the terrain
-		//	under them. CDetailManager::Render runs MT_CALC itself as its
-		//	synchronization point, so there is no separate calculate call to
-		//	place - the parallel hook is installed by Load() and drained by the
-		//	engine's seqParallelRender.
-		if (Details)
-		{
-			R5_PHASE(R5P_details);
-			Details->Render();
-			//	See r5_vk_demand_touch_details' own header comment. Post-
-			//	Render, not pre-: Render() itself runs MT_CALC (cache_Update +
-			//	UpdateVisibleM), so m_visibles here is the SAME data hw_Render
-			//	just drew from, not last frame's.
-			const u64 touch_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
-			r5_vk_demand_touch_details(Details);
-			if (RenderDebug::Enabled())
-			{
-				g_vk_details_touch_ticks += CPU::QPC() - touch_t0;
-				++g_vk_details_touch_calls;
-			}
 		}
 
 		//	Shader bus object masks, world records: the scene depth is complete here (dynamics,
