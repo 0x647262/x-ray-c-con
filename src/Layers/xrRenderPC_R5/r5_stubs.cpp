@@ -2703,12 +2703,22 @@ void r5_screenshot_mirror_collect_retired(bool force)
 	}
 }
 
-void r5_screenshot_mirror_free()
+//	Destroys both mirror images now. Callers have idled the device: the clean
+//	swapchain-reset bracket, or teardown. The pending screenshot requests stay
+//	queued; the next frame re-mirrors and serves them.
+void r5_screenshot_mirror_release()
 {
 	r5_screenshot_mirror_free_one(s_mirror_pregrade);
 	r5_screenshot_mirror_free_one(s_mirror_async_latch);
 	r5_screenshot_mirror_collect_retired(true);
 	s_mirror_current = false;
+}
+
+//	Device teardown: releases the mirrors and drops the screenshot requests
+//	that can no longer be served.
+void r5_screenshot_mirror_free()
+{
+	r5_screenshot_mirror_release();
 	s_pending_shots.clear();
 }
 
@@ -4183,6 +4193,9 @@ static void r5_publish_device_size(u32 w, u32 h)
 	Device.Current_RenderScale = 1.0f;
 }
 
+// r5_loader.cpp: forgets the per-model pipeline warm memo (see its definition).
+void r5_model_warm_reset_seen();
+
 class CRenderDeviceRenderR5 : public IRenderDeviceRender
 {
 	HWND m_hwnd = nullptr;
@@ -4380,7 +4393,8 @@ class CRenderDeviceRenderR5 : public IRenderDeviceRender
 			//	old timeline's values; the device is idle, so destroy them now
 			//	rather than strand them behind a timeline that restarts.
 			SamplerCacheVK.CollectGarbage(TRUE);
-			r5_screenshot_mirror_collect_retired(TRUE);
+			r5_screenshot_mirror_release();
+			r5_model_warm_reset_seen();
 		}
 		r5_reset_episode_emit(ER5ResetPhase::Retired, episode_ordinal, episode_entry_tick, episode_last_phase_tick,
 		    ER5ResetOutcome::Pending, did_wait_idle, wait_idle_result, requested_w, requested_h);
@@ -4488,6 +4502,7 @@ public:
 		//	freed the same as every other explicit-teardown call here,
 		//	while HWVK.device is still valid.
 		r5_screenshot_mirror_free();
+		r5_model_warm_reset_seen();
 
 		if (g_ResourcesR5)
 			g_ResourcesR5->OnDeviceDestroy(bKeepTextures);
