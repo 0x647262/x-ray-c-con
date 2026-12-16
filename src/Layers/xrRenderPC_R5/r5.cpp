@@ -29,6 +29,7 @@
 #include "r5_rendertarget.h"
 #include "r5_fluid.h" // r5_fluid_update/r5_fluid_volumes - CRender::Render() below
 #include "r5_bus_passes.h" // r5_bus_phase - the shader bus pass slots in CRender::Render() below
+#include "r5_bus_readback.h" // r5_bus_readback_capture - the shader bus readback taps in CRender::Render() below
 #include "r5_ssfx_special_pos.h"
 #include "r5_ssfx_terrain.h"
 #include "r5_ssfx_water_data.h"
@@ -12571,6 +12572,7 @@ void CRender::Render()
 		//	Shader bus stage 'lighting': R4 runs it first thing in phase_combine, after the
 		//	lights and volumetrics and before phase_ssao / the SSFX AO and IL passes, which
 		//	read the light accumulator. R5's accumulate and volumetric blur are done here.
+		r5_bus_readback_capture(ShaderBus::readback_light, Target->rt_Accumulator._get());
 		r5_bus_phase(ShaderBus::stage_lighting);
 
 		//	Ambient occlusion into rt_ssao. The G-buffer is complete and
@@ -12906,6 +12908,7 @@ void CRender::Render()
 		//	Shader bus stage 'scene': the combined scene before the bloom (R4: after the MSAA
 		//	resolve, before phase_bloom). rt_scene is that scene here.
 		r5_bus_phase(ShaderBus::stage_scene);
+		r5_bus_readback_capture(ShaderBus::readback_scene, Target->rt_scene._get());
 
 		//	R4's tail after its forward block
 		//	(r4_rendertarget_phase_combine.cpp onward): phase_bloom builds the

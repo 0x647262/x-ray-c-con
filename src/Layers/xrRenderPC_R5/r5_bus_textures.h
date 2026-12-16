@@ -12,12 +12,12 @@
 // texture lists, so the existing descriptor assembly (vkDraw.cpp) resolves its
 // view; this module only keeps the alias's surface equal to the lane texture's.
 //
-// Not covered (B3/B4): render-target and history lanes (`bus_<id>_prev`),
-// `Buffer<T> bus_<id>` / `$user$busbuf*_` buffer lanes, UAV outputs, masks,
-// readbacks and compute passes. ShaderBus::enable_gpu_lanes(), enable_buffers(),
-// enable_mask(), set_enable_targets() and set_pass_slots() are deliberately NOT
-// called: each advertises a capability to scripts (gpu_lanes(), pass_slots() > 0,
-// register_target) that must not be claimed before the renderer implements it.
+// Not covered here: render-target and history lanes (`bus_<id>_prev`, r5_bus_targets.h),
+// `Buffer<T> bus_<id>` / `$user$busbuf*_` buffer lanes (r5_bus_buffers.h), UAV outputs and compute
+// passes (r5_bus_passes.h) and readbacks (r5_bus_readback.h); the device-create hook in r5_stubs.cpp
+// enables them (set_enable_targets, enable_buffers, enable_gpu_lanes, set_pass_slots). Masks are
+// not implemented: ShaderBus::enable_mask() is deliberately NOT called, because it advertises a
+// capability to scripts (masks()) that must not be claimed before the renderer implements it.
 #pragma once
 
 // Once per frame from CRenderDeviceRenderR5::Begin(), after the frame slot is

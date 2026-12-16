@@ -85,7 +85,6 @@ static xr_vector<bus_legacy_row> g_bus_legacy;
 static xr_vector<shared_str> g_bus_legacy_logged;
 static xrCriticalSection g_bus_lock;
 static bool g_bus_gpu_lanes = false;
-static bool g_bus_compute_passes = false;
 static u32 g_bus_pass_slots = 0;
 static bool g_bus_buffer_lanes = false;
 static bool g_bus_mask = false;
@@ -1904,12 +1903,6 @@ bool ShaderBus::gpu_lanes_enabled()
 	return g_bus_gpu_lanes;
 }
 
-void ShaderBus::enable_compute_passes()
-{
-	xrCriticalSectionGuard guard(&g_bus_lock);
-	g_bus_compute_passes = true;
-}
-
 void ShaderBus::set_pass_slots(u32 slots)
 {
 	xrCriticalSectionGuard guard(&g_bus_lock);
@@ -2522,7 +2515,7 @@ u32 ShaderBus::register_pass(LPCSTR id, LPCSTR owner, LPCSTR description, LPCSTR
 	xrCriticalSectionGuard guard(&g_bus_lock);
 	if (sorted.cs.size())
 	{
-		if (!g_bus_gpu_lanes && !g_bus_compute_passes)
+		if (!g_bus_gpu_lanes)
 			return bus_refuse_register("pass", id, "this renderer has no compute passes");
 	}
 	// a buffer lane is the only output of a compute pass of its owner

@@ -1655,6 +1655,74 @@ BOOL VK_RenderTargets::CopyColor(VkCommandBuffer cmd, VkImageView src_view, VkIm
 	return TRUE;
 }
 
+VK_RenderTargets::BufferCopy VK_RenderTargets::CopyColorToBuffer(VkCommandBuffer cmd, VkImageView view, VkBuffer dst,
+                                                                  u32 x, u32 y, u32 w, u32 h)
+{
+	if (VK_NULL_HANDLE == cmd || VK_NULL_HANDLE == view || VK_NULL_HANDLE == dst)
+		return BufferCopy::Unavailable;
+
+	VkImageMemoryBarrier2 pre{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+	VkImageMemoryBarrier2 post{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+	VkImage image = VK_NULL_HANDLE;
+	{
+		xrCriticalSectionGuard guard(m_guard);
+		auto it = m_records.find(view);
+		if (it == m_records.end())
+			return BufferCopy::Unavailable;
+		const Record& s = it->second;
+		if (s.depth || s.samples != VK_SAMPLE_COUNT_1_BIT || s.resolve_image != VK_NULL_HANDLE || s.layers != 1 ||
+		    !w || !h || x > s.width || w > s.width - x || y > s.height || h > s.height - y)
+			return BufferCopy::Refused;
+		if (VK_IMAGE_LAYOUT_UNDEFINED == s.layout)
+			return BufferCopy::Unavailable;
+
+		VkPipelineStageFlags2 stage;
+		VkAccessFlags2 access;
+		r5_src_scope(s.layout, stage, access);
+
+		//	The barriers span every level of a chain so the tracked layout stays one value; the
+		//	copy reads mip 0 only.
+		pre.srcStageMask = stage;
+		pre.srcAccessMask = access;
+		pre.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+		pre.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+		pre.oldLayout = s.layout;
+		pre.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+		pre.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		pre.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		pre.image = s.image;
+		pre.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, s.mips, 0, 1};
+
+		//	The copy only read the image: no source access to make available, the next user of the
+		//	layout it came from gets the access it will use.
+		post = pre;
+		post.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+		post.srcAccessMask = 0;
+		post.dstStageMask = stage;
+		post.dstAccessMask = access;
+		if (VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL == s.layout)
+			post.dstAccessMask |= VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT;
+		post.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+		post.newLayout = s.layout;
+		image = s.image;
+	}
+
+	VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+	di.imageMemoryBarrierCount = 1;
+	di.pImageMemoryBarriers = &pre;
+	vkCmdPipelineBarrier2(cmd, &di);
+
+	VkBufferImageCopy region{};
+	region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+	region.imageOffset = {i32(x), i32(y), 0};
+	region.imageExtent = {w, h, 1};
+	vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, 1, &region);
+
+	di.pImageMemoryBarriers = &post;
+	vkCmdPipelineBarrier2(cmd, &di);
+	return BufferCopy::Recorded;
+}
+
 u32 VK_RenderTargets::MipsOf(VkImageView view) const
 {
 	xrCriticalSectionGuard guard(m_guard);

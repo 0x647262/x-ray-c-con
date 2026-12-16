@@ -234,6 +234,24 @@ public:
 	// otherwise early-out and never reopen a scope.
 	BOOL CopyColor(VkCommandBuffer cmd, VkImageView src_view, VkImageView dst_view);
 
+	// What CopyColorToBuffer did.
+	enum class BufferCopy : u8
+	{
+		Recorded,    // the copy is in the command buffer
+		Unavailable, // unknown view, or no defined contents yet: nothing recorded, try again later
+		Refused      // depth, multisampled, layered or a block outside the image: nothing recorded, will never copy
+	};
+
+	// Copies the w x h block at (x, y) of mip 0 of a plain single-sample colour target into the
+	// start of `dst` (tightly packed rows, no row padding), for a host readback: ONE barrier from the
+	// TRACKED layout to TRANSFER_SRC_OPTIMAL, one vkCmdCopyImageToBuffer, ONE barrier back to the
+	// SAME layout the record held (the record is untouched, unlike CopyColor which rests in
+	// SHADER_READ_ONLY_OPTIMAL). `dst` needs TRANSFER_DST usage and w * h * texel bytes of room;
+	// ordering the buffer write against the host is the caller's. Same legality as CopyColor:
+	// illegal inside a rendering scope, and the caller MUST invalidate its staged RT bindings
+	// afterwards (r5_rt_close_scope does both).
+	BufferCopy CopyColorToBuffer(VkCommandBuffer cmd, VkImageView view, VkBuffer dst, u32 x, u32 y, u32 w, u32 h);
+
 	// Third layout, for a target a compute shader writes as a storage image:
 	// GENERAL is the only layout VK_DESCRIPTOR_TYPE_STORAGE_IMAGE accepts, but
 	// the graphics draw path (vkDraw.cpp:PrepareDrawVK) hardcodes
