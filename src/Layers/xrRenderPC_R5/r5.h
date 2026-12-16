@@ -3248,6 +3248,25 @@ public:
 	};
 	OccqPending m_occq_pending[R5_FRAMES_IN_FLIGHT][R5_OCCQ_PER_SLOT] = {};
 	u32 m_occq_pending_used[R5_FRAMES_IN_FLIGHT] = {};
+	//	-dxdebug flip probe. A live log showed every shadowed face turning
+	//	Visible within a few frames of a static scene and camera, which no
+	//	per-light state can explain, so the harvest reports the frame a whole
+	//	harvest changes verdict together with the process-global draw state the
+	//	issuing frame's last hull ran under: the viewport depth range (rmNear/
+	//	rmFar leave it behind, nothing in phase_occq resets it) and the depth
+	//	format of the open scope (0 = no depth attachment, where the backend
+	//	silently turns the depth test off and every hull reads as visible).
+	//	One entry per frame slot, written by occq_record; read by
+	//	occq_apply_harvest. m_occq_regime: 0 none yet, 1 last decisive harvest
+	//	was all Visible, 2 all Hidden.
+	struct OccqIssueProbe
+	{
+		u32 frame;
+		float vp_zmin, vp_zmax;
+		u32 depth_format;
+	};
+	OccqIssueProbe m_occq_probe[R5_FRAMES_IN_FLIGHT] = {};
+	u8 m_occq_regime = 0;
 	//	Records the query `idx` (returned by HWVK.OccqBegin for the CURRENT frame
 	//	slot) as testing `face` of `L`. R5_OCCQ_NONE / out of range is a no-op.
 	void occq_record(u32 idx, CLight_R5* L, u32 face);
