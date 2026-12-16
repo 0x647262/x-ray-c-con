@@ -315,6 +315,23 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 		return VK_NULL_HANDLE;
 	}
 
+	//	A UAV target carries VK_IMAGE_USAGE_STORAGE_BIT, which the format must
+	//	support (VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT, plus
+	//	shaderStorageImageExtendedFormats for the formats outside the core set:
+	//	rgb10a2, r11g11b10f, rg16f, r16f ...). Adding the usage anyway makes
+	//	vkCreateImage fail inside the driver or yields an image no storage
+	//	descriptor may name, so an unsupported UAV format fails the create
+	//	cleanly here and the caller (a bus target, the HDAO path) reports it.
+	//	This is deliberately not r5_note_hard_failure: the device is fine.
+	if (uav && !HWVK.FormatSupportsStorageImage(format))
+	{
+		VkLog(ELogCategory::Resource, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+		    "VK RT: '%s' (%ux%u fmt %u) cannot be a UAV target - the format has no storage-image support "
+		    "(extended formats %s)",
+		    debug_name, width, height, u32(format), HWVK.has_storage_ext_formats ? "enabled" : "not enabled");
+		return VK_NULL_HANDLE;
+	}
+
 	//	MSAA: probe-and-degrade, same idiom as the
 	//	STORAGE_IMAGE format probe in vkTexture.cpp's fallback-texture Init.
 	//	Every existing caller passes the default 1x, so `use_samples` is
