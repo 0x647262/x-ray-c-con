@@ -320,7 +320,10 @@ public:
 		type = t;
 		return true;
 	}
-	bool vk_view_publish(ID3DBaseTexture* surface, u32 type, u64 view, u32 token)
+	// On success writes the token the entry now carries (token + 2) to
+	// *out_published_token, if given. Only the caller whose CAS won knows its
+	// own store, so it must not re-read the seq word to learn it.
+	bool vk_view_publish(ID3DBaseTexture* surface, u32 type, u64 view, u32 token, u32* out_published_token = nullptr)
 	{
 		u32 expect = token;
 		if ((token & 1) || !m_vk_view_seq.compare_exchange_strong(expect, token + 1, std::memory_order_acq_rel))
@@ -334,6 +337,8 @@ public:
 			m_vk_view_type.store(type, std::memory_order_relaxed);
 		}
 		m_vk_view_seq.store(token + 2, std::memory_order_release);
+		if (ok && out_published_token)
+			*out_published_token = token + 2;
 		return ok;
 	}
 	void invalidate_vk_view_cache()
@@ -418,7 +423,16 @@ public: //	Public class members (must be encapsulated furthur)
 #endif
 		u32 bUser : 1;
 		u32 seqCycles : 1;
+#if defined(USE_VK)
+		//	Written by whichever thread loads or materialises the surface and read
+		//	by the budget and eviction code on either. Outside the bit-field word
+		//	for the same reason as bLoaded: a neighbouring bit-field store is a
+		//	read-modify-write of the whole word. Full 32 bits, so a texture past
+		//	128 MB reports its real size instead of a 27-bit truncation.
+		std::atomic<u32> MemoryUsage{0};
+#else
 		u32 MemoryUsage : 27;
+#endif
 #if defined(USE_DX10) || defined(USE_DX11)
 		u32					bLoadedAsStaging: 1;
 #endif	//	USE_DX10
