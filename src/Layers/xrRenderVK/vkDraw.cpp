@@ -2693,7 +2693,7 @@ static u32 s_view_cache_audits = 0, s_view_cache_audit_bad = 0;
 // while rewritten - there is no pooled set in the cache to protect.
 // The single slot above thrashed whenever the draw order alternated between a
 // few shaders (A B A B ...): every switch was a full assemble. The cache is
-// now sixteen self-contained ways (s_desc_ways), true-LRU, each one exactly the
+// now R5_DescWays self-contained ways (s_desc_ways), true-LRU, each one exactly the
 // old single slot (own arrays, own pBufferInfo/pImageInfo targets, so
 // switching ways moves no data). A key hit on the most recently used way
 // behaves exactly as before. A key hit on another way (a "restore") runs
@@ -2807,7 +2807,18 @@ struct VK_DescAssemblyCache
 	};
 	Entry entries[R5_MaxDescriptorWrites];
 };
-static constexpr u32 R5_DescWays = 16;
+//	Way count. 16 thrashed on a live l05_bar run (every miss evicted a still-usable way:
+//	`VK desc cache: hits 11754 misses 3169 (78.8%) evicted 3169` per second), i.e. the
+//	per-frame set of distinct (ctable, samplers, state, layout) keys exceeded the ways.
+//	Cost of a way: roughly 14 KB of static storage (R5_MaxDescriptorWrites writes + buffer/
+//	image/view infos + entry fingerprints; ~0.9 MB at 64 ways, default-initialised at startup)
+//	and 56 bytes of header.
+//	Lookup cost: the probe loop runs only when the most recently used way did not match, walks
+//	the contiguous 56-byte headers (R5_DescWays * 56 B = 3.5 KB at 64) and stops at the first
+//	key match; a miss walks all of them (~64 compares, well under 1 us) and is followed by a
+//	full assemble that costs far more. Nothing else depends on the count: the key, the
+//	LRU stamps, the age cut-off and the purge-epoch invalidation are per way.
+static constexpr u32 R5_DescWays = 64;
 //	A way unused for more than this many frames is dropped at lookup. Texture and
 //	view retirement is frame-delayed, and a dormant list names handles that were
 //	live when it was built: this bounds the window in which a recycled handle
@@ -5516,7 +5527,7 @@ void vk_submit_draw(u32 count, u32 first, u32 baseVertex, BOOL indexed, u32 vert
 		//	above keeps its exact format (log parsers read it). Window deltas:
 		//	each counter is drained (zeroed) here.
 		{
-			//	4B-P3: the 16-way assembly cache (s_desc_ways). Population: draws whose most
+			//	4B-P3: the R5_DescWays-way assembly cache (s_desc_ways). Population: draws whose most
 			//	recently used way missed on the key.
 			{
 				const u32 ch = s_desc_cache_hits, cm = s_desc_cache_misses;
