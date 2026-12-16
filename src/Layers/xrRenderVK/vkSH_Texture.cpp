@@ -1410,8 +1410,8 @@ void CTexture::Load()
 	// frames); there is nothing on disk to open.
 	if (0 == xr_strcmp(*cName, "$null") || strstr(*cName, "$user$"))
 	{
-		flags.bLoading = false;
 		flags.bLoaded.store(true, std::memory_order_release);
+		flags.bLoading.store(false, std::memory_order_release);
 		return;
 	}
 
@@ -1473,8 +1473,8 @@ void CTexture::Load()
 			pSurface = seqDATA[0];
 			desc_update();
 		}
-		flags.bLoading = false;
 		flags.bLoaded.store(true, std::memory_order_release);
+		flags.bLoading.store(false, std::memory_order_release);
 		return;
 	}
 
@@ -1515,8 +1515,8 @@ void CTexture::Load()
 				xr_delete(pTheora);
 		}
 
-		flags.bLoading = false;
 		flags.bLoaded.store(true, std::memory_order_release);
+		flags.bLoading.store(false, std::memory_order_release);
 		return;
 	}
 
@@ -1548,8 +1548,8 @@ void CTexture::Load()
 			else
 				xr_delete(pAVI);
 		}
-		flags.bLoading = false;
 		flags.bLoaded.store(true, std::memory_order_release);
+		flags.bLoading.store(false, std::memory_order_release);
 		return;
 	}
 
@@ -1579,8 +1579,8 @@ void CTexture::Load()
 				desc_update();
 			}
 		}
-		flags.bLoading = false;
 		flags.bLoaded.store(true, std::memory_order_release);
+		flags.bLoading.store(false, std::memory_order_release);
 		return;
 	}
 
@@ -1602,9 +1602,9 @@ void CTexture::Load()
 			{
 				xrCriticalSectionGuard guard(s_ram_payload_guard);
 				r5_ram_payload_add_locked(this, *payload, victims);
-				flags.bLoading = false;
-				flags.bLoaded.store(true, std::memory_order_release);
 				m_ram_payload = payload;
+				flags.bLoaded.store(true, std::memory_order_release);
+				flags.bLoading.store(false, std::memory_order_release);
 			}
 			r5_ram_payload_release_victims(victims);
 			return;
@@ -1631,8 +1631,8 @@ void CTexture::Load()
 		// second file open under vkResidency.cpp's lock.
 		r5_vk_residency_note_normal_load(this, content_skip, total_skip, original_mips);
 		r5_texture_retry_clear(this);
-		flags.bLoading = false;
 		flags.bLoaded.store(true, std::memory_order_release);
+		flags.bLoading.store(false, std::memory_order_release);
 		return;
 	}
 
