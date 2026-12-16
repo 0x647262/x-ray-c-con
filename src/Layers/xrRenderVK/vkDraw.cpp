@@ -5821,6 +5821,13 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 	//	the callers index it with.
 	static_assert(CBackend::mtMaxUAVStages == R5_VK_STAGE_COUNT,
 	              "CBackend::textures_uav must have one row per Vulkan resource stage");
+	//	No recording command buffer outside a valid frame (skipped or minimized
+	//	frame, device loss): the same window every other R5 pass gates on.
+	if (!FrameLoopVK.m_frame_valid)
+	{
+		++DrawStatsVK.dispatches_skipped;
+		return;
+	}
 	if (VK_NULL_HANDLE == cs)
 	{
 		r5_report_gap("dispatch reached the backend with no compute shader bound");
