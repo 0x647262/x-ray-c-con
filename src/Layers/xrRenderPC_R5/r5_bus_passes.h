@@ -19,8 +19,23 @@
 // (`$user$albedo`, `$user$accum`, `$user$heat`, `$user$generic0`, `$user$pp`); `s_image` is the
 // copy of the scene before the pass and is fine.
 //
-// Refused with a status reason, never silently skipped:
-//  - compute passes (`cs`): ShaderBus::enable_gpu_lanes is not called, register_pass refuses.
+// Compute passes (`cs`, registered once ShaderBus::enable_compute_passes is on, see r5_stubs.cpp):
+// the shader declares each output as `RWTexture2D<T> bus_<id>` (a target of the owner, written at
+// level 0, any mip chain rebuilt after each run) or, as its only output, a buffer lane of the
+// owner as `RWBuffer<float4>` (float lane), `RWBuffer<uint4>` or `RWBuffer<uint>` (uint lane, the
+// scalar form needs [[vk::image_format("r32ui")]]: unannotated it reflects as a 4 wide buffer and
+// is taken for a RWBuffer<uint4>). UAVs sit at u0 to u7 of the compute stage (found by
+// r5_vk_resource_index_is_uav / _decompose). A UAV a shader declares without an
+// [[vk::image_format]] needs the device's unformatted storage image access; a declared one must
+// match the target's format. The dispatch covers the first output's size in groups of `group`, a
+// buffer lane one thread per row, a `grid` the grid, `indirect = { lane, row }` the group counts
+// of that row of a uint buffer lane of the owner (CBackend::ComputeIndirect); `runs` repeats the
+// dispatch, each seeing the one before. A pass whose buffer, args row or output target does not
+// exist yet skips that run. Compute passes cannot write the scene, albedo, light or heat.
+//
+// Refused with a status reason, never silently skipped: a compute pass whose shader file or UAVs
+// do not fit the contract above, a buffer lane the device cannot write as a storage texel buffer
+// with atomics (r5_bus_buffers_gpu_supported), a pass that reads its own output.
 //
 // Stages, and where R5 runs them (r5.cpp):
 //  frame     after Target->phase_frame_begin, before the frame's first draw

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include "r5_bus_passes.h"
 #include "r5_bus_targets.h"
+#include "r5_bus_buffers.h"
 #include "r5_rt_ops.h"
 #include "r5_rendertarget.h"
 #include "../xrRender/ResourceManager.h"
@@ -21,6 +22,7 @@
 #include "../xrRender/blenders/Blender_Recorder.h"
 #include "../xrRender/dxRenderDeviceRender.h" // DEV
 #include "../xrRenderVK/vkRenderTarget.h"      // RenderTargetsVK, FrameLoopVK
+#include "../xrRenderVK/vkConstantTable.h"     // r5_vk_resource_index_is_uav / _decompose
 #include "../../xrEngine/shader_bus.h"
 
 void bus_alias(LPSTR out, u32 size, LPCSTR id, bool buffer, bool uint_rows);
@@ -61,7 +63,8 @@ engine_writer bus_engine_writer(const ShaderBus::pass_spec& p)
 	return !xr_strcmp(id, "heat") ? engine_heat : engine_none;
 }
 
-// Compiles one script pass from its own pixel shader over the stock screen-space vertex shader.
+// Compiles one script pass from its own pixel shader over the stock screen-space vertex shader,
+// or from its compute shader.
 class CBlender_bus_pass : public IBlender
 {
 public:
@@ -70,6 +73,12 @@ public:
 	LPCSTR image = nullptr;
 	shared_str reason;
 	bool reads_image = false;
+	// compute passes: what each output's `bus_<id>` UAV reflected as. The index is the engine resource
+	// index (class, stage and slot, vkConstantTable.h) the dispatch binder reads the texture from.
+	u16 uav_index[ShaderBus::max_pass_outputs] = {};
+	u8 uav_return[ShaderBus::max_pass_outputs] = {};
+	u8 uav_dimension[ShaderBus::max_pass_outputs] = {};
+	u8 uav_components[ShaderBus::max_pass_outputs] = {};
 
 	virtual LPCSTR getComment() { return "INTERNAL: shader bus pass"; }
 	virtual BOOL canBeDetailed() { return FALSE; }
@@ -99,32 +108,59 @@ public:
 		const BOOL blend = spec->blend != ShaderBus::blend_none;
 		const D3DBLEND src = spec->blend == ShaderBus::blend_alpha ? D3DBLEND_SRCALPHA : D3DBLEND_ONE;
 		const D3DBLEND dst = spec->blend == ShaderBus::blend_alpha ? D3DBLEND_INVSRCALPHA : D3DBLEND_ONE;
-		C.r_Pass("stub_screen_space", spec->ps.c_str(), FALSE, FALSE, FALSE, blend, src, dst);
-		// alpha holds the gloss, the pass keeps it
-		if (engine == engine_albedo)
-			C.r_ColorWriteEnable(true, true, true, false);
-		// alpha holds the specular, an alpha blended light pass keeps it
-		if (engine == engine_light && spec->blend == ShaderBus::blend_alpha)
-			C.r_ColorWriteEnable(true, true, true, false);
-
-		// an engine target's name is not a bus lane, nothing to read back from it
-		for (u32 i = 0; engine == engine_none && !spec->pingpong.size() && i < spec->output_count; ++i)
+		if (spec->cs.size())
 		{
-			string64 own;
-			xr_sprintf(own, "bus_%s", spec->outputs[i].c_str());
-			if (C.r_Constant(own))
-				reason.printf("it reads its own output '%s'", spec->outputs[i].c_str());
+			C.r_ComputePass(spec->cs.c_str());
+			for (u32 i = 0; i < spec->output_count; ++i)
+			{
+				string64 own;
+				xr_sprintf(own, "bus_%s", spec->outputs[i].c_str());
+				R_constant* u = C.r_Constant(own);
+				uav_return[i] = u ? u->return_type : 0;
+				uav_dimension[i] = u ? u->dimension : 0;
+				uav_components[i] = u ? u->components : 0;
+				R5_VK_StageOrdinal stage = R5_VK_STAGE_PIXEL;
+				u32 slot = 0;
+				if (!u || u->type != RC_dx11UAV)
+					reason.printf("output '%s' is not a RWTexture2D or RWBuffer of the pass", own);
+				else if (!r5_vk_resource_index_is_uav(u->samp.index) ||
+				         !r5_vk_resource_index_decompose(u->samp.index, stage, slot) || stage != R5_VK_STAGE_COMPUTE)
+					reason.printf("'%s' is not a compute shader UAV", own);
+				else if (slot >= 8) // the u0 to u7 the bus documents, the same on every renderer
+					reason.printf("'%s' sits past slot u7", own);
+				else
+					uav_index[i] = u16(u->samp.index);
+			}
 		}
-		// a pingpong pass reads the run before, the partner in element 0 and the output in element 1
-		if (spec->pingpong.size())
+		else
 		{
-			string64 own, texture;
-			xr_sprintf(own, "bus_%s", spec->outputs[0].c_str());
-			bus_alias(texture, sizeof(texture), C.iElement ? spec->outputs[0].c_str() : spec->pingpong.c_str(), false, false);
-			bind(C, own, texture);
-			xr_sprintf(own, "bus_%s", spec->pingpong.c_str());
-			if (C.r_Constant(own))
-				reason.printf("it reads its pingpong target '%s'", spec->pingpong.c_str());
+			C.r_Pass("stub_screen_space", spec->ps.c_str(), FALSE, FALSE, FALSE, blend, src, dst);
+			// alpha holds the gloss, the pass keeps it
+			if (engine == engine_albedo)
+				C.r_ColorWriteEnable(true, true, true, false);
+			// alpha holds the specular, an alpha blended light pass keeps it
+			if (engine == engine_light && spec->blend == ShaderBus::blend_alpha)
+				C.r_ColorWriteEnable(true, true, true, false);
+
+			// an engine target's name is not a bus lane, nothing to read back from it
+			for (u32 i = 0; engine == engine_none && !spec->pingpong.size() && i < spec->output_count; ++i)
+			{
+				string64 own;
+				xr_sprintf(own, "bus_%s", spec->outputs[i].c_str());
+				if (C.r_Constant(own))
+					reason.printf("it reads its own output '%s'", spec->outputs[i].c_str());
+			}
+			// a pingpong pass reads the run before, the partner in element 0 and the output in element 1
+			if (spec->pingpong.size())
+			{
+				string64 own, texture;
+				xr_sprintf(own, "bus_%s", spec->outputs[0].c_str());
+				bus_alias(texture, sizeof(texture), C.iElement ? spec->outputs[0].c_str() : spec->pingpong.c_str(), false, false);
+				bind(C, own, texture);
+				xr_sprintf(own, "bus_%s", spec->pingpong.c_str());
+				if (C.r_Constant(own))
+					reason.printf("it reads its pingpong target '%s'", spec->pingpong.c_str());
+			}
 		}
 
 		bool lists_image = false;
@@ -163,6 +199,11 @@ struct bus_pass_run
 	bool reads_image = false;
 	// the engine target it writes instead of its own bus targets
 	engine_writer engine = engine_none;
+	// a compute pass into a buffer lane, and whether it writes that lane one uint an element (RWBuffer<uint>)
+	bool writes_buffer = false;
+	bool scalar = false;
+	// a compute pass's UAV resource index per output, from the blender
+	u16 uav_index[ShaderBus::max_pass_outputs] = {};
 	// outputs with a mip chain, a bit each
 	u8 mips = 0;
 	u32 enables = 0;
@@ -178,6 +219,8 @@ bool g_runs_any = false;
 double g_clock = 0.0;
 ref_rt g_scene_copy;
 ref_geom g_geom;
+// the texture list a compute pass binds: its own inputs plus its output UAVs, which are only known at the run
+STextureList* g_cs_list = nullptr;
 // the failed passes by id and enable count, so each failure logs once
 xr_vector<std::pair<shared_str, u32>> g_failed;
 
@@ -200,13 +243,15 @@ const ShaderBus::target_spec* bus_target_spec(const xr_vector<ShaderBus::target_
 	return nullptr;
 }
 
-// Why a pass cannot run before it compiles, empty when it can.
-void bus_pass_check(const bus_pass_run& r, const xr_vector<ShaderBus::target_spec>& targets, shared_str& reason)
+// Why a pass cannot run before it compiles, empty when it can. `l` is the buffer lane a compute pass
+// writes, null for none.
+void bus_pass_check(const bus_pass_run& r, const ShaderBus::lane* l, const xr_vector<ShaderBus::target_spec>& targets,
+                    shared_str& reason)
 {
 	const ShaderBus::pass_spec& p = r.spec;
-	if (p.cs.size())
+	if (p.cs.size() && r.engine != engine_none)
 	{
-		reason = "this renderer has no compute passes";
+		reason = "compute passes cannot write the scene, albedo, light or heat";
 		return;
 	}
 	if (r.engine != engine_none && p.pingpong.size())
@@ -228,7 +273,8 @@ void bus_pass_check(const bus_pass_run& r, const xr_vector<ShaderBus::target_spe
 	}
 
 	string_path file;
-	strconcat(sizeof(file), file, ::Render->getShaderPath(), p.ps.c_str(), ".ps");
+	strconcat(sizeof(file), file, ::Render->getShaderPath(), p.cs.size() ? p.cs.c_str() : p.ps.c_str(),
+	          p.cs.size() ? ".cs" : ".ps");
 	if (!FS.exist("$game_shaders$", file))
 	{
 		reason.printf("'%s' is missing", file);
@@ -276,6 +322,17 @@ void bus_pass_check(const bus_pass_run& r, const xr_vector<ShaderBus::target_spe
 
 	if (r.engine != engine_none)
 		return;
+	if (r.writes_buffer)
+	{
+		if (l->owner != p.owner)
+			reason.printf("output '%s' is not a buffer lane of '%s'", p.outputs[0].c_str(), p.owner.c_str());
+		return;
+	}
+	if (p.grid)
+	{
+		reason = "a grid, which only a compute pass into a buffer lane takes";
+		return;
+	}
 
 	CRT* first = r5_bus_target_rt(p.outputs[0], false);
 	const ShaderBus::target_spec* own = nullptr;
@@ -363,6 +420,107 @@ CRT* bus_engine_target(engine_writer e, CRT* scene)
 	}
 }
 
+// Runs one compute pass into its UAV targets or buffer lane and leaves no compute binding behind.
+// R5 differences from the D3D11 runner: a target output is a texture bound at the UAV's engine
+// resource index (the dispatch transitions it to GENERAL and back, and a write marks its mip chain
+// stale), a buffer lane output is not bound at all (the dispatch resolves its view by the
+// `bus_<id>` name, r5_bus_buffers.h), and an indirect dispatch reads a VkBuffer.
+void bus_pass_compute(bus_pass_run& r)
+{
+	// Thread groups one dimension of a dispatch takes on every device (maxComputeWorkGroupCount).
+	const u32 max_groups = 65535;
+	const u32 gx = r.spec.group_x;
+	const u32 gy = r.spec.group_y;
+
+	u32 rows = 0;
+	// a buffer without its compute view yet, or with more row groups than one dispatch takes, skips the run
+	if (r.writes_buffer && (!r5_bus_buffer_uav(r.spec.outputs[0], r.scalar, rows) ||
+	                        (!r.spec.grid && !r.spec.indirect.size() && (rows + gx - 1) / gx > max_groups)))
+		return;
+	// a pass whose args lane has no buffer or no such row yet skips the run
+	VkBuffer args = VK_NULL_HANDLE;
+	if (r.spec.indirect.size())
+	{
+		args = r5_bus_buffer_args(r.spec.indirect, r.spec.owner, r.spec.indirect_row);
+		if (VK_NULL_HANDLE == args)
+			return;
+	}
+
+	// every output must be a live target before anything is rotated or bound
+	CRT* out[ShaderBus::max_pass_outputs] = {nullptr, nullptr, nullptr, nullptr};
+	for (u32 o = 0; o < r.spec.output_count && !r.writes_buffer; ++o)
+	{
+		out[o] = r5_bus_target_rt(r.spec.outputs[o], false);
+		if (!out[o] || !out[o]->pRT || !out[o]->pTexture)
+			return;
+	}
+	ShaderElement* const element = r.shader ? r.shader->E[0]._get() : nullptr;
+	if (!element || element->passes.empty())
+		return;
+	SPass& P = *element->passes[0];
+	if (!P.cs || !P.cs->sh)
+		return;
+
+	for (u32 o = 0; o < 4; ++o)
+		RCache.set_RT(nullptr, o);
+	RCache.set_ZB(nullptr);
+	RCache.clear_cs_resources();
+	for (u32 o = 0; o < r.spec.output_count && !r.writes_buffer; ++o)
+	{
+		r5_bus_target_rotate(r.spec.outputs[o]);
+		RCache.unbind_texture(&*out[o]->pTexture);
+	}
+
+	Fvector4 t;
+	bus_pass_time(r, t);
+	RCache.set_States(P.state);
+	RCache.set_Constants(P.constants);
+	// the pass's own inputs, then its output UAVs: a list of its own because the UAV textures are the
+	// targets of this run. clear_cs_resources above left no list bound, so set_Textures takes it.
+	if (!g_cs_list)
+		g_cs_list = xr_new<STextureList>();
+	g_cs_list->clear();
+	if (P.T)
+		for (const std::pair<u32, ref_texture>& e : *P.T)
+			g_cs_list->push_back(e);
+	for (u32 o = 0; o < r.spec.output_count && !r.writes_buffer; ++o)
+		g_cs_list->push_back(std::make_pair(u32(r.uav_index[o]), out[o]->pTexture));
+	RCache.set_Textures(g_cs_list);
+	RCache.set_CS(P.cs);
+	RCache.set_c("pass_time", t.x, t.y, t.z, t.w);
+
+	// each dispatch sees what the one before wrote
+	for (u32 k = 0; k < r.spec.runs; ++k)
+	{
+		if (k)
+		{
+			bus_pass_time(r, t, false);
+			RCache.set_c("pass_time", t.x, t.y, t.z, t.w);
+		}
+		if (VK_NULL_HANDLE != args)
+			RCache.ComputeIndirect(args, VkDeviceSize(r.spec.indirect_row) * 16);
+		else if (r.spec.grid)
+		{
+			// the grid follows the target size rule
+			u32 w = r.spec.grid_w, h = r.spec.grid_h;
+			ShaderBus::target_extent(r.spec.grid_size, w, h);
+			RCache.Compute((w + gx - 1) / gx, (h + gy - 1) / gy, 1);
+		}
+		else if (r.writes_buffer)
+			RCache.Compute((rows + gx - 1) / gx, 1, 1);
+		else
+			RCache.Compute((out[0]->dwWidth + gx - 1) / gx, (out[0]->dwHeight + gy - 1) / gy, 1);
+	}
+
+	// the dispatch left each written image at shader-read; nothing may stay bound or referenced, a target
+	// the list still held would keep its texture registered under the name a recreated target needs
+	RCache.clear_cs_resources();
+	g_cs_list->clear();
+	for (u32 o = 0; o < r.spec.output_count; ++o)
+		if (r.mips & (1 << o))
+			r5_rt_mips(out[o]);
+}
+
 BOOL bus_geom_ensure()
 {
 	if (g_geom)
@@ -390,6 +548,7 @@ void r5_bus_passes_release()
 {
 	g_scene_copy.destroy();
 	g_geom.destroy();
+	xr_delete(g_cs_list);
 	for (u32 s = 0; s < ShaderBus::stage_count; ++s)
 		g_runs[s].clear();
 	g_runs_serial = u32(-1);
@@ -420,6 +579,9 @@ static void bus_passes_rebuild(u32 serial)
 		bus_pass_run r;
 		r.spec = p;
 		r.engine = bus_engine_writer(p);
+		// a buffer lane set this frame gets its buffer at the next update, the dispatch asks for it every run
+		const ShaderBus::lane* l = p.cs.size() && p.output_count == 1 ? ShaderBus::find(p.outputs[0].c_str()) : nullptr;
+		r.writes_buffer = l && l->buffer_rows;
 		for (const bus_pass_run& was : old[p.stage])
 			if (was.spec.id == p.id)
 			{
@@ -431,24 +593,64 @@ static void bus_passes_rebuild(u32 serial)
 			}
 
 		shared_str reason;
-		bus_pass_check(r, targets, reason);
+		bus_pass_check(r, l, targets, reason);
 		if (!reason.size())
 		{
 			CBlender_bus_pass blender;
 			blender.spec = &r.spec;
 			blender.engine = r.engine;
 			blender.image = bus_image_name(p.stage);
-			r.shader.create(&blender, p.ps.c_str());
+			r.shader.create(&blender, p.cs.size() ? p.cs.c_str() : p.ps.c_str());
 			reason = blender.reason;
-			// element 0 is the output; a pingpong pass binds element 1 on its alternate runs
-			for (u32 el = 0; el < (p.pingpong.size() ? 2u : 1u) && !reason.size(); ++el)
+			if (p.cs.size())
 			{
-				ShaderElement* e = r.shader ? r.shader->E[el]._get() : nullptr;
-				if (!e || 0 == e->passes.size() || !e->passes[0]->ps || e->passes[0]->ps->vk_compile_failed)
-					reason = "its pixel shader could not be created";
+				ShaderElement* e = r.shader ? r.shader->E[0]._get() : nullptr;
+				if (!reason.size() && (!e || 0 == e->passes.size() || !e->passes[0]->cs || !e->passes[0]->cs->sh))
+					reason = "its compute shader could not be created";
+
+				// the lane keeps its kind while the pass lives, every CPU write is refused
+				const bool uint_lane = r.writes_buffer && l->kind == ShaderBus::kind_uint;
+				if (!reason.size() && r.writes_buffer && blender.uav_return[0] != (uint_lane ? D3D_RETURN_TYPE_UINT : D3D_RETURN_TYPE_FLOAT))
+					reason.printf("output '%s' returns %s, the lane holds %s", p.outputs[0].c_str(), uint_lane ? "float4" : "uint4",
+					              uint_lane ? "uint4" : "float4");
+				// a uint lane takes four components a row or one an element, a float lane four. One an element
+				// is a RWBuffer<uint> carrying [[vk::image_format("r32ui")]]: without it the shader reflects
+				// as a 4 wide buffer, which is what a RWBuffer<uint4> is too, and no atomic is legal on it.
+				const u8 components = blender.uav_components[0];
+				if (!reason.size() && r.writes_buffer && components != 4 && !(uint_lane && components == 1))
+					reason.printf("output '%s' is not a RWBuffer<uint4>, RWBuffer<uint> ([[vk::image_format(\"r32ui\")]]) or RWBuffer<float4>",
+					              p.outputs[0].c_str());
+				r.scalar = r.writes_buffer && uint_lane && components == 1;
+				// a buffer lane takes a RWBuffer, a target a RWTexture2D
+				const u8 dimension = r.writes_buffer ? D3D_SRV_DIMENSION_BUFFER : D3D_SRV_DIMENSION_TEXTURE2D;
+				for (u32 o = 0; !reason.size() && o < p.output_count; ++o)
+					if (blender.uav_dimension[o] != dimension)
+						reason.printf("output '%s' is not a %s of the pass", p.outputs[o].c_str(), r.writes_buffer ? "RWBuffer" : "RWTexture2D");
+				// a lane a compute pass of the owner writes keeps its kind, other float lanes skip at the dispatch
+				const ShaderBus::lane* args = p.indirect.size() ? ShaderBus::find(p.indirect.c_str()) : nullptr;
+				bool args_locked = false;
+				for (u32 k = 0; args && args->buffer_rows && args->kind != ShaderBus::kind_uint && k < passes.size(); ++k)
+					args_locked |= !passes[k].released && passes[k].cs.size() && passes[k].output_count == 1 &&
+					               passes[k].outputs[0] == p.indirect && passes[k].owner == p.owner;
+				if (!reason.size() && args_locked)
+					reason.printf("indirect lane '%s' holds float4 rows, the counts need uint4", p.indirect.c_str());
+				// a buffer lane output the device cannot write as a storage texel buffer
+				if (!reason.size() && r.writes_buffer && !r5_bus_buffers_gpu_supported())
+					reason = "this device has no storage texel buffers with atomics for a buffer lane";
+				memcpy(r.uav_index, blender.uav_index, sizeof(r.uav_index));
+			}
+			else
+			{
+				// element 0 is the output; a pingpong pass binds element 1 on its alternate runs
+				for (u32 el = 0; el < (p.pingpong.size() ? 2u : 1u) && !reason.size(); ++el)
+				{
+					ShaderElement* e = r.shader ? r.shader->E[el]._get() : nullptr;
+					if (!e || 0 == e->passes.size() || !e->passes[0]->ps || e->passes[0]->ps->vk_compile_failed)
+						reason = "its pixel shader could not be created";
+				}
 			}
 			r.reads_image = blender.reads_image;
-			for (u32 o = 0; o < p.output_count && !reason.size(); ++o)
+			for (u32 o = 0; o < p.output_count && !reason.size() && !r.writes_buffer; ++o)
 			{
 				const ShaderBus::target_spec* t = bus_target_spec(targets, p.outputs[o]);
 				if (t && t->mips)
@@ -539,6 +741,11 @@ void r5_bus_phase(u32 stage)
 			if (!scene || !g_scene_copy || !g_scene_copy->pRT || !r5_rt_close_scope() ||
 			    !RenderTargetsVK.CopyColor(FrameLoopVK.current().cmd, (VkImageView)scene->pRT, (VkImageView)g_scene_copy->pRT))
 				continue;
+		}
+		if (r.spec.cs.size())
+		{
+			bus_pass_compute(r);
+			continue;
 		}
 
 		// every output must be a live target before anything is copied or bound
