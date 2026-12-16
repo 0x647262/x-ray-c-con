@@ -9,6 +9,14 @@
 // copies, never aliases: the reticle draw attaches rt_scene and rt_Position as colour targets,
 // and sampling an attached image is a feedback loop.
 //
+// S5 replaces the pos/heat copies by R4's temporal pass (CBlender_ssfx_dlss elements 3 and 4,
+// shaders ssfx_upscale_pos / ssfx_upscale_pos_pack) when the install ships both: the position and
+// heat buffers are blended with last frame's (`$user$upscaled_pos_pv`, `$user$upscaled_data_pv`,
+// reprojected by the motion vectors), which is what keeps thermal contours stable under TAA
+// jitter. It runs only while a reticle is queued, not every frame as in R4, so the first run
+// after an idle gap is a cold start: the copies seed the history, so the first blended frame
+// equals the current one instead of smearing stale positions for ~30 frames.
+//
 // Rules this module keeps (see the wave notes):
 //  - Nothing is recorded in create()/destroy(): they run at device/target create, outside
 //    BeginFrame, where a transfer has no command buffer. The one-time clear is prime(), called
@@ -23,7 +31,11 @@
 #include "r5_rt_ops.h"
 #include "r5_rendertarget.h"
 #include "../xrRender/SH_RT.h"
-#include "../xrRenderVK/vkRenderTarget.h" // RenderTargetsVK, FrameLoopVK
+#include "../xrRender/FVF.h"
+#include "../xrRender/blenders/Blender.h"
+#include "../xrRender/blenders/Blender_Recorder.h"
+#include "../xrRender/dxRenderDeviceRender.h" // DEV
+#include "../xrRenderVK/vkRenderTarget.h"      // RenderTargetsVK, FrameLoopVK
 #include "../xrRenderVK/vkLog.h"
 
 namespace
@@ -33,6 +45,8 @@ enum scope_target_id : u32
 	TGT_SCENE_FINAL = 0,
 	TGT_POS,
 	TGT_HEAT,
+	TGT_POS_PV,  // S5 history, only with the upscale shaders
+	TGT_DATA_PV, // S5 history
 	TGT_COUNT,
 };
 
@@ -43,7 +57,139 @@ VkImageView g_primed[TGT_COUNT] = {};
 u32 g_copy_warned = 0;
 bool g_logged_first_prepare = false;
 
-LPCSTR const g_names[TGT_COUNT] = {r2_RT_sceneFinal, r2_RT_upscaled_pos, r2_RT_upscaled_heat};
+LPCSTR const g_names[TGT_COUNT] = {r2_RT_sceneFinal, r2_RT_upscaled_pos, r2_RT_upscaled_heat,
+                                   r2_RT_upscaled_pos_pv, r2_RT_upscaled_data_pv};
+
+// S5: element 0 is R4's element 3 (blend into upscaled_pos/heat), element 1 its element 4 (pack
+// them into the history). Only these two are compiled, the other elements stay empty.
+ref_shader g_upscale;
+ref_geom g_geom;
+bool g_upscale_ok = false;
+// Device.dwFrame of the last prepare that ran the passes, -1 for none since create
+u32 g_last_run_frame = u32(-1);
+
+class CBlender_ssfx_scope_upscale : public IBlender
+{
+public:
+	virtual LPCSTR getComment() { return "INTERNAL: SSS24 scope upscaled position/heat"; }
+	virtual BOOL canBeDetailed() { return FALSE; }
+	virtual BOOL canBeLMAPped() { return FALSE; }
+
+	virtual void Compile(CBlender_Compile& C)
+	{
+		IBlender::Compile(C);
+		switch (C.iElement)
+		{
+		case 0:
+			C.r_Pass("stub_screen_space", "ssfx_upscale_pos", FALSE, FALSE, FALSE);
+			C.r_dx10Texture("s_pos", r2_RT_P);
+			C.r_dx10Texture("s_pos_prev", r2_RT_upscaled_pos_pv);
+			C.r_dx10Texture("s_heat", r2_RT_heat);
+			C.r_dx10Texture("s_data_prev", r2_RT_upscaled_data_pv);
+			C.r_dx10Texture("s_mv", r2_RT_ssfx_motion_vectors);
+			// s_fullres_hud (R4: the HUD depth redrawn without jitter) is left unbound on purpose:
+			// it reads transparent black, so the shader's HQ-HUD branch (z > 0.05) is never taken
+			// and the blend stays valid. Costs one "declared but unbound" log line.
+			C.r_dx10Sampler("smp_base");
+			C.r_dx10Sampler("smp_nofilter");
+			C.r_dx10Sampler("smp_rtlinear");
+			C.r_dx10Sampler("smp_point");
+			C.r_End();
+			break;
+		case 1:
+			C.r_Pass("stub_screen_space", "ssfx_upscale_pos_pack", FALSE, FALSE, FALSE);
+			C.r_dx10Texture("s_pos", r2_RT_upscaled_pos);
+			C.r_dx10Texture("s_data", r2_RT_upscaled_heat);
+			C.r_dx10Sampler("smp_nofilter");
+			C.r_End();
+			break;
+		}
+	}
+};
+
+bool upscale_shaders_installed()
+{
+	string_path fn;
+	return FS.exist(fn, "$game_shaders$", "r3\\ssfx_upscale_pos", ".ps") &&
+	       FS.exist(fn, "$game_shaders$", "r3\\ssfx_upscale_pos_pack", ".ps");
+}
+
+bool upscale_elements_ready()
+{
+	if (!g_upscale)
+		return false;
+	for (u32 e = 0; e < 2; ++e)
+	{
+		ShaderElement* el = g_upscale->E[e]._get();
+		if (!el || el->passes.empty() || !el->passes[0]->ps || el->passes[0]->ps->vk_compile_failed)
+			return false;
+	}
+	return true;
+}
+
+bool geom_ensure()
+{
+	if (g_geom)
+		return true;
+	g_geom.create(FVF::F_TL, RCache.Vertex.Buffer(), RCache.QuadIB);
+	if (!g_geom || g_geom->vb_stride != sizeof(FVF::TL))
+	{
+		g_geom.destroy();
+		return false;
+	}
+	return true;
+}
+
+// One fullscreen draw of upscale element `e` into two colour targets (the other slots null).
+void draw_upscale(u32 e, scope_target_id a, scope_target_id b)
+{
+	RCache.set_RT(g_rt[a]->pRT, 0);
+	RCache.set_RT(g_rt[b]->pRT, 1);
+	RCache.set_RT(nullptr, 2);
+	RCache.set_RT(nullptr, 3);
+	RCache.set_ZB(nullptr);
+	RCache.set_Element(g_upscale->E[e]);
+	RCache.set_CullMode(CULL_NONE);
+	RCache.set_Stencil(FALSE);
+	RCache.set_ColorWriteEnable();
+
+	// pixel coordinates of the device size, the viewport scales them to the target
+	u32 offset = 0;
+	const float sw = float(Device.dwWidth);
+	const float sh = float(Device.dwHeight);
+	FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, g_geom->vb_stride, offset);
+	pv->set(0, sh, EPS_S, 1.0f, 0, 0.0f, 1.0f); pv++;
+	pv->set(0, 0, EPS_S, 1.0f, 0, 0.0f, 0.0f); pv++;
+	pv->set(sw, sh, EPS_S, 1.0f, 0, 1.0f, 1.0f); pv++;
+	pv->set(sw, 0, EPS_S, 1.0f, 0, 1.0f, 0.0f); pv++;
+	RCache.Vertex.Unlock(4, g_geom->vb_stride);
+	RCache.set_Geometry(g_geom);
+	RCache.Render(D3DPT_TRIANGLELIST, offset, 0, 4, 0, 2);
+}
+
+// Blend this frame's position/heat with the history, then pack them as the next history. A cold
+// start seeds the history first from the freshly copied upscaled_pos/heat.
+void run_upscale(bool cold)
+{
+	const bool saved_scissor_on = RCache.m_scissor_enabled;
+	Irect saved_scissor = RCache.m_scissor;
+	if (saved_scissor_on)
+		RCache.set_Scissor(nullptr, "ssfx scope upscale");
+	const Fvector2 saved_vp_override = RCache.get_ViewportSizeOverride();
+	RCache.reset_ViewportSizeOverride();
+
+	if (cold)
+		draw_upscale(1, TGT_POS_PV, TGT_DATA_PV);
+	draw_upscale(0, TGT_POS, TGT_HEAT);
+	draw_upscale(1, TGT_POS_PV, TGT_DATA_PV);
+
+	// closes the scope the draws opened and invalidates the staged targets, the caller sets its own
+	r5_rt_close_scope();
+	if (saved_vp_override.x > 0.f && saved_vp_override.y > 0.f)
+		RCache.set_ViewportSizeOverride(saved_vp_override.x, saved_vp_override.y);
+	if (saved_scissor_on)
+		RCache.set_Scissor(&saved_scissor, "ssfx scope upscale restore");
+}
 
 // True when the shader source of this install mentions the needle. A missing file is false.
 bool shader_mentions(LPCSTR name, LPCSTR ext, LPCSTR needle)
@@ -100,7 +246,7 @@ bool r5_ssfx_scope_create(u32 w, u32 h, D3DFORMAT scene_fmt)
 	g_rt[TGT_POS].create(r2_RT_upscaled_pos, w, h, D3DFMT_A16B16G16R16F);
 	g_rt[TGT_HEAT].create(r2_RT_upscaled_heat, w, h, D3DFMT_A8R8G8B8);
 
-	for (u32 i = 0; i < TGT_COUNT; ++i)
+	for (u32 i = 0; i < TGT_POS_PV; ++i)
 		if (!g_rt[i] || !g_rt[i]->pRT)
 		{
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
@@ -109,14 +255,40 @@ bool r5_ssfx_scope_create(u32 w, u32 h, D3DFORMAT scene_fmt)
 			return false;
 		}
 
+	// S5: the temporal pass needs both shaders of this install. Without them, or when anything
+	// below fails, the per-frame copies of S1 stay the producer.
+	if (upscale_shaders_installed())
+	{
+		g_rt[TGT_POS_PV].create(r2_RT_upscaled_pos_pv, w, h, D3DFMT_A16B16G16R16F);
+		g_rt[TGT_DATA_PV].create(r2_RT_upscaled_data_pv, w, h, D3DFMT_A8R8G8B8);
+		CBlender_ssfx_scope_upscale blender;
+		g_upscale.create(&blender, "ssfx_upscale_pos");
+		g_upscale_ok = g_rt[TGT_POS_PV] && g_rt[TGT_POS_PV]->pRT && g_rt[TGT_DATA_PV] && g_rt[TGT_DATA_PV]->pRT &&
+		    upscale_elements_ready();
+		if (!g_upscale_ok)
+		{
+			RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+			    "VK ssfx scope: temporal upscaled_pos pass unavailable (history target or shader failed), "
+			    "per-frame copies stay in use");
+			g_upscale.destroy();
+			g_rt[TGT_POS_PV].destroy();
+			g_rt[TGT_DATA_PV].destroy();
+		}
+	}
+
 	RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
-	    "VK ssfx scope: 3DSS scope inputs created %ux%u (scene_final fmt %d, upscaled_pos, upscaled_heat)", w, h,
-	    int(scene_fmt));
+	    "VK ssfx scope: 3DSS scope inputs created %ux%u (scene_final fmt %d, upscaled_pos, upscaled_heat%s)", w, h,
+	    int(scene_fmt), g_upscale_ok ? ", temporal upscaled_pos_pv/upscaled_data_pv" : "");
 	return true;
 }
 
 void r5_ssfx_scope_destroy()
 {
+	// the shader holds the history textures, so it goes before the targets
+	g_upscale.destroy();
+	g_geom.destroy();
+	g_upscale_ok = false;
+	g_last_run_frame = u32(-1);
 	for (u32 i = 0; i < TGT_COUNT; ++i)
 	{
 		g_rt[i].destroy();
@@ -133,7 +305,7 @@ void r5_ssfx_scope_prime()
 
 	bool need = false;
 	for (u32 i = 0; i < TGT_COUNT; ++i)
-		need = need || (g_rt[i]->pRT && g_primed[i] != (VkImageView)g_rt[i]->pRT);
+		need = need || (g_rt[i] && g_rt[i]->pRT && g_primed[i] != (VkImageView)g_rt[i]->pRT);
 	if (!need || !r5_rt_close_scope())
 		return;
 
@@ -141,7 +313,7 @@ void r5_ssfx_scope_prime()
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
 	for (u32 i = 0; i < TGT_COUNT; ++i)
 	{
-		const VkImageView view = (VkImageView)g_rt[i]->pRT;
+		const VkImageView view = g_rt[i] ? (VkImageView)g_rt[i]->pRT : VK_NULL_HANDLE;
 		if (!view || g_primed[i] == view)
 			continue;
 		if (RenderTargetsVK.ClearColor(cmd, view, zero))
@@ -162,16 +334,38 @@ void r5_ssfx_scope_prepare()
 	if (!T || !T->Valid() || !T->rt_scene || !T->rt_Position || !T->rt_Heat || !r5_rt_close_scope())
 		return;
 
+	if (g_upscale_ok && !geom_ensure())
+	{
+		g_upscale_ok = false;
+		RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+		    "VK ssfx scope: quad geometry unavailable, temporal upscaled_pos pass off, per-frame copies stay in use");
+	}
+
+	// Cold start: the passes did not run on the previous frame (first reticle frame, or scoped in
+	// again after an idle gap), so the history is stale or empty. The copies below seed it.
+	const bool cold = g_last_run_frame == u32(-1) || Device.dwFrame - g_last_run_frame > 1;
+
 	if (!g_logged_first_prepare)
 	{
 		g_logged_first_prepare = true;
 		RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
-		    "VK ssfx scope: first reticle frame, scene_final/upscaled_pos/upscaled_heat are per-frame copies");
+		    "VK ssfx scope: first reticle frame, scene_final is a per-frame copy, upscaled_pos/upscaled_heat %s",
+		    g_upscale_ok ? "come from the temporal pass" : "are per-frame copies");
 	}
 
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
 	copy_target(cmd, TGT_SCENE_FINAL, T->rt_scene);
-	copy_target(cmd, TGT_POS, T->rt_Position);
-	copy_target(cmd, TGT_HEAT, T->rt_Heat);
+	// the copies are the producer without the temporal pass, and its seed on a cold start
+	if (!g_upscale_ok || cold)
+	{
+		copy_target(cmd, TGT_POS, T->rt_Position);
+		copy_target(cmd, TGT_HEAT, T->rt_Heat);
+	}
 	RCache.invalidate_RT();
+
+	if (g_upscale_ok)
+	{
+		g_last_run_frame = Device.dwFrame;
+		run_upscale(cold);
+	}
 }

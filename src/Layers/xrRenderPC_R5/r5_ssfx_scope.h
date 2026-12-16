@@ -21,6 +21,8 @@ void r5_ssfx_scope_prime();
 
 // Only while a 3DSS reticle is queued, before the reticle draw (between steps 2 and 3 of
 // phase_3DSSReticle): refreshes scene_final (copy of rt_scene), upscaled_pos and
-// upscaled_heat. Closes the open render scope and invalidates the staged RT bindings, so
-// the caller must set its render targets afterwards.
+// upscaled_heat (copies of rt_Position / rt_Heat, or the temporal blend of them with last
+// frame's when the install ships ssfx_upscale_pos and its pack shader). Closes the open
+// render scope and invalidates the staged RT bindings, so the caller must set its render
+// targets afterwards.
 void r5_ssfx_scope_prepare();
