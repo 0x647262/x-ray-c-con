@@ -1049,6 +1049,29 @@ static void r5_accum_texgen(const Fmatrix& wvp, Fmatrix& out_screen, Fmatrix& ou
 	out_jitter.mulA_44(tile);
 }
 
+//	World, view and projection for a light-volume draw, set on RCache's xform
+//	state. The deployed accum_mask.vs / accum_volume.vs (Atmospherics) transform
+//	the hull through atmos_light_volume(), which reads m_WV and m_P - NOT only
+//	m_WVP - and both are fed by the standard binders out of RCache.xforms. R4
+//	sets all three before every volume draw; this file uploaded m_WVP alone, so
+//	m_WV was whatever the last scene or shadow draw left (a smap pass leaves
+//	world = identity), and the shader's near-uniform-scale branch then drew every
+//	hull as a unit sphere at the world origin: no local light lit a single
+//	pixel. Call AFTER the pass bind that makes this pass's table current.
+static void r5_accum_volume_xforms(const Fmatrix& volume)
+{
+	RCache.set_xform_world(volume);
+	RCache.set_xform_view(Device.mView);
+	RCache.set_xform_project(Device.mProject);
+}
+
+//	Leaves RCache's world transform at identity when a phase that draws light
+//	volumes ends, on every exit path, so nothing after it inherits a hull's matrix.
+struct R5VolumeXformScope
+{
+	~R5VolumeXformScope() { RCache.set_xform_world(Fidentity); }
+};
+
 //	The volume-transform half of a light's per-draw constants: the volume
 //	world*view*projection the mounted vertex shader consumes, plus the texgens
 //	derived from that same product. A table built by reflection carries no
@@ -1061,6 +1084,7 @@ static void r5_accum_texgen(const Fmatrix& wvp, Fmatrix& out_screen, Fmatrix& ou
 //	`xform` applies the light transform first.
 static void r5_accum_set_volume_xform(const Fmatrix& xform)
 {
+	r5_accum_volume_xforms(xform);
 	R5LightConstNames& N = RImplementation.Target->m_const_names;
 	Fmatrix wvp;
 	wvp.mul(Device.mFullTransform, xform);
@@ -1432,6 +1456,7 @@ static void r5_vol_lv_draw(const Fmatrix& light_vp, float smapsize, u32 shape, c
 	R5LightConstNames& N = RImplementation.Target->m_const_names;
 	Fmatrix volume;
 	r5_light_volume_xform(pos, axis, right, range, cone, shape, volume);
+	r5_accum_volume_xforms(volume);
 	Fmatrix wvp;
 	wvp.mul(Device.mFullTransform, volume);
 	RCache.set_c(N.m_WVP, wvp);
@@ -8071,6 +8096,7 @@ static u32 r5_accum_mask_volume(u32& marker_seq, Irect* light_rect,
 	//	accum_mask.vs transforms the hull and reads nothing else. The upload
 	//	has to follow the bind above: set_c resolves the name against whichever
 	//	table is currently bound (see r5_set_accum_recon_constants' own note).
+	r5_accum_volume_xforms(volume_xform);
 	Fmatrix wvp;
 	wvp.mul(Device.mFullTransform, volume_xform);
 	RCache.set_c(RImplementation.Target->m_const_names.m_WVP, wvp);
@@ -8261,6 +8287,7 @@ void CRenderTarget::phase_occq()
 	//	phase_accumulate, AFTER this, so until it has run every light stays visible.
 	if (!r__vk_light_occq || !Valid() || !m_accum_ready || RImplementation.m_svp_frame)
 		return;
+	R5VolumeXformScope restore_world;
 	if (!HWVK.OccqAvailable() || !FrameLoopVK.m_frame_valid)
 		return;
 	const VkCommandBuffer cmd = FrameLoopVK.current().cmd;
@@ -8464,6 +8491,7 @@ void CRenderTarget::phase_occq()
 				continue; // slot full / no frame: no information, fail open
 			r5_set_pass(g_accum_mask.state, g_accum_mask.ps, g_accum_mask.dbg, &g_accum_mask.table,
 			            g_accum_mask.tex[0]);
+			r5_accum_volume_xforms(volume);
 			Fmatrix wvp;
 			wvp.mul(Device.mFullTransform, volume);
 			RCache.set_c(m_const_names.m_WVP, wvp);
@@ -8566,6 +8594,7 @@ void CRenderTarget::phase_accumulate()
 {
 	if (!Valid() || !rt_Accumulator)
 		return;
+	R5VolumeXformScope restore_world;
 
 	//	Bind the accumulator as the sole colour target WITH the scene
 	//	depth-stencil (rt_Depth). Not every draw in this phase is
