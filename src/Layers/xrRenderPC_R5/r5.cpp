@@ -30,6 +30,7 @@
 #include "r5_ui3d_atlas.h"
 #include "r5_fluid.h" // r5_fluid_update/r5_fluid_volumes - CRender::Render() below
 #include "r5_bus_passes.h" // r5_bus_phase - the shader bus pass slots in CRender::Render() below
+#include "r5_hdr10.h" // r5_hdr10_phase_bloom/_lens_flare - CRender::Render() below
 #include "r5_bus_mask.h" // r5_bus_mask_* - the shader bus object masks: tag stamp, draw capture and replay
 #include "r5_bus_readback.h" // r5_bus_readback_capture - the shader bus readback taps in CRender::Render() below
 #include "r5_ssfx_special_pos.h"
@@ -13372,6 +13373,18 @@ void CRender::Render()
 		{
 			R5_PHASE(R5P_combine2);
 			Target->phase_combine_final();
+			//	HDR10 half-res bloom, then lens flare, R4's slot exactly
+			//	(r4_rendertarget_phase_combine.cpp): straight after combine_2, before the lens-flare
+			//	sprites, the bus 'post' stage and phase_pp - so they work on the unencoded image and
+			//	phase_pp's HDR10_ToDisplay_World() encodes the result. On R5 the image is in rt_pp
+			//	(pp_begin claims every frame under o.dx11_hdr10), not R4's rt_Color. Counted in the
+			//	combine2 census slot. Both no-op when ps_r4_hdr10_{bloom,flare}_on is 0 or the
+			//	frame was not claimed.
+			if (RImplementation.o.dx11_hdr10)
+			{
+				r5_hdr10_phase_bloom(*Target);
+				r5_hdr10_phase_lens_flare(*Target);
+			}
 		}
 
 		//	The lens flares and the sun's gradient glare, R4's slot exactly:

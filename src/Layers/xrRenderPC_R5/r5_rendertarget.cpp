@@ -45,6 +45,7 @@
 #include "../xrRender/FBasicVisual.h"
 #include "r5_rendertarget.h"
 #include "r5_bus_passes.h" // r5_bus_post_needs_image
+#include "r5_hdr10.h" // r5_hdr10_create_targets/_destroy_targets - HDR10 bloom/flare targets
 #include "r5_ssfx_scope.h"
 #include "r5_ssfx_special_pos.h"
 #include "r5_ssfx_terrain.h"
@@ -2592,6 +2593,13 @@ BOOL CRenderTarget::Create()
 	rt_pp.create("$user$pp", m_width, m_height, fmt_hdr_f16);
 	if (!rt_pp)
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: post-process buffer unavailable, actor post-process disabled");
+	//	HDR10 half-res bloom/flare pair and the scratch copy of rt_pp (r5_hdr10.h). After rt_pp,
+	//	whose extent and format the scratch follows; only with o.dx11_hdr10, so the SDR path
+	//	allocates nothing extra. Torn down in Destroy(): a vid_restart / resize / surface loss
+	//	deletes the old CRenderTarget in CRender::reset_begin, then reset_end re-derives
+	//	o.dx11_hdr10 and runs this Create() again, so the set follows the new decision.
+	if (hdr10)
+		r5_hdr10_create_targets(*this);
 	if (!rt_LUM_8 || !rt_LUM_pool[0] || !rt_LUM_pool[1])
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: exposure metering unavailable, falling back to fixed middlegray");
 
@@ -2814,6 +2822,9 @@ BOOL CRenderTarget::gbuffer_prehud_snapshot(BOOL do_depth)
 
 void CRenderTarget::Destroy()
 {
+	//	First: the hdr10 shaders hold their targets' textures by name, and the scratch copy of
+	//	rt_pp must go before rt_pp itself. A no-op when HDR10 never created anything.
+	r5_hdr10_destroy_targets(*this);
 	for (u32 c = 0; c < R5_SMAP_CASCADES; ++c)
 		rt_smap[c].destroy();
 	rt_smap_minmax.destroy();
@@ -20336,7 +20347,12 @@ BOOL CRenderTarget::pp_begin()
 	//	A shader bus post pass that reads s_image or writes "scene" needs the final combine's
 	//	image in a readable target, so it also claims the frame. R4 does the same for a screenshot
 	//	(PP_Complex |= m_bMakeAsyncSS), running phase_pp with whatever identity values are set.
-	if (!rt_pp || r__vkdebug_gbuffer || !(r5_pp_needed() || r5_bus_post_needs_image()))
+	//	HDR10: combine_2 leaves extended-gamma HDR and does NOT encode PQ - HDR10_ToDisplay_World()
+	//	runs only in postprocess.ps / postprocess_cm.ps (R4 reaches them through PP_Complex |=
+	//	o.dx11_hdr10). So with o.dx11_hdr10 phase_pp must run on EVERY frame, and the hdr10 bloom /
+	//	lens flare (r5_hdr10_post_wanted) need the image in rt_pp as well.
+	if (!rt_pp || r__vkdebug_gbuffer ||
+	    !(r5_pp_needed() || r5_bus_post_needs_image() || RImplementation.o.dx11_hdr10))
 		return FALSE;
 	if (!m_pp_ready)
 	{
@@ -20346,7 +20362,8 @@ BOOL CRenderTarget::pp_begin()
 		if (!m_pp_ready)
 		{
 			m_pp_failed = TRUE;
-			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK pp: setup failed, actor post-process disabled");
+			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK pp: setup failed, actor post-process disabled%s",
+			    RImplementation.o.dx11_hdr10 ? " - HDR10 output is NOT encoded: the swapchain receives extended-gamma scene values" : "");
 			return FALSE;
 		}
 	}
