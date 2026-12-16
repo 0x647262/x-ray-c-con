@@ -406,14 +406,29 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
             }
             //  Both integer, other signedness (UBYTE4 or SHORT2 fed to an int or
             //  uint input is legal in D3D11): the attribute must carry the input's
-            //  signedness (VUID-08733). Same bytes, so the draw is kept.
+            //  signedness (VUID-08733). D3D11 reads the integer value; hardware
+            //  sign-extends SINT but zero-extends UINT, so a narrow value with its
+            //  top bit set (e.g. a byte of 128..255) reads negative after a
+            //  UINT->SINT coercion. That keeps the draw alive and is assumed safe
+            //  for indices and counts below the sign bit.
             const bool shader_sint = r5_is_sint_format(VkFormat(found->format));
             if (decl_int && r5_is_sint_format(format) != shader_sint)
             {
+                const VkFormat declared = format;
                 format = r5_int_format_with_signedness(format, shader_sint);
-                RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-                    "VK VertexLayout: %s: signedness coerced to %s to match the VS input",
-                    expected, shader_sint ? "signed" : "unsigned");
+                RendererLog(ELogCategory::Pipeline, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+                    "VK VertexLayout: '%s' %s (VS '%s'): signedness coerced %s -> %s (VkFormat %u -> %u); "
+                    "narrow values are %s-extended",
+                    debug_name ? debug_name : "?", expected, found->semantic.c_str(),
+                    shader_sint ? "unsigned" : "signed", shader_sint ? "signed" : "unsigned",
+                    u32(declared), u32(format), shader_sint ? "sign" : "zero");
+                if (VK_FORMAT_A2B10G10R10_SINT_PACK32 == format && !HWVK.has_vertex_fetch_a2b10g10r10_sint)
+                {
+                    RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+                        "VK VertexLayout: '%s' %s: A2B10G10R10_SINT vertex fetch unsupported (VUID-00623)",
+                        debug_name ? debug_name : "?", expected);
+                    return Result::HardIncompatible;
+                }
             }
         }
         if (found->location >= maxAttribs)
