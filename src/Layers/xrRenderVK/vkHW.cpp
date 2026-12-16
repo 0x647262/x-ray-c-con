@@ -1099,22 +1099,27 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 				has_bus_texel_atomic ? "yes" : "no");
 	}
 
-	//	D3DDECLTYPE_UDEC3 / DEC3N elements are fetched as A2B10G10R10 UINT, SINT
-	//	(the signedness coercion) and SNORM, so all three must be vertex-buffer
-	//	capable (VUID-00623). Off, those elements fail as unmapped instead of
-	//	creating an invalid pipeline.
+	//	D3DDECLTYPE_UDEC3 / DEC3N elements are fetched as A2B10G10R10 UINT and
+	//	SNORM, which must be vertex-buffer capable (VUID-00623); off, those
+	//	elements fail as unmapped instead of creating an invalid pipeline. The
+	//	SINT format (the signedness coercion) is probed separately so its absence
+	//	does not disable those two types.
 	{
 		VkFormatProperties uf{}, sf{}, nf{};
 		vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_A2B10G10R10_UINT_PACK32, &uf);
 		vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_A2B10G10R10_SINT_PACK32, &sf);
 		vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_A2B10G10R10_SNORM_PACK32, &nf);
 		const bool fetch_ok = (uf.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) &&
-			(sf.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) &&
 			(nf.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT);
+		const bool fetch_sint_ok = (sf.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) != 0;
 		has_vertex_fetch_a2b10g10r10 = fetch_ok ? TRUE : FALSE;
+		has_vertex_fetch_a2b10g10r10_sint = fetch_sint_ok ? TRUE : FALSE;
 		if (!fetch_ok)
 			VkLog(ELogCategory::Device, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
-				"VK: A2B10G10R10 vertex fetch unsupported - UDEC3/DEC3N declarations are refused");
+				"VK: A2B10G10R10 UINT/SNORM vertex fetch unsupported - UDEC3/DEC3N declarations are refused");
+		if (!fetch_sint_ok)
+			VkLog(ELogCategory::Device, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+				"VK: A2B10G10R10 SINT vertex fetch unsupported - signed-coerced 10-bit declarations are refused");
 	}
 
 	//	Unknown-format storage images. The shader compiler asks DXC for an
