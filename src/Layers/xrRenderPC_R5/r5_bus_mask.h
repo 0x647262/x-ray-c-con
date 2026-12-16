@@ -65,8 +65,8 @@ struct R5BusMaskDraw
 	IRenderable* obj;
 	Fmatrix xform;
 	float lod;
-	// val_fCustomFOV at the draw. Recorded for the forward replays; the replay uses the projection
-	// the colour draw had, which today ignores it (R5 does not wire custom FOV yet).
+	// val_fCustomFOV at the draw. The replay draws the record under CCustomFOVInitializer with it,
+	// like the colour draw did.
 	float fov;
 	u32 tag;
 };

@@ -25,6 +25,7 @@
 #include "../xrRender/FBasicVisual.h"
 #include "../xrRender/RenderDebug.h"
 #include "../xrRender/FVF.h"
+#include "../xrRender/CCustomFOVInitializer.h"
 #include "../xrRender/blenders/Blender.h"
 #include "../xrRender/blenders/Blender_Recorder.h"
 #include "../xrRender/dxRenderDeviceRender.h" // DEV
@@ -172,6 +173,21 @@ enum list_style : u32
 	style_forward,
 	style_particle
 };
+
+// Whether a record's own field of view also takes the near depth range, as at its colour draw in R4:
+// the queue draws (opaque world, R4's packet draw) take it, a draw inside a HUD or cam bracket holds
+// it already, and a forward leaf takes it unless its element is strictly sorted (R4's bus_leaf_render).
+enum fov_range : u32
+{
+	fov_range_held,
+	fov_range_queue,
+	fov_range_leaf
+};
+
+inline bool fov_takes_near(fov_range range, const R5BusMaskDraw& d)
+{
+	return range == fov_range_queue || (range == fov_range_leaf && !d.e->flags.bStrictB2F);
+}
 
 // Compiles the hidden depth resolve over the stock screen space vertex shader, reading the position
 // target (R4's CBlender_bus_hidden_resolve, which is DX-only).
@@ -564,7 +580,7 @@ bool bind_pass(SPass& P, mask_kind kind, depth_mode mode)
 // One walk over the records into one target. The scene depth is the test depth unless the walk
 // has none.
 void run_walk(const xr_vector<R5BusMaskDraw>& list, list_style style, walk_kind walk, CRT* target, bool use_depth,
-              u32 layer, u32& draws)
+              u32 layer, u32& draws, fov_range range)
 {
 	CRenderTarget* T = RImplementation.Target;
 	RCache.set_RT(target->pRT, 0);
@@ -587,6 +603,8 @@ void run_walk(const xr_vector<R5BusMaskDraw>& list, list_style style, walk_kind 
 			r5_set_blend_constants(rgba);
 			last = value;
 		}
+		// the record's own field of view over all its passes, set before its world and element
+		CCustomFOVInitializer fov_projection(d.fov, fov_takes_near(range, d));
 		// an opaque record redraws every pass, a cam-attached or forward one its first
 		const u32 passes = style == style_opaque ? u32(d.e->passes.size()) : 1u;
 		for (u32 pass = 0; pass < passes && pass < d.e->passes.size(); ++pass)
@@ -643,12 +661,14 @@ void replay_opaque(xr_vector<R5BusMaskDraw>& list, list_style style, bool world_
 	if (g.exist & ~g.cleared)
 		clear_targets(g.exist & ~g.cleared);
 
-	run_walk(list, style, walk_tag, g.rt[t_mask]._get(), true, 0, draws);
+	// the world records redraw as R4's queue draw, the HUD and cam-attached ones inside their bracket
+	const fov_range range = world_walks ? fov_range_queue : fov_range_held;
+	run_walk(list, style, walk_tag, g.rt[t_mask]._get(), true, 0, draws, range);
 	if (world_walks && g.rt[t_ids])
-		run_walk(list, style, walk_id, g.rt[t_ids]._get(), true, 0, g.stat_ids);
+		run_walk(list, style, walk_id, g.rt[t_ids]._get(), true, 0, g.stat_ids, range);
 	// the layer bits draw with no depth test, so walls hide nothing
 	if (world_walks && g_r5_bus_layer && g.rt[t_layer])
-		run_walk(list, style, walk_layer, g.rt[t_layer]._get(), false, g_r5_bus_layer, g.stat_layer);
+		run_walk(list, style, walk_layer, g.rt[t_layer]._get(), false, g_r5_bus_layer, g.stat_layer, range);
 
 	replay_end();
 	list.clear();
@@ -801,6 +821,7 @@ void hidden_depth_pass(walk_kind walk, u32 layer)
 		if (!P || !P->vs || !P->ps || !P->state || !P->state->state || !hidden_writes_depth(*P) ||
 		    !walk_value(d.obj, d.tag, walk, layer))
 			continue;
+		CCustomFOVInitializer fov_projection(d.fov, fov_takes_near(fov_range_leaf, d));
 		RCache.set_xform_world(d.xform);
 		RCache.set_Element(d.e, 0);
 		RCache.set_States(derived_state(*P, mk_plain, dm_write));
@@ -833,6 +854,7 @@ void hidden_redraw(walk_kind walk, u32 layer, CRT* target)
 			r5_set_blend_constants(rgba);
 			last = value;
 		}
+		CCustomFOVInitializer fov_projection(d.fov, fov_takes_near(fov_range_leaf, d));
 		RCache.set_xform_world(d.xform);
 		const bool writes = hidden_writes_depth(*P);
 		if (!bind_pass(*P, writes ? mk_plain : mesh_kind(*P), writes ? dm_equal : dm_own))
@@ -872,7 +894,9 @@ void replay_forward(xr_vector<R5BusMaskDraw>& list, bool with_hidden)
 
 	bool resolved = hidden;
 
-	run_walk(list, style_forward, walk_tag, g.rt[t_cover]._get(), true, 0, g.stat_forward);
+	// the world list redraws as R4's forward leaf, the HUD list inside the HUD bracket
+	const fov_range range = with_hidden ? fov_range_leaf : fov_range_held;
+	run_walk(list, style_forward, walk_tag, g.rt[t_cover]._get(), true, 0, g.stat_forward, range);
 	if (hidden)
 	{
 		resolved = hidden_resolve();
@@ -884,13 +908,13 @@ void replay_forward(xr_vector<R5BusMaskDraw>& list, bool with_hidden)
 	}
 	if (g.rt[t_cover_ids])
 	{
-		run_walk(list, style_forward, walk_id, g.rt[t_cover_ids]._get(), true, 0, g.stat_forward);
+		run_walk(list, style_forward, walk_id, g.rt[t_cover_ids]._get(), true, 0, g.stat_forward, range);
 		if (resolved)
 			hidden_redraw(walk_id, 0, g.rt[t_cover_ids]._get());
 	}
 	if (g_r5_bus_layer && g.rt[t_cover_layer])
 	{
-		run_walk(list, style_forward, walk_layer, g.rt[t_cover_layer]._get(), false, g_r5_bus_layer, g.stat_forward);
+		run_walk(list, style_forward, walk_layer, g.rt[t_cover_layer]._get(), false, g_r5_bus_layer, g.stat_forward, range);
 		// hidden leaves on the layer cover through walls, so their depth starts empty
 		if (resolved)
 		{
@@ -926,7 +950,7 @@ void replay_particles()
 	staged.mark_touched();
 	if (g.exist & ~g.cleared)
 		clear_targets(g.exist & ~g.cleared);
-	run_walk(g.particles, style_particle, walk_tag, g.rt[t_particle]._get(), true, 0, g.stat_particle);
+	run_walk(g.particles, style_particle, walk_tag, g.rt[t_particle]._get(), true, 0, g.stat_particle, fov_range_leaf);
 	replay_end();
 	g.particles.clear();
 }
