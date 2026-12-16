@@ -4057,8 +4057,8 @@ static void r5_reset_episode_emit(ER5ResetPhase phase, u32 ordinal, u64 entry_ti
 	    s.residency.pending_worker_textures);
 }
 
-//	Device_CalcUpscaling() (device.h) returns early outside R_R4, so on R5
-//	nothing else fills the sizes the shared binders and jitter code read
+//	Device_CalcUpscaling() (device.h) takes its NONE path on R5 and does not
+//	fill the sizes the shared binders and jitter code read
 //	(Real_Width/Height in Blender_Recorder_StandartBinding.cpp, Target_* in
 //	ui_base.cpp). R5 has no engine-side upscaler: the render size is the
 //	engine size, so Real == Target == the size the device was just given.
