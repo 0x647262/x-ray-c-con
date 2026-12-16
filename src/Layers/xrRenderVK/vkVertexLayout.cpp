@@ -133,6 +133,40 @@ BOOL VK_VertexLayout::Build(
     return Result::Ok == BuildEx(vs_inputs, d3d_elements, out_bindings, out_attribs, debug_name);
 }
 
+// One-component 32-bit format with the same base type (float / signed / unsigned
+// integer) as a reflected VS input format, for the placeholder attribute of an
+// input no declaration element feeds. The base type must match the shader's
+// (VUID 08733 family); the width is the smallest, so the placeholder fits any
+// stream with a stride of at least 4 bytes.
+static VkFormat r5_placeholder_format(u32 reflected)
+{
+    switch (VkFormat(reflected))
+    {
+    case VK_FORMAT_R32_SINT:
+    case VK_FORMAT_R32G32_SINT:
+    case VK_FORMAT_R32G32B32_SINT:
+    case VK_FORMAT_R32G32B32A32_SINT:
+    case VK_FORMAT_R16G16_SINT:
+    case VK_FORMAT_R16G16B16A16_SINT:
+    case VK_FORMAT_R8G8B8A8_SINT:
+    case VK_FORMAT_A2B10G10R10_SINT_PACK32:
+    case VK_FORMAT_A2R10G10B10_SINT_PACK32:
+        return VK_FORMAT_R32_SINT;
+    case VK_FORMAT_R32_UINT:
+    case VK_FORMAT_R32G32_UINT:
+    case VK_FORMAT_R32G32B32_UINT:
+    case VK_FORMAT_R32G32B32A32_UINT:
+    case VK_FORMAT_R16G16_UINT:
+    case VK_FORMAT_R16G16B16A16_UINT:
+    case VK_FORMAT_R8G8B8A8_UINT:
+    case VK_FORMAT_A2B10G10R10_UINT_PACK32:
+    case VK_FORMAT_A2R10G10B10_UINT_PACK32:
+        return VK_FORMAT_R32_UINT;
+    default:
+        return VK_FORMAT_R32_SFLOAT;
+    }
+}
+
 VK_VertexLayout::Result VK_VertexLayout::BuildEx(
     const xr_vector<VK_VertexInput>& vs_inputs,
     const D3DVERTEXELEMENT9* d3d_elements,
@@ -380,12 +414,22 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
             //	of the declaration can carry it or the location is out of range.
             if (in.location >= maxAttribs)
                 continue;
+            //	The placeholder is ONE 32-bit component (Vulkan expands the missing
+            //	ones to (r, 0, 0, 1)), so it needs only 4 bytes at offset 0 of the
+            //	stream: robustBufferAccess is off, and a full vec4 on a stream with
+            //	a smaller stride would read past the last vertex of a tightly packed
+            //	buffer. A stream under 4 bytes cannot carry it; none of those is
+            //	picked, and with no other stream the gap stays invalid and loud.
             u32 dummy_stream = 0xFFFFFFFFu;
-            if (!out_bindings.empty())
-                dummy_stream = out_bindings[0].binding;
-            else
+            for (const VkVertexInputBindingDescription& b : out_bindings)
+                if (b.stride >= 4)
+                {
+                    dummy_stream = b.binding;
+                    break;
+                }
+            if (0xFFFFFFFFu == dummy_stream && out_bindings.empty())
                 for (u32 e = 0; e < elemCount; ++e)
-                    if (d3d_elements[e].Stream < R5_MAX_VERTEX_STREAMS && strides[d3d_elements[e].Stream])
+                    if (d3d_elements[e].Stream < R5_MAX_VERTEX_STREAMS && strides[d3d_elements[e].Stream] >= 4)
                     {
                         dummy_stream = d3d_elements[e].Stream;
                         break;
@@ -404,7 +448,7 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
             VkVertexInputAttributeDescription dummy;
             dummy.location = in.location;
             dummy.binding = dummy_stream;
-            dummy.format = in.format ? VkFormat(in.format) : VK_FORMAT_R32G32B32A32_SFLOAT;
+            dummy.format = r5_placeholder_format(in.format);
             dummy.offset = 0;
             out_attribs.push_back(dummy);
         }

@@ -2795,6 +2795,16 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 	ci.oldSwapchain = old;
 
 	VkResult res = vkCreateSwapchainKHR(device, &ci, nullptr, &swapchain);
+	//	The old swapchain (if any) is retired by this call whatever it returned,
+	//	so the negotiated flag - which describes the old one - stops being true
+	//	here, not only on a vkCreateSwapchainKHR failure: an in-place rebuild
+	//	(RebuildSwapchainSameShape) enters with the flag TRUE, and a later
+	//	zero-image or image-view failure would otherwise leave hdr10_active()
+	//	answering for a half-built chain. No reader inside CreateSwapchain (the
+	//	HDR decision reads hdr10_requested and the surface formats) and none in
+	//	RebuildSwapchainSameShape (it compares extent/format/colour space/count),
+	//	so nothing needs the old value; the latch on success is at the end.
+	hdr10_negotiated = FALSE;
 	if (VK_NULL_HANDLE != old)
 	{
 		for (VkImageView v : swapchain_views)
@@ -2814,9 +2824,6 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 		swapchain_images.clear();
 		swapchain_views.clear();
 		swapchain_extent = VkExtent2D{0, 0};
-		//	No live swapchain means no negotiated HDR10; a stale TRUE would make
-		//	hdr10_active() answer for a swapchain that does not exist.
-		hdr10_negotiated = FALSE;
 		return FALSE;
 	}
 	swapchain_format = chosen.format;
@@ -2885,9 +2892,9 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 			SetObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, u64(uintptr_t(swapchain_views[i])), sc_name);
 		}
 	}
-	//	Latched only once the swapchain, its images and every view exist: the post-create
-	//	failure returns above leave hdr10_negotiated FALSE (cleared at the top of this
-	//	function's failure path), so hdr10_active() never answers for a half-built chain.
+	//	Latched only once the swapchain, its images and every view exist: it was
+	//	cleared right after vkCreateSwapchainKHR, so every failure return above
+	//	leaves it FALSE and hdr10_active() never answers for a half-built chain.
 	hdr10_negotiated = is_hdr;
 
 	VkLog(ELogCategory::Presentation, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
