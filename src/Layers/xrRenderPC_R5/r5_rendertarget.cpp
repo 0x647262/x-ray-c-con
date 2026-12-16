@@ -14977,6 +14977,13 @@ void CRenderTarget::phase_3DSSReticle()
 	//	(rt_Generic_0 has moved on since the composite-time copy too).
 	ssfx_generic_temp_update();
 
+	//	Step 2b (SSS24): refresh $user$scene_final / $user$upscaled_pos / $user$upscaled_heat,
+	//	the inputs of models_scope_reticle*.s (s_prev_frame, s_position, s_heat). Copies, not
+	//	aliases: step 3 attaches rt_scene and rt_Position to the same draw. Closes the open
+	//	scope and invalidates the staged targets, which step 3 re-stages. A no-op when the
+	//	module is gated off (no 3DSS scope shaders installed), costing nothing outside a scope.
+	r5_ssfx_scope_prepare();
+
 	//	Step 3: Generic0 + Position + base depth.
 	r5_set_dual_RT(rt_scene->pRT, rt_Position->pRT, rt_Depth->pZRT);
 
