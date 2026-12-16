@@ -839,7 +839,7 @@ public:
 
 	//	The ACTUAL final pre-grading image this frame - phase_combine_final's
 	//	own selection (r5_rendertarget.cpp: `aa = m_smaa_drew ? 1 : 0`, then
-	//	g_final_tex[m_pp_chain][aa]) is not always rt_scene. m_pp_chain flips
+	//	g_final_naa[].tex[m_pp_chain][aa]) is not always rt_scene. m_pp_chain flips
 	//	to 1 the moment a postprocess stage (DoF, gas-mask drops - see
 	//	pp_chain_flip's own callers) writes its output into rt_pp_scratch
 	//	instead of back into rt_scene (pp_chain_src()/pp_chain_dst()'s own

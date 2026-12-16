@@ -13184,13 +13184,6 @@ extern Fvector4 ps_dev_param_7;
 extern Fvector4 ps_dev_param_8;
 extern Fvector4 ps_ssfx_lut;
 
-//	The mounted final-combine element: its vertex and pixel bodies share ONE
-//	table, because both stages read the screen extent and a merged reflection is
-//	what lets a single upload reach both.
-static VkShaderModule g_final_ps = VK_NULL_HANDLE;
-static SVS* g_final_vs = nullptr;
-static R_constant_table g_final_table;
-static vkState* g_final_state = nullptr;
 //	R4's own combine quad. MUST be bound before the mounted draw: that vertex
 //	body declares a real input, so an unset declaration is a pipeline-build gap.
 //	Bound on the mounted arm ONLY - the legacy and visualiser arms draw the
@@ -13201,18 +13194,24 @@ static ref_geom g_final_geom;
 static VkShaderModule g_final_copy_ps = VK_NULL_HANDLE;
 static R_constant_table g_final_copy_table;
 static vkState* g_final_copy_state = nullptr;
-//	The edge-AA arm is TWO mounted elements, plain and distorted, matching R4's
-//	own pair. Each owns its vertex handle, module, reflection, state and lists:
-//	the two bodies differ by a compile define, so their reflected locations may
-//	differ and a shared table would bind one element's slots to the other's.
-enum R5FinalAAElement : u32
+//	Both mounted final combines (edge-AA and non-AA) are TWO elements each,
+//	plain and distorted, matching R4's own pairs. Each owns its vertex handle,
+//	module, reflection, state and lists: the two bodies differ by a compile
+//	define, so their reflected locations may differ and a shared table would
+//	bind one element's slots to the other's. The vertex and pixel bodies of one
+//	element share ONE table, because both stages read the screen extent and a
+//	merged reflection is what lets a single upload reach both.
+//	The texture lists are indexed [post-chain parity][edge-AA on]. Never one
+//	list mutated in place - a texture list is rebound only when its pointer
+//	changes. The _nb variants drop the bloom source alone.
+enum R5FinalElement : u32
 {
-	FinalAAPlain,
-	FinalAADistort,
-	FinalAAElementCount,
+	FinalPlain,
+	FinalDistort,
+	FinalElementCount,
 };
 
-struct R5FinalAAPass
+struct R5FinalPass
 {
 	SVS* vs = nullptr;
 	VkShaderModule ps = VK_NULL_HANDLE;
@@ -13221,12 +13220,8 @@ struct R5FinalAAPass
 	STextureList* tex[2][2] = {};
 	STextureList* tex_nb[2][2] = {};
 };
-static R5FinalAAPass g_final_aa[FinalAAElementCount];
-//	Indexed [post-chain parity][edge-AA on]. Never one list mutated in place -
-//	a texture list is rebound only when its pointer changes. The _nb variants
-//	drop the bloom source alone.
-static STextureList* g_final_tex[2][2] = {};
-static STextureList* g_final_tex_nb[2][2] = {};
+static R5FinalPass g_final_aa[FinalElementCount];
+static R5FinalPass g_final_naa[FinalElementCount];
 //	The visualiser arm's lists, out of its own reflection: the image alone, and
 //	no bloom twin because that arm samples none.
 static STextureList* g_final_copy_tex[2][2] = {};
@@ -13242,40 +13237,48 @@ static ref_texture g_final_noise_1;
 //	composite renders offscreen, this pass is the only road to the swapchain.
 //
 //	TWO pipelines, not one shader with a debug branch: the mounted
-//	r3\stub_notransform_aa_AA.vs + r3\combine_2_naa_d.ps pair over R4's own
-//	dynamic quad for every real frame, and g_FinalCopyPS + g_comp_vs for the
-//	G-buffer visualiser. Both are built here so a visualiser toggle
-//	mid-session costs no compile. See g_FinalCopyPS's own header for why the
-//	debug arm is a separate pass.
+//	r3\stub_notransform_aa_AA.vs + r3\combine_2_naa.ps / combine_2_naa_d.ps
+//	pairs over R4's own dynamic quad for every real frame (the distorted one
+//	only while distortion work exists, as R4 picks its E[2]/E[4]), and
+//	g_FinalCopyPS + g_comp_vs for the G-buffer visualiser. Both are built here
+//	so a visualiser toggle mid-session costs no compile. See g_FinalCopyPS's
+//	own header for why the debug arm is a separate pass.
 BOOL CRenderTarget::final_init()
 {
 	if (!ShaderCompilerVK.IsLoaded() && !ShaderCompilerVK.Initialize())
 		return FALSE;
-	//	The visualiser arm's VS. The mounted arm drives g_final_vs instead.
+	//	The visualiser arm's VS. The mounted arm drives each element's own handle instead.
 	if (!r5_fullscreen_vs())
 		return FALSE;
 
-	//	BOTH mounted halves of R4's combine_2_NAA_D element, reflected into
-	//	ONE table: stub_notransform_aa_AA.vs reads screen_res out of the corpus
-	//	static_globals block and combine_2_naa_d.ps reads the same name, and
-	//	parse_vk merges the two stages' views of one name into a single
-	//	R_constant with a per-stage offset each - so they MUST share a table
-	//	(r5_accum_pass_compile's own reason for the same pairing). Both
-	//	helpers log their corpus-side failure reason themselves.
+	//	BOTH mounted halves of R4's combine_2_NAA and combine_2_NAA_D elements,
+	//	each pair reflected into ONE table: stub_notransform_aa_AA.vs reads
+	//	screen_res out of the corpus static_globals block and the pixel body
+	//	reads the same name, and parse_vk merges the two stages' views of one
+	//	name into a single R_constant with a per-stage offset each - so they
+	//	MUST share a table (r5_accum_pass_compile's own reason for the same
+	//	pairing). Both helpers log their corpus-side failure reason themselves.
 	//
 	//	The distorted final element's pixel body is a stock file rather than a mod
 	//	override, and carries nothing but a distortion define and an include of the
 	//	undistorted body - so the FORMULAS still come from whichever override of
 	//	that body the compiler's own include handler resolves. Its vertex body is
-	//	stock and unoverridden too. R4 compiles this exact pair, which is the
-	//	in-repo proof both names resolve.
-	g_final_vs = r5_corpus_vs("stub_notransform_aa_AA", "r5_combine_final_vs", g_final_table,
-	                          g_final_vs);
-	if (!g_final_vs)
-		return FALSE;
-	g_final_ps = r5_pp_corpus_compile("combine_2_naa_d", g_final_table, "r5_combine_final");
-	if (VK_NULL_HANDLE == g_final_ps)
-		return FALSE;
+	//	stock and unoverridden too. R4 compiles both pairs, which is the
+	//	in-repo proof all the names resolve.
+	static LPCSTR const naa_ps_name[FinalElementCount] = {
+		"combine_2_naa",
+		"combine_2_naa_d",
+	};
+	for (u32 element = FinalPlain; element < FinalElementCount; ++element)
+	{
+		R5FinalPass& pass = g_final_naa[element];
+		pass.vs = r5_corpus_vs("stub_notransform_aa_AA", "r5_combine_final_vs", pass.table, pass.vs);
+		if (!pass.vs)
+			return FALSE;
+		pass.ps = r5_pp_corpus_compile(naa_ps_name[element], pass.table, "r5_combine_final");
+		if (VK_NULL_HANDLE == pass.ps)
+			return FALSE;
+	}
 
 	//	R4's g_aa_AA, fvf and streams verbatim: XYZRHW + seven texcoord sets,
 	//	2D for 0-4 and 4D for 5-6, over the shared dynamic vertex stream and
@@ -13302,8 +13305,9 @@ BOOL CRenderTarget::final_init()
 	//	taps through smp_linear (linear/wrap). smp_nofilter is the `required`
 	//	name because gbuffer_load_data's non-MSAA arm samples exclusively
 	//	through it - see r5_pp_prog_samplers for why that stays advisory.
-	if (!r5_pp_fixed_function_state(g_final_table, "smp_nofilter", g_final_state))
-		return FALSE;
+	for (R5FinalPass& pass : g_final_naa)
+		if (!r5_pp_fixed_function_state(pass.table, "smp_nofilter", pass.state))
+			return FALSE;
 
 	VK_StageReflection copy_stage;
 //	The G-buffer visualiser arm and ONLY that arm - never a fallback for the
@@ -13330,25 +13334,37 @@ static LPCSTR g_FinalCopyPS =
 	//	path, so an absent one means the compiled shader is not the one this
 	//	code was written against: s_image - loaded at the frame centre s_bloom
 	//	- sampled through the linear sampler s_distort - the distortion read,
-	//	compiled in by the distorted variant s_position - the G-buffer decode
+	//	compiled in by the distorted variant ONLY (the plain body declares it
+	//	but never samples it, so it does not reflect there) s_position - the
+	//	G-buffer decode
 	//	s_ssfx_bloom is NOT in this set, and that is the corpus speaking rather
 	//	than a relaxation: the winning bloom-define header may leave its define
 	//	commented out, so the mounted body never declares the resource and
 	//	takes the core-bloom branch instead. When a profile turns SSFX_BLOOM on
 	//	(stock G.A.M.M.A) the body declares s_ssfx_bloom INSTEAD of s_bloom, so
 	//	s_bloom is then optional and the SSFX pyramid bound below is the source.
-	R_constant* c_img = g_final_table.get("s_image");
-	R_constant* c_blm = g_final_table.get("s_bloom");
-	R_constant* c_dst = g_final_table.get("s_distort");
-	R_constant* c_pos = g_final_table.get("s_position");
 	R_constant* c_copy_img = g_final_copy_table.get("s_image");
-	const bool blm_optional = g_final_table.get("s_ssfx_bloom") != nullptr;
-	if (!c_img || (!c_blm && !blm_optional) || !c_dst || !c_pos || !c_copy_img)
+	if (!c_copy_img)
 	{
 		VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
-		    "VK combine_2: texture missing from reflection (image %d bloom %d distort %d position %d copy %d)",
-		    !!c_img, !!c_blm, !!c_dst, !!c_pos, !!c_copy_img);
+		    "VK combine_2: s_image missing from the visualiser copy reflection");
 		return FALSE;
+	}
+	for (u32 element = FinalPlain; element < FinalElementCount; ++element)
+	{
+		R_constant_table& table = g_final_naa[element].table;
+		R_constant* c_img = table.get("s_image");
+		R_constant* c_blm = table.get("s_bloom");
+		R_constant* c_dst = table.get("s_distort");
+		R_constant* c_pos = table.get("s_position");
+		const bool blm_optional = table.get("s_ssfx_bloom") != nullptr;
+		if (!c_img || (!c_blm && !blm_optional) || (FinalDistort == element && !c_dst) || !c_pos)
+		{
+			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+			    "VK combine_2: %s texture missing from reflection (image %d bloom %d distort %d position %d)",
+			    naa_ps_name[element], !!c_img, !!c_blm, !!c_dst, !!c_pos);
+			return FALSE;
+		}
 	}
 
 	//	OPTIONAL SET, bound iff the compiled body reflects the name AND R5
@@ -13399,7 +13415,7 @@ static LPCSTR g_FinalCopyPS =
 
 	//	[chain][smaa]: smaa=1 is the SMAA variant - identical but for s_image,
 	//	which reads rt_smaa_out instead of the chain source (section (ii); see
-	//	g_final_tex's own declaration comment for why smaa=1 is still built
+	//	g_final_naa's texture-list comment (R5FinalPass) for why smaa=1 is still built
 	//	twice, once per chain value, rather than shared). Built even when the
 	//	SMAA/ chain targets are absent; phase_smaa/phase_pp_chain decide which
 	//	entry the frame uses, and neither ever reports work it did not do.
@@ -13409,66 +13425,83 @@ static LPCSTR g_FinalCopyPS =
 		for (u32 aa = 0; aa < 2; ++aa)
 		{
 			ref_rt& img = (aa && rt_smaa_out) ? rt_smaa_out : chain_img;
-			g_final_tex[chain][aa] = xr_new<STextureList>();
-			g_final_tex_nb[chain][aa] = xr_new<STextureList>();
 			g_final_copy_tex[chain][aa] = xr_new<STextureList>();
-			//	The chainless list drops s_bloom and nothing else: rt_bloom_1
-			//	is undefined image memory until composite_bloom_init has run,
-			//	and blend_soft(img, 0) - an sRGB inverse-tonemap add in the
-			//	mounted closure - is the identity for a zero
-			//	addend, so bloom fails as bloom, never as the frame. Every
-			//	other input is orthogonal to whether the chain came up.
-			STextureList* both[2] = {g_final_tex[chain][aa], g_final_tex_nb[chain][aa]};
-			for (STextureList* list : both)
-			{
-				list->push_back(std::make_pair(u32(c_img->samp.index), img->pTexture));
-				list->push_back(std::make_pair(u32(c_dst->samp.index), rt_Distort->pTexture));
-				list->push_back(std::make_pair(u32(c_pos->samp.index), rt_Position->pTexture));
-				for (const FinalOptTex& o : opt)
-				{
-					R_constant* c = g_final_table.get(o.name);
-					if (c && *o.rt)
-						list->push_back(std::make_pair(u32(c->samp.index), (*o.rt)->pTexture));
-				}
-				for (const FinalCorpusTex& t : corpus_tex)
-				{
-					R_constant* c = g_final_table.get(t.name);
-					if (!c)
-						continue;
-					string_path fn;
-					if (!*t.tex && !FS.exist(fn, "$game_textures$", t.path, ".dds"))
-						continue;
-					if (!*t.tex)
-						t.tex->create(t.path);
-					list->push_back(std::make_pair(u32(c->samp.index), *t.tex));
-				}
-			}
-			if (c_blm)
-				g_final_tex[chain][aa]->push_back(
-					std::make_pair(u32(c_blm->samp.index), rt_bloom_1->pTexture));
 			g_final_copy_tex[chain][aa]->push_back(
 				std::make_pair(u32(c_copy_img->samp.index), img->pTexture));
 		}
 	}
-
-	//	One line per reflected optional, so a corpus swap that switches one on
-	//	is visible in the log rather than only in the picture.
-	if (RenderDebug::Enabled())
+	for (u32 element = FinalPlain; element < FinalElementCount; ++element)
 	{
-		for (const FinalOptTex& o : opt)
-			VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-			    "VK combine_2: %-18s %s", o.name,
-			    !g_final_table.get(o.name) ? "not reflected (no consumer in this body)"
-			    : *o.rt                    ? "bound"
-			                               : "reflected but no R5 target - reads the stand-in");
-		for (const FinalCorpusTex& t : corpus_tex)
-			VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-			    "VK combine_2: %-18s %s", t.name,
-			    !g_final_table.get(t.name) ? "not reflected (no consumer in this body)"
-			    : *t.tex                   ? "bound"
-			                               : "reflected but $game_textures$ has no file - reads the stand-in");
+		R5FinalPass& pass = g_final_naa[element];
+		R_constant* c_img = pass.table.get("s_image");
+		R_constant* c_blm = pass.table.get("s_bloom");
+		R_constant* c_dst = pass.table.get("s_distort");
+		R_constant* c_pos = pass.table.get("s_position");
+		for (u32 chain = 0; chain < 2; ++chain)
+		{
+			ref_rt& chain_img = (1 == chain && rt_pp_scratch) ? rt_pp_scratch : rt_scene;
+			for (u32 aa = 0; aa < 2; ++aa)
+			{
+				ref_rt& img = (aa && rt_smaa_out) ? rt_smaa_out : chain_img;
+				pass.tex[chain][aa] = xr_new<STextureList>();
+				pass.tex_nb[chain][aa] = xr_new<STextureList>();
+				//	The chainless list drops s_bloom and nothing else: rt_bloom_1
+				//	is undefined image memory until composite_bloom_init has run,
+				//	and blend_soft(img, 0) - an sRGB inverse-tonemap add in the
+				//	mounted closure - is the identity for a zero
+				//	addend, so bloom fails as bloom, never as the frame. Every
+				//	other input is orthogonal to whether the chain came up.
+				STextureList* both[2] = {pass.tex[chain][aa], pass.tex_nb[chain][aa]};
+				for (STextureList* list : both)
+				{
+					list->push_back(std::make_pair(u32(c_img->samp.index), img->pTexture));
+					if (c_dst)
+						list->push_back(std::make_pair(u32(c_dst->samp.index), rt_Distort->pTexture));
+					list->push_back(std::make_pair(u32(c_pos->samp.index), rt_Position->pTexture));
+					for (const FinalOptTex& o : opt)
+					{
+						R_constant* c = pass.table.get(o.name);
+						if (c && *o.rt)
+							list->push_back(std::make_pair(u32(c->samp.index), (*o.rt)->pTexture));
+					}
+					for (const FinalCorpusTex& t : corpus_tex)
+					{
+						R_constant* c = pass.table.get(t.name);
+						if (!c)
+							continue;
+						string_path fn;
+						if (!*t.tex && !FS.exist(fn, "$game_textures$", t.path, ".dds"))
+							continue;
+						if (!*t.tex)
+							t.tex->create(t.path);
+						list->push_back(std::make_pair(u32(c->samp.index), *t.tex));
+					}
+				}
+				if (c_blm)
+					pass.tex[chain][aa]->push_back(
+						std::make_pair(u32(c_blm->samp.index), rt_bloom_1->pTexture));
+			}
+		}
+
+		//	One line per reflected optional, so a corpus swap that switches one on
+		//	is visible in the log rather than only in the picture.
+		if (RenderDebug::Enabled())
+		{
+			for (const FinalOptTex& o : opt)
+				VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
+				    "VK %s: %-18s %s", naa_ps_name[element], o.name,
+				    !pass.table.get(o.name) ? "not reflected (no consumer in this body)"
+				    : *o.rt                 ? "bound"
+				                            : "reflected but no R5 target - reads the stand-in");
+			for (const FinalCorpusTex& t : corpus_tex)
+				VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
+				    "VK %s: %-18s %s", naa_ps_name[element], t.name,
+				    !pass.table.get(t.name) ? "not reflected (no consumer in this body)"
+				    : *t.tex                ? "bound"
+				                            : "reflected but $game_textures$ has no file - reads the stand-in");
+		}
 	}
-	VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK combine_2: ready (mounted r3\\combine_2_naa_d.ps)");
+	VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK combine_2: ready (mounted plain + distorted elements)");
 	return TRUE;
 }
 
@@ -13484,13 +13517,13 @@ BOOL CRenderTarget::final_aa_init()
 
 	//	R4's two elements differ only by the distortion define, which the
 	//	second body supplies itself before including the first.
-	static LPCSTR const aa_ps_name[FinalAAElementCount] = {
+	static LPCSTR const aa_ps_name[FinalElementCount] = {
 		"combine_2_aa",
 		"combine_2_aa_d",
 	};
-	for (u32 element = FinalAAPlain; element < FinalAAElementCount; ++element)
+	for (u32 element = FinalPlain; element < FinalElementCount; ++element)
 	{
-		R5FinalAAPass& pass = g_final_aa[element];
+		R5FinalPass& pass = g_final_aa[element];
 		//	Both stages share THIS element's table: the mounted vertex body
 		//	and the pixel closure both consume screen_res, and a merged table
 		//	is what lets one texture list carry both stages' bindings.
@@ -13525,7 +13558,7 @@ BOOL CRenderTarget::final_aa_init()
 			return FALSE;
 		}
 		R_constant* c_dst = pass.table.get("s_distort");
-		if (!c_dst && FinalAADistort == element)
+		if (!c_dst && FinalDistort == element)
 		{
 			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
 			    "VK combine_2 aa: 's_distort' missing from the distorted element's reflection");
@@ -13686,7 +13719,7 @@ void CRenderTarget::phase_bloom()
 	//	R4's SSFX early return, verbatim: `phase_luminance(); if (o.ssfx_bloom)
 	//	return;` - the legacy FASTBLOOM/slow-gauss filters below never run when
 	//	SSFX bloom owns the effect. R5's final combine still samples rt_bloom_1
-	//	(g_final_tex/g_final_tex_nb above), so leaving this out was not wasted
+	//	(g_final_naa tex/tex_nb above), so leaving this out was not wasted
 	//	work alone: the legacy filter's blurred result overwrote rt_bloom_1
 	//	AFTER ssfxbloom's own build/combine chain had already produced its own
 	//	pyramid, so the final composite picked up the legacy filter's output
@@ -13893,7 +13926,7 @@ static R_constant_table g_ppdof_table;
 static R_constant_table g_ppdofcopy_table;
 //	E[0]'s s_image source varies with pp_chain_src() (index 0 = rt_scene, 1 =
 //	rt_pp_scratch) - two lists, indexed by m_pp_chain, never one mutated in
-//	place, same trap as g_final_tex[2]/g_ppblur_tex_* above. E[1]'s
+//	place, same trap as g_final_naa[].tex[2]/g_ppblur_tex_* above. E[1]'s
 //	samplero_pepero is always rt_dof, one fixed list suffices.
 static STextureList* g_ppdof_tex[2] = {nullptr, nullptr};
 static STextureList* g_ppdofcopy_tex = nullptr;
@@ -18442,7 +18475,7 @@ static R_constant_table g_ssfxtaa_sharp_table;
 static STextureList* g_ssfxtaa_prep_tex = nullptr;
 //	Trap 1 (CBackend::set_Textures early-outs on pointer equality): three
 //	DISTINCT lists, one per possible FinalCompositeSource() identity, never one
-//	mutated in place - same shape as g_final_tex[m_pp_chain][aa].
+//	mutated in place - same shape as g_final_naa[].tex[m_pp_chain][aa].
 static STextureList* g_ssfxtaa_resolve_tex_scene = nullptr;
 static STextureList* g_ssfxtaa_resolve_tex_smaa = nullptr;
 static STextureList* g_ssfxtaa_resolve_tex_ppscratch = nullptr;
@@ -18646,7 +18679,7 @@ BOOL CRenderTarget::phase_ssfx_taa()
 	}
 
 	//	E[1]: resolve. taa_src is the SAME "which buffer is current"
-	//	pointer phase_combine_final's own g_final_tex selection uses -
+	//	pointer phase_combine_final's own final-combine texture-list selection uses -
 	//	captured once, reused below as E[2]'s destination too, since
 	//	nothing between here and there flips m_smaa_drew/m_pp_chain.
 	ref_rt& taa_src = FinalCompositeSource();
@@ -19885,8 +19918,9 @@ void CRenderTarget::phase_combine_final()
 		//	R4 picks between two already-compiled elements every frame. The
 		//	distorted one is chosen only when distortion work actually exists
 		//	this frame, not merely because the target does.
-		const u32 aa_element = RImplementation.m_distort_active ? FinalAADistort : FinalAAPlain;
-		R5FinalAAPass& aa_pass = g_final_aa[aa_element];
+		const u32 final_element = RImplementation.m_distort_active ? FinalDistort : FinalPlain;
+		R5FinalPass& aa_pass = g_final_aa[final_element];
+		R5FinalPass& naa_pass = g_final_naa[final_element];
 		if (use_aa)
 		{
 			RCache.set_States(aa_pass.state);
@@ -19898,15 +19932,15 @@ void CRenderTarget::phase_combine_final()
 		}
 		else
 		{
-			RCache.set_States(g_final_state);
+			RCache.set_States(naa_pass.state);
 			//	The mounted VS declares a real vertex input, so this arm MUST
 			//	bind geometry - an unset declaration is a pipeline-build gap, not
 			//	an implicit fullscreen triangle.
-			RCache.set_VS(g_final_vs);
-			RCache.set_PS((ID3DPixelShader*)g_final_ps, "r5_combine_final");
-			RCache.set_Constants(&g_final_table);
-			RCache.set_Textures(m_bloomchain_ready ? g_final_tex[m_pp_chain][aa]
-			                                       : g_final_tex_nb[m_pp_chain][aa]);
+			RCache.set_VS(naa_pass.vs);
+			RCache.set_PS((ID3DPixelShader*)naa_pass.ps, "r5_combine_final");
+			RCache.set_Constants(&naa_pass.table);
+			RCache.set_Textures(m_bloomchain_ready ? naa_pass.tex[m_pp_chain][aa]
+			                                       : naa_pass.tex_nb[m_pp_chain][aa]);
 		}
 		RCache.set_Geometry(g_final_geom);
 		//	EVERY constant the mounted closure reads, by its corpus name. None
@@ -20086,9 +20120,8 @@ void CRenderTarget::phase_combine_final()
 		//	because s_bloom is carried only by the with-bloom variant.
 		const bool core_bound = m_bloomchain_ready;
 		const bool ssfx_bound = rt_ssfx_bloom1 &&
-			(use_aa ? (g_final_aa[RImplementation.m_distort_active ? FinalAADistort : FinalAAPlain]
-			               .table.get("s_ssfx_bloom") != nullptr)
-			        : (g_final_table.get("s_ssfx_bloom") != nullptr));
+			((use_aa ? g_final_aa : g_final_naa)[RImplementation.m_distort_active ? FinalDistort : FinalPlain]
+			     .table.get("s_ssfx_bloom") != nullptr);
 		//	Reflection, NOT m_ssfxbloom_ready - see this block's own header.
 		const bool ssfx_selected = !dbg && !use_aa && ssfx_bound;
 		const bool produced = m_ssfxbloom_frame == Device.dwFrame;
@@ -20690,38 +20723,31 @@ static void r5_composite_shutdown()
 	g_bloom_filter_vs = nullptr;
 	g_bloom_fast_vs = nullptr;
 
-	for (VkShaderModule* m : {&g_final_ps, &g_final_copy_ps})
-		r5_destroy_module(*m);
-	g_final_table.clear();
+	r5_destroy_module(g_final_copy_ps);
 	g_final_copy_table.clear();
-	for (STextureList*(&row)[2] : g_final_tex)
-		for (STextureList*& list : row)
-			xr_delete(list);
-	for (STextureList*(&row)[2] : g_final_tex_nb)
-		for (STextureList*& list : row)
-			xr_delete(list);
 	for (STextureList*(&row)[2] : g_final_copy_tex)
 		for (STextureList*& list : row)
 			xr_delete(list);
-	//	Both edge-AA elements. The vertex handles are borrowed from the pool
-	//	its own shutdown drains first, so only the dangling pointers are left
-	//	to clear here - the same contract the non-AA vertex handle has.
-	for (R5FinalAAPass& pass : g_final_aa)
-	{
-		r5_destroy_module(pass.ps);
-		pass.table.clear();
-		for (STextureList*(&row)[2] : pass.tex)
-			for (STextureList*& list : row)
-				xr_delete(list);
-		for (STextureList*(&row)[2] : pass.tex_nb)
-			for (STextureList*& list : row)
-				xr_delete(list);
-		r5_release_state(pass.state);
-		pass.vs = nullptr;
-	}
-	r5_release_state(g_final_state);
+	//	Both elements of each mounted final combine (edge-AA and non-AA). The
+	//	vertex handles are borrowed from the pool its own shutdown drains
+	//	first, so only the dangling pointers are left to clear here.
+	R5FinalPass* const final_families[2] = {g_final_aa, g_final_naa};
+	for (R5FinalPass* passes : final_families)
+		for (u32 element = FinalPlain; element < FinalElementCount; ++element)
+		{
+			R5FinalPass& pass = passes[element];
+			r5_destroy_module(pass.ps);
+			pass.table.clear();
+			for (STextureList*(&row)[2] : pass.tex)
+				for (STextureList*& list : row)
+					xr_delete(list);
+			for (STextureList*(&row)[2] : pass.tex_nb)
+				for (STextureList*& list : row)
+					xr_delete(list);
+			r5_release_state(pass.state);
+			pass.vs = nullptr;
+		}
 	r5_release_state(g_final_copy_state);
-	g_final_vs = nullptr;
 	g_final_geom = 0;
 	g_final_lut_atlas = 0;
 	g_final_lens_dirt = 0;
