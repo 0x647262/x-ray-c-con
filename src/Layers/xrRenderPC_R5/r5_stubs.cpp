@@ -4895,10 +4895,13 @@ public:
 		r5_bus_buffers_update();
 		r5_bus_targets_update();
 		r5_bus_mask_update();
-		r5_bus_textures_update();
 		r5_bus_passes_update();
 		//	A pass compiled just now may sample mask targets that do not exist yet
 		r5_bus_mask_refresh();
+		//	Last of the bus updates: an alias of `$user$bus_engine_*` (a mask target or the scene
+		//	scratch) is re-pointed only once the target it names has been created above, so it does
+		//	not show last frame's surface (or none) for the frame the target first appears.
+		r5_bus_textures_update();
 
 		//	Marks Begin()'s tail - only reached on the path that actually
 		//	completes Begin(). End()'s seqrender_span is measured against
