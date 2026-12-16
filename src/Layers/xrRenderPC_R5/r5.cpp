@@ -1423,6 +1423,9 @@ void CRender::create()
 
 }
 
+// r5_loader.cpp: forgets the per-model pipeline warm memo (see its definition).
+void r5_model_warm_reset_seen();
+
 void CRender::destroy()
 {
 	Device.seqFrame.Remove(this);
@@ -1493,6 +1496,9 @@ void CRender::reset_begin()
 	//	4B-HWOCC-2: pending queries belong to the frame loop this reset is about
 	//	to rebuild; none may be applied against the new one.
 	occq_clear_pending();
+	//	The swapchain-reset bracket purges the pipeline cache; the per-model warm memo
+	//	names those pipelines, so it must not outlive them.
+	r5_model_warm_reset_seen();
 	xr_delete(Target);
 }
 
