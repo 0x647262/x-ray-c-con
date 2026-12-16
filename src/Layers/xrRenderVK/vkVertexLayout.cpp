@@ -53,8 +53,11 @@ static VkFormat r5_map_vertex_format(BYTE type)
     case D3DDECLTYPE_SHORT4N:   return VK_FORMAT_R16G16B16A16_SNORM;
     case D3DDECLTYPE_USHORT2N:  return VK_FORMAT_R16G16_UNORM;
     case D3DDECLTYPE_USHORT4N:  return VK_FORMAT_R16G16B16A16_UNORM;
-    case D3DDECLTYPE_UDEC3:     return VK_FORMAT_A2B10G10R10_UINT_PACK32;
-    case D3DDECLTYPE_DEC3N:     return VK_FORMAT_A2B10G10R10_SNORM_PACK32;
+    //  The device probe (vkHW.cpp) decides whether the family can be fetched
+    //  as vertex data (VUID-00623). UNDEFINED, not a fallback format: the
+    //  element then fails as unmapped rather than reading different bytes.
+    case D3DDECLTYPE_UDEC3:     return HWVK.has_vertex_fetch_a2b10g10r10 ? VK_FORMAT_A2B10G10R10_UINT_PACK32 : VK_FORMAT_UNDEFINED;
+    case D3DDECLTYPE_DEC3N:     return HWVK.has_vertex_fetch_a2b10g10r10 ? VK_FORMAT_A2B10G10R10_SNORM_PACK32 : VK_FORMAT_UNDEFINED;
     case D3DDECLTYPE_FLOAT16_2: return VK_FORMAT_R16G16_SFLOAT;
     case D3DDECLTYPE_FLOAT16_4: return VK_FORMAT_R16G16B16A16_SFLOAT;
     default:                    return VK_FORMAT_UNDEFINED;
@@ -90,6 +93,107 @@ static u32 r5_vertex_type_size(BYTE type)
 // D3DVERTEXELEMENT9::Stream is a WORD; X-Ray never uses more than a couple,
 // but the bound has to be explicit or a garbage decl indexes off the array.
 static const u32 R5_MAX_VERTEX_STREAMS = 16;
+
+// Integer base type of an attribute format: the set BuildEx checks a declaration
+// against the reflected VS input with (an int/float mismatch is refused).
+static bool r5_is_int_format(VkFormat f)
+{
+    switch (f)
+    {
+    case VK_FORMAT_R32_SINT:
+    case VK_FORMAT_R32G32_SINT:
+    case VK_FORMAT_R32G32B32_SINT:
+    case VK_FORMAT_R32G32B32A32_SINT:
+    case VK_FORMAT_R32_UINT:
+    case VK_FORMAT_R32G32_UINT:
+    case VK_FORMAT_R32G32B32_UINT:
+    case VK_FORMAT_R32G32B32A32_UINT:
+    case VK_FORMAT_R16G16_SINT:
+    case VK_FORMAT_R16G16B16A16_SINT:
+    case VK_FORMAT_R16G16_UINT:
+    case VK_FORMAT_R16G16B16A16_UINT:
+    case VK_FORMAT_R8G8B8A8_UINT:
+    case VK_FORMAT_R8G8B8A8_SINT:
+    //  D3DDECLTYPE_UDEC3 (r5_map_vertex_format) is an integer attribute; without
+    //  these it was classed as float.
+    case VK_FORMAT_A2B10G10R10_UINT_PACK32:
+    case VK_FORMAT_A2B10G10R10_SINT_PACK32:
+    case VK_FORMAT_A2R10G10B10_UINT_PACK32:
+    case VK_FORMAT_A2R10G10B10_SINT_PACK32:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Signed integer formats: the signedness half of the base type.
+static bool r5_is_sint_format(VkFormat f)
+{
+    switch (f)
+    {
+    case VK_FORMAT_R32_SINT:
+    case VK_FORMAT_R32G32_SINT:
+    case VK_FORMAT_R32G32B32_SINT:
+    case VK_FORMAT_R32G32B32A32_SINT:
+    case VK_FORMAT_R16G16_SINT:
+    case VK_FORMAT_R16G16B16A16_SINT:
+    case VK_FORMAT_R8G8B8A8_SINT:
+    case VK_FORMAT_A2B10G10R10_SINT_PACK32:
+    case VK_FORMAT_A2R10G10B10_SINT_PACK32:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// The same-layout integer format of the other signedness. A declaration keeps
+// its bytes and only its fetch changes, so the attribute matches the reflected
+// input's signedness (VUID-08733) instead of the whole draw being refused. Formats
+// with no counterpart come back unchanged.
+static VkFormat r5_int_format_with_signedness(VkFormat f, bool want_signed)
+{
+    switch (f)
+    {
+    case VK_FORMAT_R8G8B8A8_UINT:
+    case VK_FORMAT_R8G8B8A8_SINT:
+        return want_signed ? VK_FORMAT_R8G8B8A8_SINT : VK_FORMAT_R8G8B8A8_UINT;
+    case VK_FORMAT_R16G16_UINT:
+    case VK_FORMAT_R16G16_SINT:
+        return want_signed ? VK_FORMAT_R16G16_SINT : VK_FORMAT_R16G16_UINT;
+    case VK_FORMAT_R16G16B16A16_UINT:
+    case VK_FORMAT_R16G16B16A16_SINT:
+        return want_signed ? VK_FORMAT_R16G16B16A16_SINT : VK_FORMAT_R16G16B16A16_UINT;
+    case VK_FORMAT_A2B10G10R10_UINT_PACK32:
+    case VK_FORMAT_A2B10G10R10_SINT_PACK32:
+        return want_signed ? VK_FORMAT_A2B10G10R10_SINT_PACK32 : VK_FORMAT_A2B10G10R10_UINT_PACK32;
+    default:
+        return f;
+    }
+}
+
+// The reflected VS input a declaration element feeds: "SEMANTICn", or the bare
+// "SEMANTIC" for index 0. nullptr when the element has no HLSL semantic, its
+// stream is out of range, or the VS does not read it. `expected` receives the
+// name tried first, for the log lines.
+static const VK_VertexInput* r5_match_element(const xr_vector<VK_VertexInput>& vs_inputs,
+    const D3DVERTEXELEMENT9& elem, string64& expected)
+{
+    if (elem.Stream >= R5_MAX_VERTEX_STREAMS)
+        return nullptr;
+    LPCSTR prefix = r5_usage_to_semantic(elem.Usage);
+    if (!prefix)
+        return nullptr;
+    xr_sprintf(expected, sizeof(expected), "%s%u", prefix, u32(elem.UsageIndex));
+    const VK_VertexInput* bare = nullptr;
+    for (const VK_VertexInput& in : vs_inputs)
+    {
+        if (0 == xr_strcmp(in.semantic.c_str(), expected))
+            return &in;
+        if (!bare && 0 == elem.UsageIndex && 0 == xr_strcmp(in.semantic.c_str(), prefix))
+            bare = &in;
+    }
+    return bare;
+}
 
 // ---------------------------------------------------------------------------
 void VK_VertexLayout::CollectInputs(
@@ -235,14 +339,6 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
 
     u8 streamsSeen[R5_MAX_VERTEX_STREAMS] = {};
 
-    // Helper: search the reflected VS inputs for a semantic string
-    auto findSemantic = [&](LPCSTR semantic) -> const VK_VertexInput* {
-        for (const VK_VertexInput& in : vs_inputs)
-            if (0 == xr_strcmp(in.semantic.c_str(), semantic))
-                return &in;
-        return nullptr;
-    };
-
     const u32 maxAttribs = HWVK.physical_device_props.limits.maxVertexInputAttributes;
 
     // Match each D3D element to a SPIR-V input by semantic name. Elements the
@@ -271,17 +367,13 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
             continue;
         }
 
-        // Try "PREFIXN" (e.g. "TEXCOORD0"), then fallback to "PREFIX" for index 0
+        // "PREFIXN" (e.g. "TEXCOORD0"), or the bare "PREFIX" for index 0
         string64 expected;
-        xr_sprintf(expected, sizeof(expected), "%s%u", semanticPrefix, elem.UsageIndex);
-        const VK_VertexInput* found = findSemantic(expected);
-        if (!found && elem.UsageIndex == 0)
-            found = findSemantic(semanticPrefix);
-
+        const VK_VertexInput* found = r5_match_element(vs_inputs, elem, expected);
         if (!found)
             continue; // VS does not read this element; harmless
 
-        const VkFormat format = r5_map_vertex_format(elem.Type);
+        VkFormat format = r5_map_vertex_format(elem.Type);
         if (format == VK_FORMAT_UNDEFINED)
         {
             RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
@@ -299,46 +391,27 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
         // on either side.
         if (found->format != 0)
         {
-            // Every format either side can produce, by base type. DXC reflects
-            // shader inputs as 32-bit scalars/vectors only; the declaration
-            // side is whatever r5_map_vertex_format emits.
-            auto is_int = [](VkFormat f)
-            {
-                switch (f)
-                {
-                case VK_FORMAT_R32_SINT:
-                case VK_FORMAT_R32G32_SINT:
-                case VK_FORMAT_R32G32B32_SINT:
-                case VK_FORMAT_R32G32B32A32_SINT:
-                case VK_FORMAT_R32_UINT:
-                case VK_FORMAT_R32G32_UINT:
-                case VK_FORMAT_R32G32B32_UINT:
-                case VK_FORMAT_R32G32B32A32_UINT:
-                case VK_FORMAT_R16G16_SINT:
-                case VK_FORMAT_R16G16B16A16_SINT:
-                case VK_FORMAT_R16G16_UINT:
-                case VK_FORMAT_R16G16B16A16_UINT:
-                case VK_FORMAT_R8G8B8A8_UINT:
-                case VK_FORMAT_R8G8B8A8_SINT:
-                //  D3DDECLTYPE_UDEC3 (r5_map_vertex_format) is an integer
-                //  attribute; without these it was classed as float.
-                case VK_FORMAT_A2B10G10R10_UINT_PACK32:
-                case VK_FORMAT_A2B10G10R10_SINT_PACK32:
-                case VK_FORMAT_A2R10G10B10_UINT_PACK32:
-                case VK_FORMAT_A2R10G10B10_SINT_PACK32:
-                    return true;
-                default:
-                    return false;
-                }
-            };
-            const bool decl_int = is_int(format);
-            const bool shader_int = is_int(VkFormat(found->format));
+            // DXC reflects shader inputs as 32-bit scalars/vectors only; the
+            // declaration side is whatever r5_map_vertex_format emits.
+            const bool decl_int = r5_is_int_format(format);
+            const bool shader_int = r5_is_int_format(VkFormat(found->format));
             if (decl_int != shader_int)
             {
                 RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
                     "VK VertexLayout: %s: declaration feeds %s but the VS reads %s - wrong declaration bound",
                     expected, decl_int ? "integers" : "floats", shader_int ? "integers" : "floats");
                 return Result::HardIncompatible; // base-type mismatch: binding this would read garbage, not warn-and-continue
+            }
+            //  Both integer, other signedness (UBYTE4 or SHORT2 fed to an int or
+            //  uint input is legal in D3D11): the attribute must carry the input's
+            //  signedness (VUID-08733). Same bytes, so the draw is kept.
+            const bool shader_sint = r5_is_sint_format(VkFormat(found->format));
+            if (decl_int && r5_is_sint_format(format) != shader_sint)
+            {
+                format = r5_int_format_with_signedness(format, shader_sint);
+                RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+                    "VK VertexLayout: %s: signedness coerced to %s to match the VS input",
+                    expected, shader_sint ? "signed" : "unsigned");
             }
         }
         if (found->location >= maxAttribs)
@@ -401,53 +474,42 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
 
             //	Vulkan needs every Location-decorated VS input to appear in
             //	pVertexAttributeDescriptions (VUID-VkGraphicsPipelineCreateInfo-
-            //	Input-07904, unless vertexAttributeRobustness / maintenance9 is
-            //	on, and neither is enabled): an unfed input is not just a
-            //	harmless gap but an invalid pipeline. Describe it with a
-            //	placeholder - the shader's own reflected format (so the
-            //	base-type rule holds), offset 0 of a stream the declaration
-            //	already uses (so the draw has that buffer bound). The input
-            //	still reads vertex data that is not its own, exactly as
-            //	before; this makes the pipeline valid, it does not fix the gap,
+            //	Input-07904) unless vertexAttributeRobustness is enabled, and an
+            //	unfed input is then an invalid pipeline rather than a harmless
+            //	gap. With robustness the input is simply left undescribed and
+            //	reads (0,0,0,1), D3D11's unfed value.
+            //	Otherwise it gets a placeholder: the shader's own reflected format
+            //	(so the base-type rule holds) at offset 0 of stream 0. Stream 0 is
+            //	the only stream that is always bound for a declaration with
+            //	elements on it, so a placeholder on any other stream could name a
+            //	buffer the draw never bound. The input still reads stream 0's data,
+            //	not its own; this makes the pipeline valid, it does not fix the gap,
             //	which stays counted and logged above and by the caller.
-            //	Skipped (the gap then stays invalid and loud) when no stream
-            //	of the declaration can carry it or the location is out of range.
+            //	Skipped (the gap then stays invalid and loud) when the location is
+            //	out of range or stream 0 cannot carry it.
             if (in.location >= maxAttribs)
                 continue;
-            //	The placeholder is ONE 32-bit component (Vulkan expands the missing
-            //	ones to (r, 0, 0, 1)), so it needs only 4 bytes at offset 0 of the
-            //	stream: robustBufferAccess is off, and a full vec4 on a stream with
-            //	a smaller stride would read past the last vertex of a tightly packed
-            //	buffer. A stream under 4 bytes cannot carry it; none of those is
-            //	picked, and with no other stream the gap stays invalid and loud.
-            u32 dummy_stream = 0xFFFFFFFFu;
-            for (const VkVertexInputBindingDescription& b : out_bindings)
-                if (b.stride >= 4)
-                {
-                    dummy_stream = b.binding;
-                    break;
-                }
-            if (0xFFFFFFFFu == dummy_stream && out_bindings.empty())
-                for (u32 e = 0; e < elemCount; ++e)
-                    if (d3d_elements[e].Stream < R5_MAX_VERTEX_STREAMS && strides[d3d_elements[e].Stream] >= 4)
-                    {
-                        dummy_stream = d3d_elements[e].Stream;
-                        break;
-                    }
-            if (dummy_stream >= R5_MAX_VERTEX_STREAMS)
+            if (HWVK.has_vertex_attribute_robustness)
                 continue;
-            if (!streamsSeen[dummy_stream])
+            //  The placeholder is ONE 32-bit component (Vulkan expands the missing
+            //  ones to (r, 0, 0, 1)), so it needs only 4 bytes at offset 0 of the
+            //  stream: robustBufferAccess is off, and a full vec4 on a stream with
+            //  a smaller stride would read past the last vertex of a tightly packed
+            //  buffer. Stream 0 under 4 bytes cannot carry it.
+            if (strides[0] < 4)
+                continue;
+            if (!streamsSeen[0])
             {
-                streamsSeen[dummy_stream] = 1;
+                streamsSeen[0] = 1;
                 VkVertexInputBindingDescription binding;
-                binding.binding = dummy_stream;
-                binding.stride = strides[dummy_stream];
+                binding.binding = 0;
+                binding.stride = strides[0];
                 binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
                 out_bindings.push_back(binding);
             }
             VkVertexInputAttributeDescription dummy;
             dummy.location = in.location;
-            dummy.binding = dummy_stream;
+            dummy.binding = 0;
             dummy.format = r5_placeholder_format(in.format);
             dummy.offset = 0;
             out_attribs.push_back(dummy);
@@ -459,4 +521,38 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
         matched, elemCount, required - missing, required);
 
     return missing == 0 ? Result::Ok : Result::MissingOptional;
+}
+
+bool VK_VertexLayout::DeclContradictsVS(const xr_vector<VK_VertexInput>& vs_inputs, const D3DVERTEXELEMENT9* els)
+{
+    for (u32 e = 0; els[e].Stream != 0xFF; ++e)
+    {
+        string64 expected;
+        const VK_VertexInput* in = r5_match_element(vs_inputs, els[e], expected);
+        if (!in)
+            continue; // element the VS does not read: harmless
+        const VkFormat format = r5_map_vertex_format(els[e].Type);
+        if (VK_FORMAT_UNDEFINED == format)
+            return true;
+        if (in->format != 0 && r5_is_int_format(format) != r5_is_int_format(VkFormat(in->format)))
+            return true;
+    }
+    return false;
+}
+
+const VK_VertexInput* VK_VertexLayout::FirstUnfedInput(const xr_vector<VK_VertexInput>& vs_inputs,
+    const D3DVERTEXELEMENT9* els)
+{
+    for (const VK_VertexInput& in : vs_inputs)
+    {
+        bool fed = false;
+        for (u32 e = 0; els[e].Stream != 0xFF && !fed; ++e)
+        {
+            string64 expected;
+            fed = (&in == r5_match_element(vs_inputs, els[e], expected));
+        }
+        if (!fed)
+            return &in;
+    }
+    return nullptr;
 }

@@ -1099,6 +1099,24 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 				has_bus_texel_atomic ? "yes" : "no");
 	}
 
+	//	D3DDECLTYPE_UDEC3 / DEC3N elements are fetched as A2B10G10R10 UINT, SINT
+	//	(the signedness coercion) and SNORM, so all three must be vertex-buffer
+	//	capable (VUID-00623). Off, those elements fail as unmapped instead of
+	//	creating an invalid pipeline.
+	{
+		VkFormatProperties uf{}, sf{}, nf{};
+		vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_A2B10G10R10_UINT_PACK32, &uf);
+		vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_A2B10G10R10_SINT_PACK32, &sf);
+		vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_A2B10G10R10_SNORM_PACK32, &nf);
+		const bool fetch_ok = (uf.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) &&
+			(sf.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) &&
+			(nf.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT);
+		has_vertex_fetch_a2b10g10r10 = fetch_ok ? TRUE : FALSE;
+		if (!fetch_ok)
+			VkLog(ELogCategory::Device, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+				"VK: A2B10G10R10 vertex fetch unsupported - UDEC3/DEC3N declarations are refused");
+	}
+
 	//	Unknown-format storage images. The shader compiler asks DXC for an
 	//	Unknown OpTypeImage format on every storage image the source leaves
 	//	unannotated, so a mounted RWTexture2D<float> with no
@@ -1310,6 +1328,8 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 	VkPhysicalDeviceExtendedDynamicState3FeaturesEXT eds3_feat{
 		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
 	VkPhysicalDeviceCustomBorderColorFeaturesEXT cbc_feat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
+	VkPhysicalDeviceVertexAttributeRobustnessFeaturesEXT var_feat{
+		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_ROBUSTNESS_FEATURES_EXT};
 	has_maintenance5 = FALSE;
 	has_host_image_copy = FALSE;
 	has_eds3_polygon_mode = FALSE;
@@ -1317,6 +1337,7 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 	has_custom_border_color = FALSE;
 	has_custom_border_color_without_format = FALSE;
 	max_custom_border_color_samplers = 0;
+	has_vertex_attribute_robustness = FALSE;
 	{
 		u32 count = 0;
 		vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &count, nullptr);
@@ -1423,7 +1444,10 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 			const bool adv_hic = advertised(VK_EXT_HOST_IMAGE_COPY_EXTENSION_NAME);
 			const bool adv_eds3 = advertised(VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
 			const bool adv_cbc = advertised(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
-			if (adv_m5 || adv_hic || adv_eds3 || adv_cbc)
+			VkPhysicalDeviceVertexAttributeRobustnessFeaturesEXT var_q{
+				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_ROBUSTNESS_FEATURES_EXT};
+			const bool adv_var = advertised(VK_EXT_VERTEX_ATTRIBUTE_ROBUSTNESS_EXTENSION_NAME);
+			if (adv_m5 || adv_hic || adv_eds3 || adv_cbc || adv_var)
 			{
 				VkPhysicalDeviceFeatures2 q2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
 				void** tail = &q2.pNext;
@@ -1431,6 +1455,7 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 				if (adv_hic) { *tail = &hic_q; tail = &hic_q.pNext; }
 				if (adv_eds3) { *tail = &eds3_q; tail = &eds3_q.pNext; }
 				if (adv_cbc) { *tail = &cbc_q; tail = &cbc_q.pNext; }
+				if (adv_var) { *tail = &var_q; tail = &var_q.pNext; }
 				vkGetPhysicalDeviceFeatures2(physical_device, &q2);
 			}
 			if (adv_m5 && m5_q.maintenance5)
@@ -1469,6 +1494,20 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 				has_custom_border_color = TRUE;
 				has_custom_border_color_without_format = cbc_q.customBorderColorWithoutFormat ? TRUE : FALSE;
 			}
+			//	Robust vertex attribute access: with it the layout builder leaves an
+			//	unfed VS input undescribed (it reads (0,0,0,1)); without it the
+			//	builder adds a stream-0 placeholder (vkVertexLayout.cpp).
+			if (adv_var && var_q.vertexAttributeRobustness)
+			{
+				var_feat.vertexAttributeRobustness = VK_TRUE;
+				var_feat.pNext = f2.pNext;
+				f2.pNext = &var_feat;
+				extensions.push_back(VK_EXT_VERTEX_ATTRIBUTE_ROBUSTNESS_EXTENSION_NAME);
+				has_vertex_attribute_robustness = TRUE;
+			}
+			VkLog(ELogCategory::Device, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
+				"VK: VK_EXT_vertex_attribute_robustness %s",
+				has_vertex_attribute_robustness ? "reported, enabled" : "not enabled (unfed inputs use a stream-0 placeholder)");
 		}
 
 		//	GPU crash breadcrumbs: strictly opt-in (-gpu_breadcrumbs), never implied
@@ -2601,6 +2640,24 @@ extern u32 g_screenmode;
 //	bracket's business, not a swapchain-only rebuild's.
 static u32 s_swapchain_screenmode_at_create = 0;
 
+//	The first composite-alpha mode the surface offers, in the order the
+//	swapchain would rather have it: OPAQUE is what it always asked for, the
+//	others only matter to an alpha-blended window. 0 when the surface offers
+//	none (VUID-01280 requires one of them to be supported).
+static VkCompositeAlphaFlagBitsKHR r5_pick_composite_alpha(VkCompositeAlphaFlagsKHR supported)
+{
+	static const VkCompositeAlphaFlagBitsKHR order[] = {
+		VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+		VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+		VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+		VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
+	};
+	for (VkCompositeAlphaFlagBitsKHR mode : order)
+		if (supported & mode)
+			return mode;
+	return VkCompositeAlphaFlagBitsKHR(0);
+}
+
 BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 {
 	VkSurfaceCapabilitiesKHR caps;
@@ -2723,9 +2780,25 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 	//	R4's CopyResource-from-GetBuffer(0) - a transfer read of this image.
 	ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
 		VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+	//	A usage the surface does not support fails vkCreateSwapchainKHR
+	//	(VUID-01427), and only after the old chain has been retired. Refused
+	//	here instead, with the current swapchain still live.
+	if (ci.imageUsage & ~caps.supportedUsageFlags)
+	{
+		VkLog(ELogCategory::Presentation, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+			"VK: surface image usage 0x%X lacks swapchain usage 0x%X - swapchain not created",
+			u32(caps.supportedUsageFlags), u32(ci.imageUsage));
+		return FALSE;
+	}
 	ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
 	ci.preTransform = caps.currentTransform;
-	ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+	ci.compositeAlpha = r5_pick_composite_alpha(caps.supportedCompositeAlpha);
+	if (0 == ci.compositeAlpha)
+	{
+		VkLog(ELogCategory::Presentation, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+			"VK: surface offers no composite alpha mode - swapchain not created");
+		return FALSE;
+	}
 	//	Honour rs_v_sync, the way the D3D path does (it picks IMMEDIATE when the
 	//	flag is clear). FIFO is the only mode guaranteed to exist, so it stays
 	//	the fallback, but it caps the frame rate at the refresh interval
@@ -2836,6 +2909,16 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 	s_swapchain_present_mode_at_create = ci.presentMode;
 	s_swapchain_screenmode_at_create = g_screenmode;
 
+	//	A failure after vkCreateSwapchainKHR leaves a chain that is neither the
+	//	old one nor a usable new one: drop all of it, so the caller sees no
+	//	swapchain and an extent no in-place rebuild can match. hdr10_negotiated
+	//	is already FALSE here (cleared right after the create).
+	auto discard_chain = [this]() {
+		DestroySwapchain();
+		swapchain_extent = VkExtent2D{0, 0};
+		return FALSE;
+	};
+
 	//	Complete enumeration required, not the count-then-single-data-call
 	//	shape the surface-format query above tolerates: VK_INCOMPLETE here
 	//	means the swapchain owns MORE images than this array holds, and a
@@ -2866,7 +2949,7 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 	{
 		VkLog(ELogCategory::Presentation, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
 			"VK: swapchain reports zero images");
-		return FALSE;
+		return discard_chain();
 	}
 	swapchain_images.resize(count);
 
@@ -2882,7 +2965,7 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 		{
 			VkLog(ELogCategory::Presentation, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
 				"VK: swapchain image view %u creation failed", i);
-			return FALSE;
+			return discard_chain();
 		}
 		if (ext_debug_utils && RenderDebug::MarkersEnabled())
 		{
@@ -3576,32 +3659,25 @@ void VK_HW::DestroyShaderModule(VkShaderModule m)
 	if (VK_NULL_HANDLE == device)
 		return;
 
-	//	An earlier deferred module may be destroyable now.
-	FlushRetiredShaderModules();
-
-	//	A pipeline create call in flight on another thread may be reading this
-	//	very module with the manager's lock dropped: defer the destroy. The
-	//	record was already dropped above (ForgetShaderModule purged every
-	//	pipeline built from it), so nothing can start a NEW build on it.
-	if (0 != PipelineManagerVK.BuildsInFlight())
+	//	Never destroyed inline: a pipeline create may be reading the module with
+	//	the manager's lock dropped, and this may be the render thread. It is
+	//	queued and the flush below destroys it when no create holds the gate.
 	{
-		{
-			xrCriticalSectionGuard guard(m_retired_modules_guard);
-			m_retired_shader_modules.push_back(m);
-			m_retired_module_count.fetch_add(1, std::memory_order_release);
-		}
-		//	The build may have finished between the check and the push.
-		FlushRetiredShaderModules();
-		return;
+		xrCriticalSectionGuard guard(m_retired_modules_guard);
+		m_retired_shader_modules.push_back(m);
+		m_retired_module_count.fetch_add(1, std::memory_order_release);
 	}
-	vkDestroyShaderModule(device, m, nullptr);
+	FlushRetiredShaderModules();
 }
 
 void VK_HW::FlushRetiredShaderModules(BOOL force)
 {
 	if (0 == m_retired_module_count.load(std::memory_order_acquire))
 		return;
-	if (!force && 0 != PipelineManagerVK.BuildsInFlight())
+	//	The gate keeps every pipeline create out while the modules die. A
+	//	non-forced flush never waits: a create in flight means "later".
+	std::unique_lock<std::shared_mutex> gate = PipelineManagerVK.LockBuildGate(FALSE != force);
+	if (!gate.owns_lock())
 		return;
 	xr_vector<VkShaderModule> doomed;
 	{
@@ -4725,7 +4801,7 @@ void VK_HW::OccqResetSlot(VkCommandBuffer cmd, u32 slot)
 	occq_used[slot] = 0;
 	occq_submitted[slot] = false;
 	occq_harvested[slot] = false;
-	occq_epoch[slot] = FrameLoopVK.timeline_epoch;
+	occq_epoch[slot] = FrameLoopVK.timeline_epoch.load(std::memory_order_acquire);
 	for (u64& w : occq_invalid[slot])
 		w = 0;
 	//	Host reset when enabled: BeginFrame already waited out the slot's previous
@@ -4799,7 +4875,7 @@ void VK_HW::OccqNoteSubmitted(u32 slot)
 bool VK_HW::OccqSlotComplete(u32 slot)
 {
 	if (VK_NULL_HANDLE == occq_pool || slot >= R5_FRAMES_IN_FLIGHT || !occq_submitted[slot] ||
-	    occq_epoch[slot] != FrameLoopVK.timeline_epoch || VK_NULL_HANDLE == FrameLoopVK.timeline)
+	    occq_epoch[slot] != FrameLoopVK.timeline_epoch.load(std::memory_order_acquire) || VK_NULL_HANDLE == FrameLoopVK.timeline)
 		return false;
 	//	The same semaphore BeginFrame waits on, compared against the same
 	//	per-slot value (Frame::timeline_value, stored by EndFrame next to
@@ -4826,7 +4902,7 @@ void VK_HW::OccqCollectSlot(u32 slot)
 		return;
 	occq_harvested[slot] = true;
 	occq_harvest_slot = slot;
-	occq_result_epoch = FrameLoopVK.timeline_epoch;
+	occq_result_epoch = FrameLoopVK.timeline_epoch.load(std::memory_order_acquire);
 	occq_result_count = 0;
 	memset(occq_raw_samples, 0, sizeof(occq_raw_samples));
 
@@ -4895,7 +4971,7 @@ void VK_HW::OccqCollectSlot(u32 slot)
 u32 VK_HW::OccqHarvest(u32 slot, EOccqResult* out, u32 n_max) const
 {
 	if (VK_NULL_HANDLE == occq_pool || nullptr == out || slot != occq_harvest_slot ||
-	    occq_result_epoch != FrameLoopVK.timeline_epoch)
+	    occq_result_epoch != FrameLoopVK.timeline_epoch.load(std::memory_order_acquire))
 		return 0;
 	const u32 n = _min(occq_result_count, n_max);
 	for (u32 i = 0; i < n; ++i)
@@ -4906,7 +4982,7 @@ u32 VK_HW::OccqHarvest(u32 slot, EOccqResult* out, u32 n_max) const
 u32 VK_HW::OccqRawSamples(u32 slot, u64* out, u32 n_max) const
 {
 	if (VK_NULL_HANDLE == occq_pool || nullptr == out || slot != occq_harvest_slot ||
-	    occq_result_epoch != FrameLoopVK.timeline_epoch)
+	    occq_result_epoch != FrameLoopVK.timeline_epoch.load(std::memory_order_acquire))
 		return 0;
 	const u32 n = _min(occq_result_count, n_max);
 	for (u32 i = 0; i < n; ++i)
@@ -5275,7 +5351,7 @@ BOOL VK_FrameLoop::Create()
 	m_recreate_pending = FALSE;
 	m_recreate_swapchain_only = FALSE;
 	m_ready = TRUE;
-	++timeline_epoch;
+	timeline_epoch.fetch_add(1, std::memory_order_release);
 	//	Frame index and every timeline value restarted above while the occlusion
 	//	pool survives: forget every slot's used/submitted/harvest state so no
 	//	entry of the old epoch can be read against the new timeline.

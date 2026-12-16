@@ -25,6 +25,7 @@
 #pragma once
 
 #include <atomic>
+#include <mutex>
 #include <shared_mutex>
 #include <type_traits>
 
@@ -459,14 +460,15 @@ public:
 	// alone does not prove the entry still describes live objects.
 	u64 PurgeEpoch() const { return m_purge_epoch.load(std::memory_order_acquire); }
 
-	// Number of vkCreateGraphicsPipelines / vkCreateComputePipelines calls (and
-	// the module-handle reads that feed them) currently in progress on any
-	// thread. Those calls run WITHOUT m_guard, and a VkShaderModule may not be
-	// destroyed while a create that names it executes
-	// (VUID-vkDestroyShaderModule-module-00697), so VK_HW::DestroyShaderModule
-	// defers the destroy while this is non-zero and flushes it at the next safe
-	// point.
-	u32 BuildsInFlight() const { return m_builds_in_flight.load(std::memory_order_acquire); }
+	// Exclusive side of the build gate. A pipeline create (GetGraphics /
+	// GetCompute, from the module-identity read through the driver call) runs
+	// WITHOUT m_guard and holds the shared side, because a VkShaderModule may
+	// not be destroyed while a create that names it executes
+	// (VUID-vkDestroyShaderModule-module-00697). With wait, the returned lock
+	// owns the gate once every create in flight has returned; without it,
+	// owns_lock() is false while one runs and the caller retries at its next
+	// safe point. VK_HW::FlushRetiredShaderModules is the only caller.
+	std::unique_lock<std::shared_mutex> LockBuildGate(bool wait);
 
 	// Descriptor set layout for one constant table, wrapped in a pipeline
 	// layout. The per-draw set (see vkConstantTable.h, R5_SET_*) is
@@ -501,9 +503,9 @@ public:
 	// reset) and by CRender::PrewarmPipelines' caller once the warm-up is done.
 	void SaveDiskCache();
 
-	u32 builds = 0;
-	u32 hits = 0;
-	u32 failures = 0;
+	std::atomic<u32> builds{0};
+	std::atomic<u32> hits{0};
+	std::atomic<u32> failures{0};
 	//	Every GetGraphics call whose initial cache lookup did not find the key
 	//	assigned to it, counted here before the build attempt. This counts
 	//	miss EVENTS, not distinct keys: two threads racing the same key each
@@ -524,7 +526,7 @@ public:
 	//	duplicate. Not exposed through GetStats - read directly, same
 	//	convention as builds/hits/failures already are (r5_loader.cpp,
 	//	r5.cpp, r5_stubs.cpp).
-	u32 misses = 0;
+	std::atomic<u32> misses{0};
 
 	//	-dxdebug build-time census ('VK pso builds:'), drained by the stats
 	//	window. One sample per GetGraphics/GetCompute call that misses AND
@@ -682,13 +684,13 @@ private:
 	//	key is not re-inserted by a build that ran across the purge: GetGraphics
 	//	checks BuildStillValid before CacheInsert and destroys that pipeline.
 	xr_unordered_map<u64, xr_vector<VK_PipelineKey>> m_keys_by_module;
-	xr_unordered_map<u64, Entry> m_compute_cache; // key: module uid (r5_compute_cache_id)
+	xr_unordered_map<u64, Entry> m_compute_cache; // key: module uid (VK_HW::ModuleUid, never 0)
 	//	Pipelines of purged modules, destroyed by Invalidate() (device idle).
 	xr_vector<VkPipeline> m_retired_pipelines;
 	//	See PurgeEpoch(). Written under m_guard, read lock-free on the draw path.
 	std::atomic<u64> m_purge_epoch{0};
-	//	See BuildsInFlight(). Only touched through BuildScope.
-	std::atomic<u32> m_builds_in_flight{0};
+	//	See LockBuildGate(). Shared-held by BuildScope for one create.
+	std::shared_mutex m_build_gate;
 	//	Bumped (under m_guard) only by Invalidate/Destroy: unlike m_purge_epoch it
 	//	says "m_layouts was cleared", which is what makes a build that straddled
 	//	it unpublishable (its Entry would point into the cleared layout table).
@@ -700,12 +702,13 @@ private:
 	//	and read under m_guard only.
 	enum { k_recent_purges = 64 };
 	u64 m_recent_purges[k_recent_purges] = {};
-	//	RAII increment of m_builds_in_flight around one driver create call.
+	//	Shared hold on m_build_gate for one create: from the module-identity
+	//	read through the driver call. The exclusive side never waits on a
+	//	create except at device teardown, so this never waits for long.
 	struct BuildScope
 	{
-		std::atomic<u32>& counter;
-		explicit BuildScope(std::atomic<u32>& c) : counter(c) { counter.fetch_add(1, std::memory_order_acq_rel); }
-		~BuildScope() { counter.fetch_sub(1, std::memory_order_acq_rel); }
+		std::shared_lock<std::shared_mutex> hold;
+		explicit BuildScope(std::shared_mutex& gate) : hold(gate) {}
 		BuildScope(const BuildScope&) = delete;
 		BuildScope& operator=(const BuildScope&) = delete;
 	};

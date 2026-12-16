@@ -244,18 +244,6 @@ static u64 r5_ctable_generation(const R_constant_table* t)
 	return h;
 }
 
-// Compute cache identity: the module's monotonic uid. A handle that has no
-// record (never made by CreateShaderModule, or already forgotten) falls back to
-// the handle value tagged with the top bit, which no uid can carry, so unknown
-// modules stay distinct from each other and from every uid. 0 only for null.
-static u64 r5_compute_cache_id(VkShaderModule cs)
-{
-	const u64 uid = HWVK.ModuleUid(cs);
-	if (uid || VK_NULL_HANDLE == cs)
-		return uid;
-	return u64(uintptr_t(cs)) | (1ull << 63);
-}
-
 // ---------------------------------------------------------------------------
 // Descriptor set layout
 // ---------------------------------------------------------------------------
@@ -763,6 +751,15 @@ VkPipeline VK_PipelineManager::Build(const VK_PipelineKey& key, const VK_Pipelin
 				    info.debug_name ? info.debug_name : "?");
 			++HWVK.vertex_input_gaps;
 		}
+	}
+	else if (info.vs_inputs && !info.d3d_elements)
+	{
+		//	The VS reads vertex inputs and the draw names no declaration to feed
+		//	them: every Location needs an attribute (VUID-07904) and there is none
+		//	to describe them with. Refuse, as for an unbuildable layout above.
+		r5_note_hard_failure("VK pipeline: vertex inputs without a vertex declaration");
+		++HWVK.vertex_input_gaps;
+		return VK_NULL_HANDLE;
 	}
 	else
 	{
@@ -1317,20 +1314,35 @@ void VK_PipelineManager::NoteBuildTime(u64 t0_qpc, LPCSTR vs_name, LPCSTR ps_nam
 		build_other_count.fetch_add(1, std::memory_order_relaxed);
 }
 
+std::unique_lock<std::shared_mutex> VK_PipelineManager::LockBuildGate(bool wait)
+{
+	std::unique_lock<std::shared_mutex> gate(m_build_gate, std::defer_lock);
+	if (wait)
+		gate.lock();
+	else
+		gate.try_lock();
+	return gate;
+}
+
 VK_PipelineManager::Entry VK_PipelineManager::GetCompute(VkShaderModule cs, const R_constant_table* ctable)
 {
-	//	Entered BEFORE the module identity is read: VK_HW::DestroyShaderModule
-	//	defers only while a scope is live, so a destroy that lands between the
-	//	uid lookup and the build can no longer free the module under it.
-	BuildScope build_scope(m_builds_in_flight);
-	const u64 cs_id = r5_compute_cache_id(cs);
+	//	Entered BEFORE the module identity is read: a module destroy cannot take
+	//	the build gate while this shared hold is live, so the module outlives
+	//	the driver create below.
+	BuildScope build_scope(m_build_gate);
+	//	A null or destroyed module has no identity to key on (uid 0). Nothing
+	//	may build against it, so the caller gets the same null Entry as a
+	//	backoff miss.
+	const u64 cs_id = HWVK.ModuleUid(cs);
+	if (0 == cs_id)
+		return Entry();
 	u64 purge_epoch0 = 0, reset_epoch0 = 0;
 	{
 		xrCriticalSectionGuard guard(m_guard);
 		auto it = m_compute_cache.find(cs_id);
 		if (it != m_compute_cache.end())
 		{
-			++hits;
+			hits.fetch_add(1, std::memory_order_relaxed);
 			return it->second;
 		}
 		if (m_oom_retry_after_ms && ::GetTickCount64() < m_oom_retry_after_ms)
@@ -1338,8 +1350,8 @@ VK_PipelineManager::Entry VK_PipelineManager::GetCompute(VkShaderModule cs, cons
 		purge_epoch0 = m_purge_epoch.load(std::memory_order_relaxed);
 		reset_epoch0 = m_reset_epoch.load(std::memory_order_relaxed);
 	}
-	//	Lock-free build ahead; build_scope (top of function) keeps
-	//	VK_HW::DestroyShaderModule deferring.
+	//	Lock-free build ahead; build_scope (top of function) keeps the module
+	//	alive through it.
 
 	//	Same warm-start and same layout cache as GetGraphics - one
 	//	one VkPipelineCache and one m_layouts table serve both stages.
@@ -1353,7 +1365,7 @@ VK_PipelineManager::Entry VK_PipelineManager::GetCompute(VkShaderModule cs, cons
 	if (!le || VK_NULL_HANDLE == le->sig->pipeline_layout)
 	{
 		xrCriticalSectionGuard guard(m_guard);
-		++failures;
+		failures.fetch_add(1, std::memory_order_relaxed);
 		m_compute_cache[cs_id] = entry;
 		return entry;
 	}
@@ -1372,7 +1384,7 @@ VK_PipelineManager::Entry VK_PipelineManager::GetCompute(VkShaderModule cs, cons
 	{
 		if (entry.pipeline)
 			vkDestroyPipeline(HWVK.device, entry.pipeline, nullptr);
-		++hits;
+		hits.fetch_add(1, std::memory_order_relaxed);
 		return existing->second;
 	}
 
@@ -1392,15 +1404,15 @@ VK_PipelineManager::Entry VK_PipelineManager::GetCompute(VkShaderModule cs, cons
 	//	cached, so the next miss retries once the backoff has passed.
 	if (!entry.pipeline && r5_pso_failure_is_transient(build_result))
 	{
-		++failures;
+		failures.fetch_add(1, std::memory_order_relaxed);
 		m_oom_retry_after_ms = ::GetTickCount64() + k_pso_oom_backoff_ms;
 		return entry;
 	}
 
 	if (entry.pipeline)
-		++builds;
+		builds.fetch_add(1, std::memory_order_relaxed);
 	else
-		++failures;
+		failures.fetch_add(1, std::memory_order_relaxed);
 
 	m_compute_cache[cs_id] = entry;
 	return entry;
@@ -1417,9 +1429,10 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 	VK_PipelineKey key = caller_key;
 	//	Entered BEFORE ModuleUids and held through the driver create call, so no
 	//	module the key names is destroyed under it
-	//	(VUID-vkDestroyShaderModule-module-00697): either the destroy sees the
-	//	scope and defers, or it already dropped the record and the uid reads 0.
-	BuildScope build_scope(m_builds_in_flight);
+	//	(VUID-vkDestroyShaderModule-module-00697): a destroy that runs meanwhile
+	//	cannot take the gate, so it stays queued; or it already dropped the
+	//	record and the uid reads 0.
+	BuildScope build_scope(m_build_gate);
 	{
 		const VkShaderModule mods[5] = {key.vs, key.ps, key.gs, key.hs, key.ds};
 		u64 ids[5];
@@ -1429,6 +1442,15 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 		key.gs_id = ids[2];
 		key.hs_id = ids[3];
 		key.ds_id = ids[4];
+		//	A module that is present but has no identity was destroyed (or never
+		//	made by CreateShaderModule). Its uid would be 0 and the pipeline would
+		//	be keyed on nothing: refuse the build, as for a missing VS.
+		for (u32 i = 0; i < 5; ++i)
+			if (VK_NULL_HANDLE != mods[i] && 0 == ids[i])
+			{
+				r5_note_hard_failure("VK pipeline: shader module without identity (destroyed)");
+				return Entry();
+			}
 	}
 
 	{
@@ -1436,7 +1458,7 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 		auto it = m_cache.find(key);
 		if (it != m_cache.end())
 		{
-			++hits;
+			hits.fetch_add(1, std::memory_order_relaxed);
 			return it->second;
 		}
 
@@ -1446,7 +1468,7 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 		//	Counted here, under the same lock as the hit above and before the
 		//	unlocked build below - see the member's own comment (vkPipeline.h)
 		//	for what the gap between this and builds+failures means.
-		++misses;
+		misses.fetch_add(1, std::memory_order_relaxed);
 		purge_epoch0 = m_purge_epoch.load(std::memory_order_relaxed);
 		reset_epoch0 = m_reset_epoch.load(std::memory_order_relaxed);
 	}
@@ -1468,7 +1490,7 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 	if (!le || VK_NULL_HANDLE == le->sig->pipeline_layout)
 	{
 		xrCriticalSectionGuard guard(m_guard);
-		++failures;
+		failures.fetch_add(1, std::memory_order_relaxed);
 		CacheInsert(key, entry);
 		return entry;
 	}
@@ -1488,7 +1510,7 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 	{
 		if (entry.pipeline)
 			vkDestroyPipeline(HWVK.device, entry.pipeline, nullptr);
-		++hits;
+		hits.fetch_add(1, std::memory_order_relaxed);
 		return existing->second;
 	}
 
@@ -1511,15 +1533,15 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 	//	cached, so the next miss retries once the backoff has passed.
 	if (!entry.pipeline && r5_pso_failure_is_transient(build_result))
 	{
-		++failures;
+		failures.fetch_add(1, std::memory_order_relaxed);
 		m_oom_retry_after_ms = ::GetTickCount64() + k_pso_oom_backoff_ms;
 		return entry;
 	}
 
 	if (entry.pipeline)
-		++builds;
+		builds.fetch_add(1, std::memory_order_relaxed);
 	else
-		++failures;
+		failures.fetch_add(1, std::memory_order_relaxed);
 
 	CacheInsert(key, entry);
 	return entry;

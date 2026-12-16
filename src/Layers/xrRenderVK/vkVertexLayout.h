@@ -14,13 +14,15 @@ public:
     //   Ok               every input the VS declares was fed.
     //   MissingOptional  the pipeline is still valid Vulkan, but a VS input is
     //                    unfed (or reflection/declaration is empty on one side):
-    //                    R4 tolerates the same. Each unfed input is still given a
-    //                    placeholder attribute (one 32-bit component of its base
-    //                    type, offset 0 of a stream the declaration uses with a
-    //                    stride of at least 4 bytes): Vulkan rejects a pipeline
-    //                    whose VS has a Location with no attribute description
-    //                    (VUID-VkGraphicsPipelineCreateInfo-Input-07904). The input
-    //                    then reads that stream's data, not its own. Logged.
+    //                    R4 tolerates the same. Without vertexAttributeRobustness
+    //                    each unfed input gets a placeholder attribute (one 32-bit
+    //                    component of its base type, offset 0 of stream 0, the
+    //                    only stream the draw is guaranteed to bind): Vulkan
+    //                    rejects a pipeline whose VS has a Location with no
+    //                    attribute description (VUID-VkGraphicsPipelineCreateInfo-
+    //                    Input-07904). The input then reads stream 0's data, not
+    //                    its own. With vertexAttributeRobustness no placeholder is
+    //                    added and the input reads (0,0,0,1), as in D3D11. Logged.
     //   HardIncompatible a fed attribute would be invalid or wrong in a way no
     //                    pipeline can be built around - an unmapped declaration
     //                    type, a float/int base-type mismatch with the shader
@@ -64,6 +66,18 @@ public:
         xr_vector<VkVertexInputAttributeDescription>& out_attribs,
         //	Named only so a failure can say which shader it was.
         LPCSTR debug_name = nullptr);
+
+    // Log-free predicates over the element -> input match BuildEx makes, for
+    // callers that must decide without building or logging (the pre-warm walk,
+    // r5_loader.cpp). They share BuildEx's tables, so they cannot drift from it.
+    //   DeclContradictsVS  an element BuildEx refuses outright: an unmapped
+    //                      declaration type, or an int/float mismatch with the
+    //                      input it feeds. TRUE means the pairing is a
+    //                      cross-product artefact that no correct draw uses.
+    //   FirstUnfedInput    the first VS input no element feeds, nullptr when
+    //                      every input is fed. Names the content behind a gap.
+    static bool DeclContradictsVS(const xr_vector<VK_VertexInput>& vs_inputs, const D3DVERTEXELEMENT9* els);
+    static const VK_VertexInput* FirstUnfedInput(const xr_vector<VK_VertexInput>& vs_inputs, const D3DVERTEXELEMENT9* els);
 
     // Reflected VS inputs, built-ins excluded, semantics copied.
     static void CollectInputs(const SpvReflectShaderModule& vs_module,

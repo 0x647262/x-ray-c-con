@@ -45,6 +45,18 @@ bool VK_SamplerCache::SetMipLodBias(float bias)
 	return true;
 }
 
+u32 VK_SamplerCache::GetMaxAnisotropy() const
+{
+	xrCriticalSectionGuard guard(m_guard);
+	return m_maxAnisotropy;
+}
+
+float VK_SamplerCache::GetMipLodBias() const
+{
+	xrCriticalSectionGuard guard(m_guard);
+	return m_mipLodBias;
+}
+
 // D3D11_FILTER enum values (minimal subset we need)
 enum
 {
@@ -322,7 +334,7 @@ void VK_SamplerCache::ReapCanonLocked(BOOL force)
     for (u32 i = 0; i < m_canon_retired.size();)
     {
         const RetiredSet& r = m_canon_retired[i];
-        if (force || r.epoch != FrameLoopVK.timeline_epoch || r.timeline_value <= completed)
+        if (force || r.epoch != FrameLoopVK.timeline_epoch.load(std::memory_order_acquire) || r.timeline_value <= completed)
         {
             vkFreeDescriptorSets(HWVK.device, r.pool, 1, &r.set);
             m_canon_retired[i] = m_canon_retired.back();
@@ -343,7 +355,7 @@ void VK_SamplerCache::RetireCurrentCanonLocked()
     r.set = m_canon_set;
     r.pool = m_canon_set_pool;
     r.timeline_value = FrameLoopVK.timeline_next + 1;
-    r.epoch = FrameLoopVK.timeline_epoch;
+    r.epoch = FrameLoopVK.timeline_epoch.load(std::memory_order_acquire);
     m_canon_retired.push_back(r);
     m_canon_set = VK_NULL_HANDLE;
     m_canon_set_pool = VK_NULL_HANDLE;
@@ -644,7 +656,7 @@ void VK_SamplerCache::RetireSuperseded(const VkSampler* samplers, u32 count)
             Retired r;
             r.sampler = m_cache[j].sampler;
             r.timeline_value = value;
-            r.epoch = FrameLoopVK.timeline_epoch;
+            r.epoch = FrameLoopVK.timeline_epoch.load(std::memory_order_acquire);
             m_retired.push_back(r);
             m_cache[j] = m_cache.back();
             m_cache.pop_back();
@@ -671,7 +683,7 @@ void VK_SamplerCache::CollectGarbage(BOOL force)
         vkGetSemaphoreCounterValue(HWVK.device, FrameLoopVK.timeline, &completed);
     for (u32 i = 0; i < m_retired.size();)
     {
-        if (force || m_retired[i].epoch != FrameLoopVK.timeline_epoch || m_retired[i].timeline_value <= completed)
+        if (force || m_retired[i].epoch != FrameLoopVK.timeline_epoch.load(std::memory_order_acquire) || m_retired[i].timeline_value <= completed)
         {
             vkDestroySampler(HWVK.device, m_retired[i].sampler, nullptr);
             m_retired[i] = m_retired.back();
