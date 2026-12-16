@@ -489,6 +489,10 @@ public:
 	//	the family D3DDECLTYPE_UDEC3 / DEC3N elements fetch (VUID-00623). Off
 	//	means those elements are refused as unmapped (vkVertexLayout.cpp).
 	BOOL has_vertex_fetch_a2b10g10r10 = FALSE;
+	//	A2B10G10R10_SINT vertex fetch, probed apart from UINT/SNORM above: it is
+	//	only reached by the signedness coercion (VUID-00623) and is often absent
+	//	on AMD/Intel where UDEC3/DEC3N themselves are fine.
+	BOOL has_vertex_fetch_a2b10g10r10_sint = FALSE;
 	//	VK_EXT_vertex_attribute_robustness with vertexAttributeRobustness
 	//	enabled: a VS input with no attribute description reads (0,0,0,1), so
 	//	VK_VertexLayout adds no placeholder attribute (vkVertexLayout.h).
