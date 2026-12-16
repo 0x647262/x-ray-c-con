@@ -375,7 +375,8 @@ namespace
 		CMD4(CCC_R5IntNoSave, "r__vk_smap_dyn_apply", &r__vk_smap_dyn_apply, 0, 2);
 		CMD4(CCC_R5IntNoSave, "r__vk_shadow_mdi", &r__vk_shadow_mdi, 0, 2);
 		CMD4(CCC_R5IntNoSave, "r__vk_shadow_mdi_indirect", &r__vk_shadow_mdi_indirect, 0, 1);
-		//	S2.5 developer gate of the shader bus object masks (r5_bus_mask.h), until the engine switch lands.
+		//	Developer override of the shader bus object masks (r5_bus_mask.h): 0 follows the shader
+		//	bus, 1 off, 2 on with every dynamic object tagged.
 		CMD4(CCC_R5IntNoSave, "r__vk_bus_mask_dev", &r__vk_bus_mask_dev, 0, 2);
 	}
 

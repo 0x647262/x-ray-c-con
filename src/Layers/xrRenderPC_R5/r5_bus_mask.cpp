@@ -204,6 +204,7 @@ struct mask_state
 	// -1 unknown, 0 the device cannot blend into R32_SFLOAT, 1 it can
 	int blend_ok = -1;
 	bool clear_failed_logged = false;
+	bool msaa_logged = false;
 	u32 log_signature = 0;
 
 	xr_map<derived_key, UniqueVkState> derived;
@@ -944,7 +945,11 @@ void r5_bus_mask_release()
 
 void r5_bus_mask_update()
 {
-	if (!r__vk_bus_mask_dev)
+	// the shader bus says whether masks exist (OnDeviceCreate enabled them when the device can
+	// blend into R32_SFLOAT); the cvar overrides it for testing: 1 off, 2 on with every dynamic
+	// object tagged
+	const bool force = r__vk_bus_mask_dev >= 2;
+	if (r__vk_bus_mask_dev == 1 || !(force || ShaderBus::mask_enabled()))
 	{
 		if (g.active)
 			teardown(true);
@@ -970,7 +975,6 @@ void r5_bus_mask_update()
 		g.epoch = epoch;
 	}
 
-	const bool force = r__vk_bus_mask_dev >= 2;
 	const bool hud = force || ShaderBus::declared(g.lane_hud);
 	// an engine target exists only while a compiled pass samples its texture
 	const bool ids = ShaderBus::samples_object_ids();
@@ -979,8 +983,16 @@ void r5_bus_mask_update()
 	u32 layer = 0, hidden = 0, forward = 0;
 	const u32 world = force ? (1u << ShaderBus::mask_first_bit) : ShaderBus::mask_live_bits(&layer, &hidden, &forward);
 
-	// the device must blend into R32_SFLOAT, the mask writes through a blend factor
+	// the mask targets need MSAA off (R4's refusal, logged once)
 	bool held = hud || world != 0;
+	if (held && !force && !ShaderBus::mask_drawable())
+	{
+		if (!g.msaa_logged)
+			Msg("! [SHADER-BUS] mask target refused, it needs MSAA off");
+		g.msaa_logged = true;
+		held = false;
+	}
+	// the device must blend into R32_SFLOAT, the mask writes through a blend factor
 	if (held && g.blend_ok < 0)
 	{
 		g.blend_ok = RenderTargetsVK.SupportsColorBlend(VK_FORMAT_R32_SFLOAT) ? 1 : 0;

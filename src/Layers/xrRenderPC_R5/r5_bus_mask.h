@@ -19,10 +19,12 @@
 //  - Every live target is cleared once per frame, before the first draw into any of them; a
 //    target nothing drew into is cleared at r5_bus_mask_flush.
 //
-// Gated for now on the developer cvar r__vk_bus_mask_dev (0 off, 1 live mask bits and the HUD
-// lane of the shader bus, 2 additionally tags every dynamic object with the first mod bit, to
-// see the targets before ShaderBus::enable_mask is called). With the cvar 0 a frame costs one
-// branch per hook and nothing is created.
+// Runs while the shader bus has masks (ShaderBus::mask_enabled and mask_drawable, which
+// OnDeviceCreate turns on when the device can blend into R32_SFLOAT). The developer cvar
+// r__vk_bus_mask_dev overrides that for testing: 0 follows the shader bus, 1 turns the masks off,
+// 2 turns them on and tags every dynamic object with the first mod bit. With no mask bit live and
+// the HUD lane undeclared a frame creates nothing: a few shader bus queries at Begin and one
+// branch per hook.
 #pragma once
 
 class IRenderable;

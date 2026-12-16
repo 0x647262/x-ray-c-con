@@ -4525,9 +4525,16 @@ public:
 		Device.Statistic->OnDeviceCreate();
 		//	Shader bus: script render targets, pixel and compute passes and buffer lanes run on R5
 		//	(r5_bus_targets.h, r5_bus_passes.h, r5_bus_buffers.h) and so do readbacks
-		//	(r5_bus_readback.h). Masks do not, so enable_mask stays uncalled and scripts that ask
-		//	(masks()) are told no.
+		//	(r5_bus_readback.h), and masks (r5_bus_mask.h): the object masks draw into R32_SFLOAT
+		//	targets through a blend factor, so a device that cannot blend into that format keeps
+		//	enable_mask uncalled and scripts that ask (masks()) are told no. R5 has no MSAA, which the
+		//	mask targets need off.
 		ShaderBus::set_enable_targets(true);
+		if (RenderTargetsVK.SupportsColorBlend(VK_FORMAT_R32_SFLOAT))
+		{
+			ShaderBus::enable_mask();
+			ShaderBus::set_mask_msaa(false);
+		}
 		if (r5_bus_buffers_supported())
 			ShaderBus::enable_buffers();
 		//	enable_gpu_lanes is what advertises readbacks (set_readback) and lets a script register a
