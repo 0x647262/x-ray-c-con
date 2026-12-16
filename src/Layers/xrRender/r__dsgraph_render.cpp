@@ -9,6 +9,7 @@
 
 #include "FBasicVisual.h"
 #include "CHudInitializer.h"
+#include "CCustomFOVInitializer.h"
 
 #include "fhierrarhyvisual.h"
 #include "SkeletonCustom.h"
@@ -54,40 +55,6 @@ ICF bool R4FullDetailRejectSpatial(ISpatial* spatial, bool normalPhase)
 ICF float calcLOD(float ssa/*fDistSq*/, float R)
 {
 	return _sqrt(clampr((ssa - r_ssaGLOD_end) / (r_ssaGLOD_start - r_ssaGLOD_end), 0.f, 1.f));
-}
-
-namespace
-{
-class CCustomFOVInitializer
-{
-	bool enabled;
-	bool near_depth;
-	Fmatrix saved_project;
-	Fmatrix saved_full;
-
-public:
-	explicit CCustomFOVInitializer(float fov, bool adjust_depth = false)
-		: enabled(fov != 0.f), near_depth(adjust_depth)
-	{
-		if (!enabled) return;
-		saved_project = RCache.get_xform_project();
-		saved_full = Device.mFullTransform;
-		Fmatrix project;
-		project.build_projection(deg2rad(fov), Device.fASPECT, R_VIEWPORT_NEAR,
-			g_pGamePersistent->Environment().CurrentEnv->far_plane);
-		if (near_depth) RImplementation.rmNear();
-		Device.mFullTransform.mul(project, Device.mView);
-		RCache.set_xform_project(project);
-	}
-
-	~CCustomFOVInitializer()
-	{
-		if (!enabled) return;
-		if (near_depth) RImplementation.rmNormal();
-		Device.mFullTransform = saved_full;
-		RCache.set_xform_project(saved_project);
-	}
-};
 }
 
 template<typename T, bool Reverse, bool BusMask>
