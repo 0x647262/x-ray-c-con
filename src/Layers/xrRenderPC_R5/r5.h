@@ -354,7 +354,7 @@ struct R5_ShaderOptions
 	// never emitted as preprocessor defines - see the SSFX_* values instead.
 	u32 ssfx_core = 0, ssfx_rain = 0, ssfx_blood = 0, ssfx_branches = 0;
 	u32 ssfx_hud_raindrops = 0, ssfx_ssr = 0, ssfx_terrain = 0, ssfx_volumetric = 0;
-	u32 ssfx_water = 0, ssfx_ao = 0, ssfx_il = 0, ssfx_sss = 0, ssfx_bloom = 0;
+	u32 ssfx_water = 0, ssfx_ice = 0, ssfx_ao = 0, ssfx_il = 0, ssfx_sss = 0, ssfx_bloom = 0;
 	u32 ssfx_taa = 0, ssfx_fog = 0, ssfx_motionblur = 0, ssfx_motionvectors = 0;
 	u32 ssfx_glass = 0;
 
@@ -3450,7 +3450,17 @@ public:
 	                        BOOL& out_any_casters, BOOL& out_transluent);
 
 	void render_scene_distort();
-	void render_scene_water();
+	//	ice: R4's Winter pack path (o.ssfx_ice): the collected water surfaces
+	//	drawn with s_ssfx_ice inside the G-buffer scope at the end of Part 0 and
+	//	dropped from the queue, so the later forward water slot, the water SSR
+	//	blur and the waves pass have nothing left to draw. Default: the ordinary
+	//	post-composite water slot.
+	void render_scene_water(bool ice = false);
+	//	o.ssfx_ice and the s_ssfx_ice material actually resolved. The Winter
+	//	path is only taken when both hold, so a pack whose ssfx_ice.ps is present
+	//	but whose ssfx_ice.s failed to load keeps drawing water the ordinary way
+	//	instead of losing it.
+	bool ssfx_ice_on() const;
 	void render_scene_emissive();
 	void render_scene_forward();
 	//	3DSS types 1/2 (back/zwrite lens), drained at the R5P_hud call site

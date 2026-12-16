@@ -3077,6 +3077,8 @@ void CRenderTarget::Destroy()
 	//	"keep each visual's own element".
 	s_ssfx_water.destroy();
 	m_ssfxwater_final_tried = FALSE;
+	s_ssfx_ice.destroy();
+	m_ssfx_ice_tried = FALSE;
 	for (ref_shader& variant : s_ui_icons)
 		variant.destroy();
 	m_ui_icons_tried = FALSE;
@@ -17734,6 +17736,88 @@ BOOL CRenderTarget::ssfxwater_final_init()
 
 	VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK ssfx_water: ready");
 	return TRUE;
+}
+
+//	See s_ssfx_ice's own header declaration (r5_rendertarget.h). Same two probes as
+//	ssfxwater_final_init and for the same reason (a missing or unloadable script would
+//	make CResourceManager::Create hand back stub_default and the water would draw with
+//	the stub): r3\ssfx_ice.s on disk AND "ssfx_ice" in the loaded script library. Either
+//	miss leaves s_ssfx_ice null, which CRender::ssfx_ice_on() reads as "ordinary water".
+BOOL CRenderTarget::ssfx_ice_init()
+{
+	string_path fn;
+	if (!FS.exist(fn, "$game_shaders$", "r3\\ssfx_ice", ".s"))
+	{
+		VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK ssfx_ice: r3\\ssfx_ice.s not in this install, water keeps the ordinary path");
+		s_ssfx_ice.destroy();
+		return FALSE;
+	}
+
+	if (!DEV->_lua_HasShader("ssfx_ice"))
+	{
+		VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK ssfx_ice: r3\\ssfx_ice.s present but 'ssfx_ice' is not in the shader script library (script failed to load), water keeps the ordinary path");
+		s_ssfx_ice.destroy();
+		return FALSE;
+	}
+
+	s_ssfx_ice.create("ssfx_ice");
+	if (!s_ssfx_ice._get() || !s_ssfx_ice->E[0]._get() || s_ssfx_ice->E[0]->passes.empty())
+	{
+		VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK ssfx_ice: 'ssfx_ice' shader resolved no usable element, water keeps the ordinary path");
+		s_ssfx_ice.destroy();
+		return FALSE;
+	}
+
+	VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK ssfx_ice: ready");
+	return TRUE;
+}
+
+void CRenderTarget::ssfx_ice_ensure()
+{
+	if (!RImplementation.o.ssfx_ice || m_ssfx_ice_tried)
+		return;
+	m_ssfx_ice_tried = TRUE;
+	ssfx_ice_init();
+}
+
+BOOL CRenderTarget::ssfx_ice_snapshot()
+{
+	if (!Valid() || !FrameLoopVK.m_frame_valid || !rt_Color || !rt_Position || !rt_Heat || !rt_MotionVectors ||
+	    !rt_Depth || !rt_ssfx_temp || !rt_ssfx_accum)
+		return FALSE;
+	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
+	if (VK_NULL_HANDLE == cmd)
+		return FALSE;
+
+	//	CopyColor is legal mid-G-buffer once the scope is closed; it declines (format or extent
+	//	mismatch, MSAA) with nothing recorded, which leaves the previous frame's content in the
+	//	destination - said once, because the ice shader then fades against stale data.
+	RenderScopeVK.End(cmd);
+	const BOOL color_copied =
+	    RenderTargetsVK.CopyColor(cmd, (VkImageView)rt_Color->pRT, (VkImageView)rt_ssfx_temp->pRT);
+	const BOOL pos_copied =
+	    RenderTargetsVK.CopyColor(cmd, (VkImageView)rt_Position->pRT, (VkImageView)rt_ssfx_accum->pRT);
+	static bool s_ice_copy_declined_logged = false;
+	if (!(color_copied && pos_copied) && !s_ice_copy_declined_logged)
+	{
+		s_ice_copy_declined_logged = true;
+		VkLog(ELogCategory::Resource, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+		    "VK ssfx_ice: scene copy declined (colour %u, position %u), the ice water reads stale scene data",
+		    u32(color_copied), u32(pos_copied));
+	}
+
+	//	Reopen the SAME G-buffer set phase_scene_begin established, LOAD not CLEAR, so what the
+	//	scope held survives into the water draw; invalidate_RT is load-bearing for the reason
+	//	gbuffer_prehud_snapshot documents (the raw End bypassed RCache, so an unchanged staged
+	//	set would otherwise never reopen).
+	RCache.invalidate_RT();
+	RCache.set_RT(rt_Position->pRT, 0);
+	RCache.set_RT(rt_Color->pRT, 1);
+	RCache.set_RT(rt_Heat->pRT, 2);
+	RCache.set_RT(rt_MotionVectors->pRT, 3);
+	RCache.set_ZB(rt_Depth->pZRT);
+	RCache.set_RT_apply();
+	return color_copied && pos_copied;
 }
 
 static bool r5_ui_icons_variant_usable(const ref_shader& shader)

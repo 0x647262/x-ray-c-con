@@ -466,6 +466,9 @@ void r5_setup_shader_options()
 	o.ssfx_terrain = FS.exist(fn, "$game_shaders$", "r3\\deffer_terrain_high_flat_d", ".ps") ? 1 : 0;
 	o.ssfx_volumetric = FS.exist(fn, "$game_shaders$", "r3\\ssfx_volumetric_blur", ".ps") ? 1 : 0;
 	o.ssfx_water = FS.exist(fn, "$game_shaders$", "r3\\ssfx_water", ".ps") ? 1 : 0;
+	//	The Winter pack's ice water (r4.cpp: same probe). Absent from stock SSS and
+	//	from every pack in the deployed GAMMA set; 0 changes nothing.
+	o.ssfx_ice = FS.exist(fn, "$game_shaders$", "r3\\ssfx_ice", ".ps") ? 1 : 0;
 	o.ssfx_ao = FS.exist(fn, "$game_shaders$", "r3\\ssfx_ao", ".ps") ? 1 : 0;
 	o.ssfx_il = FS.exist(fn, "$game_shaders$", "r3\\ssfx_il", ".ps") ? 1 : 0;
 	o.ssfx_sss = FS.exist(fn, "$game_shaders$", "r3\\ssfx_sss", ".ps") ? 1 : 0;
@@ -495,9 +498,9 @@ void r5_setup_shader_options()
 	//	would therefore change tree shading without changing any shader file,
 	//	and nothing in either log could currently show it.
 	VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-	    "VK: SSFX core %u rain %u ssr %u water %u ao %u il %u sss %u bloom %u taa %u fog %u glass %u mvec %u "
+	    "VK: SSFX core %u rain %u ssr %u water %u ice %u ao %u il %u sss %u bloom %u taa %u fog %u glass %u mvec %u "
 	    "branches %u blood %u",
-	    o.ssfx_core, o.ssfx_rain, o.ssfx_ssr, o.ssfx_water, o.ssfx_ao, o.ssfx_il,
+	    o.ssfx_core, o.ssfx_rain, o.ssfx_ssr, o.ssfx_water, o.ssfx_ice, o.ssfx_ao, o.ssfx_il,
 	    o.ssfx_sss, o.ssfx_bloom, o.ssfx_taa, o.ssfx_fog, o.ssfx_glass, o.ssfx_motionvectors,
 	    o.ssfx_branches, o.ssfx_blood);
 	//	VendorPolicy capture gate, R5's half. The line above dumps the resolved

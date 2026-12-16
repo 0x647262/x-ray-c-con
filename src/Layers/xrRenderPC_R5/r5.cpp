@@ -7947,7 +7947,12 @@ void CRender::render_scene_distort()
 //	names the water-SSR reflection, the wave height map and the perlin/
 //	caustics set, which is why the producer passes' output only reaches the
 //	screen through it.
-void CRender::render_scene_water()
+bool CRender::ssfx_ice_on() const
+{
+	return o.ssfx_ice && Target && Target->s_ssfx_ice._get();
+}
+
+void CRender::render_scene_water(bool ice)
 {
 	PROF_EVENT("render_scene_water");
 	RCache.set_xform_world(Fidentity);
@@ -7961,7 +7966,14 @@ void CRender::render_scene_water()
 	//	own gate below), so an install without the module never reaches the
 	//	loop at all.
 	ShaderElement* ssfx_e = nullptr;
-	if (o.ssfx_water && !m_water.empty())
+	if (ice)
+	{
+		//	R4's r_dsgraph_render_water: `if (!o.ssfx_ice) s_ssfx_water else s_ssfx_ice`. The
+		//	caller only asks for the ice drain when ssfx_ice_on(), so the element resolves.
+		if (Target->s_ssfx_ice._get())
+			ssfx_e = &*Target->s_ssfx_ice->E[0];
+	}
+	else if (o.ssfx_water && !m_water.empty())
 	{
 		if (!Target->m_ssfxwater_final_tried)
 		{
@@ -7995,6 +8007,10 @@ void CRender::render_scene_water()
 		    r5_vk_demand_flags_for(w.v, e), EVkDemandPath::Water);
 		w.v->Render(1.f);
 	}
+	//	R4's drain ends with mapWater.clear(): after the Part-0 ice draw nothing is left for the
+	//	water SSR, the water blur/waves passes or the forward water slot.
+	if (ice)
+		m_water.clear();
 	RCache.set_xform_world(Fidentity);
 }
 
@@ -9988,7 +10004,7 @@ void CRender::render_scene_flat()
 		//	rendered through water.ps while DX11 drew the same surfaces the normal
 		//	way. That is a divergence, not a configuration difference, and it is
 		//	why VK water read pale and transparent against a correct DX11 frame.
-		if (E->flags.isWater && o.ssfx_water)
+		if (E->flags.isWater && (o.ssfx_water || ssfx_ice_on()))
 		{
 			++water_ssfx;
 			if (is_flora)
@@ -12732,6 +12748,10 @@ void CRender::Render()
 			R5_PHASE(R5P_scene_begin);
 			Target->phase_scene_begin();
 		}
+		//	The Winter ice material decides how the walk routes water, so it is
+		//	resolved before the walk (latched; a no-op without o.ssfx_ice).
+		if (Target)
+			Target->ssfx_ice_ensure();
 		{
 			R5_PHASE(R5P_flat);
 			render_scene_flat();
@@ -12778,6 +12798,21 @@ void CRender::Render()
 		{
 			R5_PHASE(R5P_part_gb);
 			render_scene_particles_gbuffer();
+		}
+
+		//	R4's Part-0 ice block (r4_R_render.cpp: `if (o.ssfx_ice) { CopyResource(
+		//	rt_ssfx_temp <- rt_Color); CopyResource(rt_ssfx_accum <- rt_Position);
+		//	r_dsgraph_render_water(); }`), right after the opaque dynamics and before the
+		//	3DSS depth snapshot: the water is drawn with the ice material into the
+		//	G-buffer, against copies of the scene colour and position it sits in front
+		//	of. Only when the s_ssfx_ice material resolved (ssfx_ice_on); a stock or
+		//	GAMMA install has no ssfx_ice.ps and never gets here. R4 copies every
+		//	frame; the copies only feed the water draw, so a frame without water
+		//	skips them.
+		if (ssfx_ice_on() && Target && !m_water.empty())
+		{
+			Target->ssfx_ice_snapshot();
+			render_scene_water(true);
 		}
 
 		//	4B-HWOCC-2 (r__vk_light_occq 1/2; mode 1 additionally gates, see
@@ -13279,8 +13314,13 @@ void CRender::Render()
 				//	SSS24 rain ripple simulation, R4's slot: right after the water-SSR
 				//	save, before the blur. A no-op without rain or when gated off.
 				r5_ssfx_rain_ripples();
-				Target->phase_ssfx_water_blur();
-				Target->phase_ssfx_water_waves();
+				//	R4 skips the waves phase under o.ssfx_ice ("Disable waves phase"): the
+				//	ice water was already drawn in Part 0 and the queue is empty.
+				if (!ssfx_ice_on())
+				{
+					Target->phase_ssfx_water_blur();
+					Target->phase_ssfx_water_waves();
+				}
 			}
 		}
 

@@ -1350,6 +1350,26 @@ public:
 	BOOL ssfxwater_final_init();
 	BOOL m_ssfxwater_final_tried = FALSE;
 
+	//	R4's s_ssfx_ice (r4_rendertarget.cpp: `if (o.ssfx_ice)
+	//	s_ssfx_ice.create("ssfx_ice")`): the Winter pack's ice material, bound
+	//	for every node of the Part-0 water drain in place of s_ssfx_water.
+	//	Resolved lazily exactly like s_ssfx_water (constant-setup list
+	//	registered after Create(), same two probes: r3\ssfx_ice.s on disk AND
+	//	"ssfx_ice" in the loaded script library), by CRender::Render before the
+	//	scene walk, which needs the answer to route water. Null when either probe
+	//	fails; CRender::ssfx_ice_on() then reads FALSE.
+	ref_shader s_ssfx_ice;
+	BOOL ssfx_ice_init();
+	BOOL m_ssfx_ice_tried = FALSE;
+	//	Resolves once (latched); no-op unless o.ssfx_ice.
+	void ssfx_ice_ensure();
+	//	R4's Part-0 copies before the ice water draw (r4_R_render.cpp):
+	//	rt_Color -> rt_ssfx_temp and rt_Position -> rt_ssfx_accum, the scene
+	//	colour and position the ice shader refracts and fades against. Closes the
+	//	G-buffer scope, copies, and reopens the same four-target set with LOAD,
+	//	like gbuffer_prehud_snapshot. TRUE when both copies were recorded.
+	BOOL ssfx_ice_snapshot();
+
 	//	R4's s_ui_icons[skinning + 1] (r4_rendertarget.cpp): the "ui_icons"
 	//	material built once per skinning mode, because the vertex shader is
 	//	compiled per mode. Resolved on first use for the reason s_ssfx_water
