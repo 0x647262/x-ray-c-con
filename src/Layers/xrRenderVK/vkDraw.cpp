@@ -2576,7 +2576,16 @@ static u32 s_view_cache_audits = 0, s_view_cache_audit_bad = 0;
 //                                         unchanged, so a texture mutated in
 //                                         place (stream/resize keeping the
 //                                         same CTexture object) still
-//                                         invalidates the entry.
+//                                         invalidates the entry. The handle
+//                                         alone is not enough: the allocator
+//                                         may hand a recreated target the
+//                                         VkImage value its predecessor had,
+//                                         so the entry also keeps the
+//                                         texture's vk_view_token(), which
+//                                         every pSurface write (surface_set,
+//                                         hence every render-target
+//                                         recreate) moves even when the
+//                                         handle compares equal.
 //   6. state->samplers[stage][slot]    - the VkSampler each SAMPLER binding
 //      (state == CBackend::state, cast   resolves to. Not re-read at all:
 //      to vkState*)                      `state` is already part of the
@@ -2780,6 +2789,11 @@ struct VK_DescAssemblyCache
 		VkDescriptorType type = VK_DESCRIPTOR_TYPE_MAX_ENUM;
 		CTexture* texture = nullptr;      // raw find_texture() result at build time; SAMPLED_IMAGE only
 		VkImage surface = VK_NULL_HANDLE; // resolved from `texture` at build time; SAMPLED_IMAGE only
+		//	CTexture::vk_view_token() as of this entry's build, read BEFORE the surface
+		//	(texture non-null only). A recycled VkImage value cannot hide a surface write:
+		//	every one moves the token. The token this entry's own view-cache fill produces
+		//	is folded in at build time (assemble), so only a later write mismatches.
+		u32 view_token = 0;
 		BOOL name_fallback = FALSE;       // dependency 8 fired for this entry (slot was null at build; see below)
 		//	r5_resources()->TextureRegistryGen() read BEFORE the name lookup that
 		//	produced `texture`/`surface` (only meaningful when name_fallback). The
@@ -4170,6 +4184,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 				VkImage fp_surface = VK_NULL_HANDLE;
 				bool fp_name_fallback = false;
 				u64 fp_reg_gen = 0;
+				u32 fp_view_token = 0;
 				//	D1 attribution only - see VK_DescAssemblyCache::Entry::
 				//	surface_is_rt/rt_generation_at_build and
 				//	VK_DrawStats::descriptor_full_rebuild_rt_generation. Left
@@ -4208,6 +4223,9 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 					if (!t && 0 == xr_strcmp(s.name.c_str(), "s_tonemap"))
 						t = r5_resources()->FindTexture("$user$tonemap");
 					fp_texture = t;
+					//	Token before the surface read: a surface write landing after it leaves
+					//	the fingerprint behind the live token, so it can only read as stale.
+					fp_view_token = t ? t->vk_view_token() : 0;
 					if (t)
 						MarkUsedThisFrame(t); // evaluated for this draw's descriptors - see vkSH_Texture.h
 					fp_surface = t ? (VkImage)t->surface_get_for_bind() : VK_NULL_HANDLE;
@@ -4323,6 +4341,17 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 						    t->vk_view_publish((ID3DBaseTexture*)fp_surface, u32(resolved_type),
 						                       (u64)(uintptr_t)img.imageView, view_token))
 							++s_view_cache_fills;
+						//	publish moves the token by exactly 2 when it wins the swap, ok or
+						//	not. Fold that in only when nothing else wrote since the build-time
+						//	read (view_token == fp_view_token) and the token is exactly one
+						//	publish ahead; any other write leaves the fingerprint behind, so
+						//	the next draw re-resolves.
+						if (fp_surface && view_token == fp_view_token)
+						{
+							const u32 after = t->vk_view_token();
+							if (after == view_token + 2)
+								fp_view_token = after;
+						}
 					}
 					img.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
@@ -4390,6 +4419,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 					out_entries[out_count].type = type;
 					out_entries[out_count].texture = fp_texture;
 					out_entries[out_count].surface = fp_surface;
+					out_entries[out_count].view_token = fp_view_token;
 					out_entries[out_count].name_fallback = fp_name_fallback;
 					out_entries[out_count].name_fallback_reg_gen = fp_reg_gen;
 					out_entries[out_count].surface_is_rt = fp_surface_is_rt;
@@ -4567,7 +4597,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 			if (!stale && t)
 			{
 				const VkImage new_surface = (VkImage)t->surface_get_for_bind();
-				if (new_surface != e.surface)
+				if (new_surface != e.surface || t->vk_view_token() != e.view_token)
 				{
 					stale = true;
 					//	Proven, not guessed: only call this an RT regeneration
