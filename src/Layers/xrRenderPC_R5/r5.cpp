@@ -10682,6 +10682,16 @@ void CRender::render_scene_particles()
 	//	framerate and read the loading screen's numbers as gameplay.
 }
 
+//	The visual's drawable distortion element (E[4] with bDistort and a built
+//	first pass), or null. A shader scripted with only an l_special function -
+//	particles\xdistort and every other heat-haze effect - has no colour
+//	element at all: this is its entire draw, filed into the distort pass.
+static ShaderElement* r5_drawable_distort_element(const dxRender_Visual* V)
+{
+	ShaderElement* Ed = V->shader->E[4]._get();
+	return (Ed && Ed->flags.bDistort && !Ed->passes.empty() && Ed->passes[0]) ? Ed : nullptr;
+}
+
 //	Routes one particle visual (or one group item) to the scope its element
 //	fits. G-buffer class draws immediately - the caller runs inside the scene
 //	phase, so the G-buffer scope is open. Forward class is stashed for
@@ -10728,8 +10738,7 @@ void CRender::r5_route_particle_item(dxRender_Visual* V, const Fmatrix& xform, c
 	{
 		if (!o.distortion_enabled)
 			return;
-		ShaderElement* Ed = &*V->shader->E[4];
-		if (Ed && Ed->flags.bDistort && !Ed->passes.empty() && Ed->passes[0])
+		if (ShaderElement* Ed = r5_drawable_distort_element(V))
 			m_distort.push_back({V, Ed, xform, m_in_hud, val_pObject, TRUE,
 			                      Device.vCameraPosition.distance_to_sqr(xform.c)});
 	};
@@ -11544,6 +11553,15 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 	//	is the point: every occurrence past the 8-line print budget stays
 	//	attributable by reason and by visual type instead of anonymous.
 	//
+	//	A leaf whose only element is a drawable distortion one (E[4], see
+	//	r5_drawable_distort_element) is not part of this population either:
+	//	it has no colour element by design, is filed into the distort pass at
+	//	classification (r5_route_particle_item, or this function's own push
+	//	above), and R4's insert drops its null colour element silently just
+	//	the same. Counting it flagged every frame of every heat-haze particle
+	//	in view as invisible content; the log's "particle" column was this
+	//	population, not missing shaders.
+	//
 	//	`!smap` is a deliberate exclusion, not an oversight. Under a capture
 	//	rimp_select_sh_dynamic selects E[SE_R2_SHADOW], and a forward-rendered
 	//	material has none: blender_deffer_model.cpp and Blender_Model_EbB.cpp
@@ -11557,7 +11575,8 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 	if (!smap && RenderDebug::Enabled())
 	{
 		const bool no_shader = V->shader == nullptr;
-		const bool no_element = !no_shader && rimp_select_sh_dynamic(V, distSQ) == nullptr;
+		const bool no_element = !no_shader && rimp_select_sh_dynamic(V, distSQ) == nullptr &&
+		    r5_drawable_distort_element(V) == nullptr;
 		if (no_shader || no_element)
 		{
 			if (no_shader)
