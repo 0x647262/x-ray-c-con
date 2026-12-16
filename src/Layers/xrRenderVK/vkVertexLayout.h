@@ -14,7 +14,12 @@ public:
     //   Ok               every input the VS declares was fed.
     //   MissingOptional  the pipeline is still valid Vulkan, but a VS input is
     //                    unfed (or reflection/declaration is empty on one side):
-    //                    R4 tolerates the same, the input reads zero. Logged.
+    //                    R4 tolerates the same. Each unfed input is still given a
+    //                    placeholder attribute (its reflected format, offset 0 of a
+    //                    stream the declaration uses): Vulkan rejects a pipeline
+    //                    whose VS has a Location with no attribute description
+    //                    (VUID-VkGraphicsPipelineCreateInfo-Input-07904). The input
+    //                    then reads that stream's data, not its own. Logged.
     //   HardIncompatible a fed attribute would be invalid or wrong in a way no
     //                    pipeline can be built around - an unmapped declaration
     //                    type, a float/int base-type mismatch with the shader

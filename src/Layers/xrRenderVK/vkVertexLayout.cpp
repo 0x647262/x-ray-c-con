@@ -349,7 +349,8 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
     }
 
     // Every input the VS actually declares must be fed. Unconsumed decl
-    // elements are fine; a consumed-but-unmatched input is not.
+    // elements are fine; a consumed-but-unmatched input is not (it still gets
+    // a placeholder attribute below so the pipeline is valid Vulkan).
     u32 required = 0, missing = 0;
     for (const VK_VertexInput& in : vs_inputs)
     {
@@ -363,6 +364,49 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
                 "VK VertexLayout: '%s' VS input '%s' (location %u) has no matching vertex element",
                 debug_name ? debug_name : "?", in.semantic.c_str(), in.location);
             ++missing;
+
+            //	Vulkan needs every Location-decorated VS input to appear in
+            //	pVertexAttributeDescriptions (VUID-VkGraphicsPipelineCreateInfo-
+            //	Input-07904, unless vertexAttributeRobustness / maintenance9 is
+            //	on, and neither is enabled): an unfed input is not just a
+            //	harmless gap but an invalid pipeline. Describe it with a
+            //	placeholder - the shader's own reflected format (so the
+            //	base-type rule holds), offset 0 of a stream the declaration
+            //	already uses (so the draw has that buffer bound). The input
+            //	still reads vertex data that is not its own, exactly as
+            //	before; this makes the pipeline valid, it does not fix the gap,
+            //	which stays counted and logged above and by the caller.
+            //	Skipped (the gap then stays invalid and loud) when no stream
+            //	of the declaration can carry it or the location is out of range.
+            if (in.location >= maxAttribs)
+                continue;
+            u32 dummy_stream = 0xFFFFFFFFu;
+            if (!out_bindings.empty())
+                dummy_stream = out_bindings[0].binding;
+            else
+                for (u32 e = 0; e < elemCount; ++e)
+                    if (d3d_elements[e].Stream < R5_MAX_VERTEX_STREAMS && strides[d3d_elements[e].Stream])
+                    {
+                        dummy_stream = d3d_elements[e].Stream;
+                        break;
+                    }
+            if (dummy_stream >= R5_MAX_VERTEX_STREAMS)
+                continue;
+            if (!streamsSeen[dummy_stream])
+            {
+                streamsSeen[dummy_stream] = 1;
+                VkVertexInputBindingDescription binding;
+                binding.binding = dummy_stream;
+                binding.stride = strides[dummy_stream];
+                binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+                out_bindings.push_back(binding);
+            }
+            VkVertexInputAttributeDescription dummy;
+            dummy.location = in.location;
+            dummy.binding = dummy_stream;
+            dummy.format = in.format ? VkFormat(in.format) : VK_FORMAT_R32G32B32A32_SFLOAT;
+            dummy.offset = 0;
+            out_attribs.push_back(dummy);
         }
     }
 
