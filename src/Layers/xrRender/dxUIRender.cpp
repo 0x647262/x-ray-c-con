@@ -161,6 +161,14 @@ void dxUIRender::SetScissor(Irect* rect)
 void dxUIRender::GetActiveTextureResolution(Fvector2& res)
 {
 	CTexture* T = RCache.get_ActiveTexture(0);
+	//	A shader whose list binds nothing at stage 0 leaves the slot null (the VK
+	//	backend clears slots the incoming list does not name); there is no
+	//	texture to size. 1x1, not 0x0: CUIStaticItem divides UVs by this size.
+	if (!T)
+	{
+		res.set(1.f, 1.f);
+		return;
+	}
 	res.set(float(T->get_Width()), float(T->get_Height()));
 }
 
