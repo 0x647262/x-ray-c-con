@@ -1386,7 +1386,7 @@ extern float ps_r4_hdr10_sun_dusk_end;
 		} \
 	} name
 
-#if RENDER == R_R4
+#if RENDER == R_R4 || defined(USE_VK)
 #define HDR10_ON (RImplementation.o.dx11_hdr10)
 #else
 #define HDR10_ON (0)

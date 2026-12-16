@@ -551,8 +551,8 @@ public:
     IC void Device_CalcUpscaling()
     {
         extern u32 ps_r_upscaler_qual_token;
-        extern int ps_ssfx_upscaler;
-        extern int ssfx_effective_upscaler();
+        extern ECORE_API int ps_ssfx_upscaler;
+        extern ECORE_API int ssfx_effective_upscaler();
 
         // No RENDER-macro gate: this inline is compiled in xrEngine (RENDER
         // undefined there) and in every renderer, and differing bodies per TU
