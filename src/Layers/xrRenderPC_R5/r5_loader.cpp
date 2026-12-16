@@ -266,6 +266,23 @@ static bool r5_decl_contradicts_vs(const xr_vector<VK_VertexInput>& vs_inputs, c
 	return false;
 }
 
+//	First VS input no element of `els` feeds (same element -> input match as
+//	r5_decl_contradicts_vs), or nullptr when every input is fed. Used only to
+//	name the content behind a vertex-input gap; it changes no warm decision.
+static const VK_VertexInput* r5_first_unfed_vs_input(const xr_vector<VK_VertexInput>& vs_inputs,
+                                                     const D3DVERTEXELEMENT9* els)
+{
+	for (const VK_VertexInput& in : vs_inputs)
+	{
+		bool fed = false;
+		for (u32 e = 0; els[e].Stream != 0xFF && !fed; ++e)
+			fed = (&in == r5_find_vs_input(vs_inputs, els[e]));
+		if (!fed)
+			return &in;
+	}
+	return nullptr;
+}
+
 //	Which counter of the "passes 2-4" line an item feeds. R5W_BASE (pass 1) feeds
 //	none; the others are the line's four fields in order.
 enum
@@ -899,6 +916,22 @@ void CRender::PrewarmPipelines()
 					if (!E || E->passes.empty() || !E->passes[0])
 						continue;
 					const SPS* ps = E->passes[0]->ps._get();
+					//	Names the effect behind a vertex-input gap (the F_LIT quad
+					//	declaration has POSITION, not the POSITIONT a *_notransform
+					//	screen VS reads - what a missing particle shader's
+					//	stub_default fallback pairs it with). One line per effect,
+					//	routed element and pass, only when there is a gap.
+					for (u32 p = 0; p < E->passes.size(); ++p)
+					{
+						SPass* P = E->passes[p]._get();
+						if (!P || !P->vs || P->vs->signature.empty())
+							continue;
+						if (const VK_VertexInput* in = r5_first_unfed_vs_input(P->vs->signature, pdecl->dcl_code.data()))
+							VkLog(ELogCategory::Pipeline, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+							    "VK prewarm: particle '%s' (shader '%s', texture '%s') VS '%s' input '%s' is not fed by the particle quad declaration",
+							    def->m_Name.c_str(), def->m_ShaderName.c_str(), def->m_TextureName.c_str(),
+							    P->vs->cName.c_str(), in->semantic.c_str());
+					}
 					warm_element(E, pdecl, (ps && ps->ps_outputs > 1) ? gbuf : fwd, R5W_PARTICLES);
 				}
 			}
