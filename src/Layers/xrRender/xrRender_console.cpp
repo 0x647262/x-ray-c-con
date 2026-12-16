@@ -2888,6 +2888,15 @@ void xrRender_initconsole()
     CMD3(CCC_Upscaling_Mode, "ssfx_upscaler", &ps_r_upscaler_token, upscaler_token);
     CMD4(CCC_Float, "ssfx_upscaler_sharp", &ps_ssfx_upscaler_sharp, 0.0f, 2.0f);
     CMD4(CCC_Integer, "ssfx_upscaler_automipmap", &ps_ssfx_upscaler_automipmap, 0, 1);
+#else
+    //	Inert on this renderer (ssfx_effective_upscaler() is NONE here), registered
+    //	only so a user.ltx shared with R4 keeps these lines instead of dropping them
+    //	on save and printing "Unknown command" on load.
+    CMD3(CCC_Token, "ssfx_dlss_preset", &ps_r_dlsspreset_token, dlsspreset_token);
+    CMD3(CCC_Token, "ssfx_upscaler_resolution", &ps_r_upscaler_qual_token, upscaler_qual_token);
+    CMD3(CCC_Token, "ssfx_upscaler", &ps_r_upscaler_token, upscaler_token);
+    CMD4(CCC_Float, "ssfx_upscaler_sharp", &ps_ssfx_upscaler_sharp, 0.0f, 2.0f);
+    CMD4(CCC_Integer, "ssfx_upscaler_automipmap", &ps_ssfx_upscaler_automipmap, 0, 1);
 #endif
 
     CMD4(CCC_Vector4, "ssfx_floravariation", &ps_ssfx_floravariation, Fvector4().set(0, 0, 0, 0), Fvector4().set(10, 1, 10, 1));
