@@ -3362,7 +3362,8 @@ BOOL CRenderTarget::scene_debug_init()
 	if (VK_NULL_HANDLE == g_scene_debug_ps)
 		return FALSE;
 
-	//	No depth attachment in the swapchain scope, so depth test and write both
+	//	No depth attachment in this pass's scope (phase_composite detaches it for
+	//	the visualiser, which samples rt_Depth), so depth test and write both
 	//	have to be off. Culling off: a vertex-id triangle has no winding worth
 	//	reasoning about.
 	SimulatorStates code;
@@ -11524,6 +11525,18 @@ void CRenderTarget::phase_composite()
 
 	if (scene_dbg)
 	{
+		//	The visualiser's dbg_scene_depth mode SAMPLES rt_Depth (see
+		//	scene_debug_init), while the staging above attached it to this scope
+		//	as the depth-stencil. The backend has no read-only depth layout, so
+		//	one image was both DEPTH_STENCIL_ATTACHMENT_OPTIMAL (attachment) and
+		//	SHADER_READ_ONLY_OPTIMAL (descriptor) in the same pass, which
+		//	validation reports as VUID-vkCmdDraw-imageLayout-00344. The pass
+		//	neither tests nor writes depth/stencil (scene_debug_init's state
+		//	disables all three), so drop the attachment: the image then rests in
+		//	shader-read for this pass and the pipeline is keyed on no depth
+		//	format. Visualiser frames only; the mounted combine below keeps
+		//	rt_Depth attached for its stencil test.
+		RCache.set_ZB(nullptr);
 		RCache.set_States(g_scene_debug_state);
 		RCache.set_VS(g_comp_vs);
 		RCache.set_PS((ID3DPixelShader*)g_scene_debug_ps, "r5_scene_debug");
