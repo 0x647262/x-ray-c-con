@@ -216,6 +216,9 @@ struct mask_state
 	int blend_ok = -1;
 	bool clear_failed_logged = false;
 	bool msaa_logged = false;
+	// the frame of the last update, and what the shaders sampled then (see r5_bus_mask_refresh)
+	u32 update_frame = u32(-1);
+	u32 sample_signature = 0;
 	u32 log_signature = 0;
 
 	xr_map<derived_key, derived_entry> derived;
@@ -920,6 +923,13 @@ void replay_particles()
 	g.particles.clear();
 }
 
+// Which engine mask targets a compiled shader samples, as bits.
+u32 sample_signature()
+{
+	return (ShaderBus::samples_object_ids() ? 1u : 0u) | (ShaderBus::samples_particles() ? 2u : 0u) |
+	    (ShaderBus::samples_cover() << 2);
+}
+
 // Drops everything the mask owns; `lanes_off` also tells the shader bus no target holds this
 // frame's masks any more.
 void teardown(bool lanes_off)
@@ -972,6 +982,12 @@ void r5_bus_mask_release()
 	teardown(false);
 }
 
+void r5_bus_mask_refresh()
+{
+	if (g.active && sample_signature() != g.sample_signature)
+		r5_bus_mask_update();
+}
+
 void r5_bus_mask_update()
 {
 	// the shader bus says whether masks exist (OnDeviceCreate enabled them when the device can
@@ -994,7 +1010,10 @@ void r5_bus_mask_update()
 	}
 
 	g.active = true;
-	g.cleared = 0;
+	// the clear bookkeeping is per frame; a refresh inside the frame keeps what was cleared
+	if (g.update_frame != Device.dwFrame)
+		g.cleared = 0;
+	g.update_frame = Device.dwFrame;
 
 	// derived states and merged tables hold shaders; a new level drops them with the shaders
 	const u32 epoch = ShaderBus::level_epoch();
@@ -1009,6 +1028,7 @@ void r5_bus_mask_update()
 	const bool ids = ShaderBus::samples_object_ids();
 	const bool particles = ShaderBus::samples_particles();
 	const u32 cover = ShaderBus::samples_cover();
+	g.sample_signature = sample_signature();
 	u32 layer = 0, hidden = 0, forward = 0;
 	const u32 world = force ? (1u << ShaderBus::mask_first_bit) : ShaderBus::mask_live_bits(&layer, &hidden, &forward);
 

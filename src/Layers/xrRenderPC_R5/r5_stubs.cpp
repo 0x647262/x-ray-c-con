@@ -4897,6 +4897,8 @@ public:
 		r5_bus_mask_update();
 		r5_bus_textures_update();
 		r5_bus_passes_update();
+		//	A pass compiled just now may sample mask targets that do not exist yet
+		r5_bus_mask_refresh();
 
 		//	Marks Begin()'s tail - only reached on the path that actually
 		//	completes Begin(). End()'s seqrender_span is measured against

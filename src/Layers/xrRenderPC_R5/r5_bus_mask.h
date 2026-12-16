@@ -100,6 +100,12 @@ inline bool r5_bus_mask_runs()
 // fills the engine lanes (engine_hud_mask, engine_mask_ids, engine_mask_particles).
 void r5_bus_mask_update();
 
+// Right after r5_bus_passes_update: a pass that was compiled this frame has just changed which
+// engine targets a shader samples (ShaderBus::samples_*), and its first run would read a stand-in
+// texture until the next Begin created them. Runs r5_bus_mask_update again when that answer moved;
+// otherwise one comparison.
+void r5_bus_mask_refresh();
+
 // Drops every target, shader, derived state and cached table, so none outlives a device reset or
 // teardown. The next r5_bus_mask_update recreates what is live.
 void r5_bus_mask_release();
