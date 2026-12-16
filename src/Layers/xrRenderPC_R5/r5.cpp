@@ -30,6 +30,7 @@
 #include "r5_fluid.h" // r5_fluid_update/r5_fluid_volumes - CRender::Render() below
 #include "r5_bus_passes.h" // r5_bus_phase - the shader bus pass slots in CRender::Render() below
 #include "r5_ssfx_special_pos.h"
+#include "r5_ssfx_terrain.h"
 #include "../xrRenderPC_R4/r2_types.h"
 #include "../../xrEngine/environment.h"
 #include "r5_create_shader.h"
@@ -12335,6 +12336,7 @@ void CRender::Render()
 			R5_PHASE(R5P_ssfx_data);
 			if (prehud_pos)
 				r5_ssfx_special_pos_draw();
+			r5_ssfx_terrain_update();
 		}
 
 		//	R4's DEFER_RAIN slot: the G-buffer is complete, sky and the
