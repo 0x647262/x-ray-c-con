@@ -214,8 +214,8 @@ static std::atomic<u64> s_demoted_image_bytes{0};
 // these two carry the two VkResults that event produced. The device-side
 // one is the diagnostically important half - a host-placement refusal is
 // expected for optimal-tiled images and says nothing about capacity.
-static volatile LONG s_texture_alloc_last_device_result = 0;
-static volatile LONG s_texture_alloc_last_host_result = 0;
+static std::atomic<LONG> s_texture_alloc_last_device_result{0};
+static std::atomic<LONG> s_texture_alloc_last_host_result{0};
 
 // Relative priority for VK_EXT_memory_priority (VmaAllocationCreateInfo::
 // priority - vk_mem_alloc.h:1348-1352 says it "is used only when
@@ -408,8 +408,8 @@ static VkResult r5_create_image(const VkImageCreateInfo& ici, LPCSTR debug_name,
 		//	`host_res` is expected-and-uninformative on its own (see the next
 		//	comment) but recorded too, so neither VkResult is a guess.
 		HWVK.texture_alloc_failures.fetch_add(1, std::memory_order_relaxed);
-		::InterlockedExchange(&s_texture_alloc_last_device_result, LONG(res));
-		::InterlockedExchange(&s_texture_alloc_last_host_result, LONG(host_res));
+		s_texture_alloc_last_device_result.store(LONG(res));
+		s_texture_alloc_last_host_result.store(LONG(host_res));
 
 		//	Expected on desktop drivers: an OPTIMAL-tiling image usually
 		//	reports only DEVICE_LOCAL types in memoryTypeBits, so there is no
