@@ -21,6 +21,8 @@
 #include "r5_validator.h"
 #include "vkShaderShim.h"
 
+#include <spirv_reflect.h>
+
 #include <cstdio>
 #include <filesystem>
 
@@ -431,6 +433,32 @@ bool BuildStage(DxcWorker& worker, const Vfs& vfs, const char* name, const char*
     return ReflectSpirv(spirv, stage, info, err);
 }
 
+// Names of the standalone sampler bindings a compiled pixel shader reflects.
+bool ReflectedSamplers(DxcWorker& worker, const Vfs& vfs, const char* name, const char* source,
+                       std::vector<std::string>& out, std::string& err)
+{
+    std::vector<uint8_t> spirv;
+    const DefineList none;
+    if (worker.Compile(vfs, name, source, "ps_5_0", none, 1, spirv, err) != DxcWorker::COMPILED)
+        return false;
+    SpvReflectShaderModule module;
+    if (spvReflectCreateShaderModule(spirv.size(), spirv.data(), &module) != SPV_REFLECT_RESULT_SUCCESS)
+    {
+        err = "spvReflectCreateShaderModule failed";
+        return false;
+    }
+    uint32_t count = 0;
+    spvReflectEnumerateDescriptorBindings(&module, &count, nullptr);
+    std::vector<SpvReflectDescriptorBinding*> bindings(count);
+    if (count)
+        spvReflectEnumerateDescriptorBindings(&module, &count, bindings.data());
+    for (const SpvReflectDescriptorBinding* b : bindings)
+        if (b && b->name && b->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLER)
+            out.push_back(b->name);
+    spvReflectDestroyShaderModule(&module);
+    return true;
+}
+
 bool HasSeverity(const std::vector<Issue>& issues, Severity sev)
 {
     for (const Issue& i : issues)
@@ -510,6 +538,27 @@ void RunLiveCases(Checker& c, const DxcShared* dxc)
         c.expect(ok, std::string("live: MRT shader compiles") + (ok ? "" : ": " + err));
         c.expect(ok && info.svTargets == 5 && HasSeverity(info.issues, SEV_WARN),
                  "live: SV_Target4 is flagged (slot >= 4)");
+    }
+
+    // The engine's sampler probe (r5_pp_prog_samplers) depends on this: DXC
+    // keeps only SAMPLED samplers, so a body that fetches by texel declares
+    // none however many the shared headers declare, and must not be failed
+    // for lacking one.
+    {
+        static const char kDecls[] = "Texture2D img; sampler smp_nofilter; sampler smp_linear;\n";
+        std::vector<std::string> fetched, sampled;
+        const bool okFetch = ReflectedSamplers(worker, vfs, "texel_fetch.ps",
+            (std::string(kDecls) +
+             "float4 main(float4 pos : SV_Position) : SV_Target { return img[int2(pos.xy)]; }\n").c_str(),
+            fetched, err);
+        const bool okSample = ReflectedSamplers(worker, vfs, "sampled.ps",
+            (std::string(kDecls) +
+             "float4 main(float4 pos : SV_Position) : SV_Target { return img.SampleLevel(smp_nofilter, pos.xy, 0); }\n").c_str(),
+            sampled, err);
+        c.expect(okFetch && okSample, std::string("live: sampler-reflection shaders compile") + (okFetch && okSample ? "" : ": " + err));
+        c.expect(okFetch && fetched.empty(), "live: a texel-fetch-only body reflects no sampler");
+        c.expect(okSample && sampled.size() == 1 && sampled[0] == "smp_nofilter",
+                 "live: only the sampled sampler reflects, the unused smp_linear is dropped");
     }
 
     // cross-stage: the VUID-08743 shape
