@@ -26,6 +26,7 @@
 namespace
 {
 constexpr u32 k_ripples_size = 512;
+constexpr u32 k_waves_size = 256;
 
 // R4's CBlender_ssfx_rain elements 2..4 (blender_blur.cpp). Element 2 steps the simulation from
 // ripples_prev into ripples, 3 steps it back from ripples into ripples_prev (two steps a frame),
@@ -69,12 +70,53 @@ public:
 	}
 };
 
+// R4's CBlender_ssfx_water_blur elements 4 and 5 (blender_blur.cpp). Element 5 draws the
+// procedural heights into the tmp target, element 4 turns them into the normals of the waves.
+// The bindings a shader body does not declare are skipped by r_dx10Texture (the SSS24
+// ssfx_water_waves.ps reads no texture at all).
+class CBlender_r5_ssfx_waves : public IBlender
+{
+public:
+	CBlender_r5_ssfx_waves() { description.CLS = 0; }
+
+	virtual LPCSTR getComment() { return "INTERNAL: SSFX water waves"; }
+	virtual BOOL canBeDetailed() { return FALSE; }
+	virtual BOOL canBeLMAPped() { return FALSE; }
+
+	virtual void Compile(CBlender_Compile& C)
+	{
+		IBlender::Compile(C);
+		switch (C.iElement)
+		{
+		case 4:
+			C.r_Pass("stub_screen_space", "ssfx_water_waves_build", FALSE, FALSE, FALSE);
+			C.r_dx10Texture("water_waves", r2_RT_ssfx_water_waves_tmp);
+			C.r_dx10Texture("water_n0", "fx\\water_normal");
+			C.r_dx10Texture("water_n1", "water\\water_normal");
+			C.r_dx10Sampler("smp_linear");
+			C.r_End();
+			break;
+		case 5:
+			C.r_Pass("stub_screen_space", "ssfx_water_waves", FALSE, FALSE, FALSE);
+			C.r_dx10Texture("water_waves", "fx\\water_height");
+			C.r_dx10Texture("water_n0", "fx\\water_normal");
+			C.r_dx10Sampler("smp_linear");
+			C.r_End();
+			break;
+		}
+	}
+};
+
 ref_shader s_rain;
+ref_shader s_waves;
 ref_rt rt_ripples;
 ref_rt rt_ripples_prev;
+ref_rt rt_waves_tmp;
+ref_rt rt_waves;
 ref_geom g_geom;
 
 bool g_ripples_on = false;
+bool g_waves_on = false;
 bool g_primed = false;
 bool g_ripples_logged = false;
 
@@ -193,6 +235,14 @@ void destroy_ripples()
 	rt_ripples.destroy();
 }
 
+void destroy_waves()
+{
+	g_waves_on = false;
+	s_waves.destroy();
+	rt_waves.destroy();
+	rt_waves_tmp.destroy();
+}
+
 void create_ripples()
 {
 	if (!RImplementation.o.ssfx_water || !shader_exists("r3\\ssfx_rain_ripples") ||
@@ -224,6 +274,42 @@ void create_ripples()
 	g_ripples_on = true;
 }
 
+void create_waves()
+{
+	// Without the build shader (SSS23) the single-pass path of CRenderTarget stays in charge.
+	if (!RImplementation.o.ssfx_water || !shader_exists("r3\\ssfx_water_waves") ||
+	    !shader_exists("r3\\ssfx_water_waves_build"))
+		return;
+
+	CBlender_r5_ssfx_waves blender;
+	s_waves.create(&blender, "r5_ssfx_waves");
+	if (!element_ok(s_waves, 4) || !element_ok(s_waves, 5))
+	{
+		RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+		    "VK ssfx water data: water wave shaders could not be created, the single-pass waves stay in charge");
+		s_waves.destroy();
+		return;
+	}
+
+	rt_waves_tmp.create(r2_RT_ssfx_water_waves_tmp, k_waves_size, k_waves_size, D3DFMT_A8R8G8B8, 1, false, false);
+	rt_waves.create(r2_RT_ssfx_water_waves, k_waves_size, k_waves_size, D3DFMT_A8R8G8B8, 1, false, true); // chain
+	// The resource manager hands back the first CRT registered under a name, whatever its size:
+	// a target another owner created first (the single-pass 512x512 one) is not ours to draw.
+	if (!target_ok(rt_waves_tmp, k_waves_size) || !target_ok(rt_waves, k_waves_size))
+	{
+		RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+		    "VK ssfx water data: water wave targets are not %ux%u (taken by another owner or not created), "
+		    "the single-pass waves stay in charge",
+		    k_waves_size, k_waves_size);
+		destroy_waves();
+		return;
+	}
+	if (RenderTargetsVK.MipsOf((VkImageView)rt_waves->pRT) <= 1)
+		RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+		    "VK ssfx water data: '%s' has no mip chain, the water normals sample level 0 only",
+		    r2_RT_ssfx_water_waves);
+	g_waves_on = true;
+}
 } // namespace
 
 bool r5_ssfx_water_data_create(u32, u32)
@@ -231,16 +317,19 @@ bool r5_ssfx_water_data_create(u32, u32)
 	r5_ssfx_water_data_destroy();
 
 	create_ripples();
+	create_waves();
 	g_primed = false;
 
 	RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
-	    "VK ssfx water data: ripples %s", g_ripples_on ? "on" : "off");
-	return g_ripples_on;
+	    "VK ssfx water data: ripples %s, waves %s", g_ripples_on ? "on" : "off",
+	    g_waves_on ? "two-pass (owned)" : "left to the single-pass path");
+	return g_ripples_on || g_waves_on;
 }
 
 void r5_ssfx_water_data_destroy()
 {
 	// shaders first: they hold the textures of the targets
+	destroy_waves();
 	destroy_ripples();
 	g_geom.destroy();
 	g_primed = false;
@@ -249,7 +338,7 @@ void r5_ssfx_water_data_destroy()
 
 void r5_ssfx_water_data_prime()
 {
-	if (g_primed || !g_ripples_on)
+	if (g_primed || (!g_ripples_on && !g_waves_on))
 		return;
 	if (!r5_rt_close_scope())
 		return;
@@ -260,6 +349,8 @@ void r5_ssfx_water_data_prime()
 	BOOL ok = TRUE;
 	clear_target(rt_ripples, zero, ok);
 	clear_target(rt_ripples_prev, zero, ok);
+	clear_target(rt_waves_tmp, zero, ok);
+	clear_target(rt_waves, zero, ok);
 	RCache.invalidate_RT();
 	if (!ok)
 		RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
@@ -298,12 +389,23 @@ void r5_ssfx_rain_ripples()
 	}
 }
 
-// The waves are S4b: not owned yet.
 void r5_ssfx_water_waves()
 {
+	if (!g_waves_on || !FrameLoopVK.m_frame_valid)
+		return;
+	if (!geom_ensure())
+		return;
+	r5_ssfx_water_data_prime();
+	if (!g_primed)
+		return;
+
+	pass_scope scope;
+	draw_quad(rt_waves_tmp, s_waves, 5, true); // heights
+	draw_quad(rt_waves, s_waves, 4, true);     // normals
+	r5_rt_mips(rt_waves._get());
 }
 
 bool r5_ssfx_water_waves_owned()
 {
-	return false;
+	return g_waves_on;
 }
