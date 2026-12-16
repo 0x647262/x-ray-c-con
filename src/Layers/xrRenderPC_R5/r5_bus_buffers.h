@@ -3,12 +3,13 @@
 // writes. Counterpart of dxRenderDeviceRender_bus.cpp's bus_buffers_update, bus_buffer_uav and
 // bus_buffer_args on dev-mt.
 //
-// A lane's buffer is one VkBuffer (UNIFORM_TEXEL | STORAGE_TEXEL | TRANSFER_DST | TRANSFER_SRC,
-// plus INDIRECT when a compute pass of the owner dispatches from it) of buffer_bound 16 byte
+// A lane's buffer is one VkBuffer (UNIFORM_TEXEL | TRANSFER_DST | TRANSFER_SRC, plus STORAGE_TEXEL
+// when a compute pass of the owner writes it, INDIRECT when one dispatches from it) of buffer_bound 16 byte
 // rows, device local through VMA, with texel views:
 //   - a four wide view, R32G32B32A32_SFLOAT for a float lane, R32G32B32A32_UINT for a uint lane,
 //     for Buffer<float4> / Buffer<uint4> and for RWBuffer<float4> / RWBuffer<uint4>;
-//   - for a uint lane also R32_UINT, four elements a row, for RWBuffer<uint> (InterlockedAdd).
+//   - for a uint lane a compute pass writes also R32_UINT, four elements a row, for RWBuffer<uint>
+//     (InterlockedAdd). A lane no pass writes has no storage usage and no storage view.
 // A new buffer starts at zero bits (vkCmdFillBuffer). A lane no compute pass writes uploads its
 // CPU rows whenever the lane's `changes` count moves. A buffer is freed (views first) when its
 // spec changes and at reset and device teardown; the free retires to the frame timeline, so

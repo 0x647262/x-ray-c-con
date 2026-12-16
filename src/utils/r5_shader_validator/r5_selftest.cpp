@@ -252,6 +252,65 @@ const ShimCase kShimCases[] =
     {"R5 the vertex stage of the same name has no SV_Target and is untouched", "r3/shadow_direct_base_aref.vs", true,
      "float4 main(v_shadow_direct_aref I) : POSITION { return I.P; }",
      "float4 main(v_shadow_direct_aref I) : POSITION { return I.P; }", false},
+
+    // ---- Rule 7: unannotated RWBuffer<T> gets the storage format its type has
+    {"R7 RWBuffer<uint> with a register suffix", "bus_x.cs", true,
+     "RWBuffer<uint> bus_c : register(u0);\n",
+     "[[vk::image_format(\"r32ui\")]] RWBuffer<uint> bus_c : register(u0);\n", true},
+    {"R7 every type with a legal format, one line each", "bus_x.cs", true,
+     "RWBuffer<int> a;\nRWBuffer<float> b;\nRWBuffer<uint2> c;\nRWBuffer<int2> d;\nRWBuffer<float2> e;\n"
+     "RWBuffer<uint4> f;\nRWBuffer<int4> g;\nRWBuffer<float4> h;\n",
+     "[[vk::image_format(\"r32i\")]] RWBuffer<int> a;\n[[vk::image_format(\"r32f\")]] RWBuffer<float> b;\n"
+     "[[vk::image_format(\"rg32ui\")]] RWBuffer<uint2> c;\n[[vk::image_format(\"rg32i\")]] RWBuffer<int2> d;\n"
+     "[[vk::image_format(\"rg32f\")]] RWBuffer<float2> e;\n"
+     "[[vk::image_format(\"rgba32ui\")]] RWBuffer<uint4> f;\n[[vk::image_format(\"rgba32i\")]] RWBuffer<int4> g;\n"
+     "[[vk::image_format(\"rgba32f\")]] RWBuffer<float4> h;\n", true},
+    {"R7 whitespace and newlines inside the type", "bus_x.cs", true,
+     "RWBuffer <\n  uint > b[2] : register(u3);\n",
+     "[[vk::image_format(\"r32ui\")]] RWBuffer <\n  uint > b[2] : register(u3);\n", true},
+    {"R7 the attribute goes before globallycoherent", "bus_x.cs", true,
+     "globallycoherent RWBuffer<uint> b : register(u0);\n",
+     "[[vk::image_format(\"r32ui\")]] globallycoherent RWBuffer<uint> b : register(u0);\n", true},
+    {"R7 an existing binding attribute is kept, the format is added beside it", "bus_x.cs", true,
+     "[[vk::binding(2, 0)]] RWBuffer<uint> b;\n",
+     "[[vk::image_format(\"r32ui\")]] [[vk::binding(2, 0)]] RWBuffer<uint> b;\n", true},
+    {"R7 an annotated declaration is not annotated twice", "bus_x.cs", true,
+     "[[vk::image_format(\"r32ui\")]] RWBuffer<uint> a : register(u0);\n"
+     "[[vk::binding(1, 0), vk::image_format(\"rgba32ui\")]] RWBuffer<uint4> b;\n"
+     "[[vk::image_format(\"r32ui\")]] globallycoherent RWBuffer<uint> c;\n"
+     "[[vk::image_format(\"r32ui\")]]\n[[vk::binding(4, 0)]]\nRWBuffer<uint> d;\n",
+     "[[vk::image_format(\"r32ui\")]] RWBuffer<uint> a : register(u0);\n"
+     "[[vk::binding(1, 0), vk::image_format(\"rgba32ui\")]] RWBuffer<uint4> b;\n"
+     "[[vk::image_format(\"r32ui\")]] globallycoherent RWBuffer<uint> c;\n"
+     "[[vk::image_format(\"r32ui\")]]\n[[vk::binding(4, 0)]]\nRWBuffer<uint> d;\n", false},
+    {"R7 an annotation on one declaration does not cover the next", "bus_x.cs", true,
+     "[[vk::image_format(\"r32ui\")]] RWBuffer<uint> a;\nRWBuffer<uint> b;\n",
+     "[[vk::image_format(\"r32ui\")]] RWBuffer<uint> a;\n[[vk::image_format(\"r32ui\")]] RWBuffer<uint> b;\n", true},
+    {"R7 comments and strings are not declarations, a commented attribute is not an annotation", "bus_x.cs", true,
+     "// RWBuffer<uint> x;\n/* RWBuffer<uint> y; */\nconst string s = \"RWBuffer<uint> z\";\n"
+     "// [[vk::image_format(\"r32ui\")]]\nRWBuffer<uint> b;\n",
+     "// RWBuffer<uint> x;\n/* RWBuffer<uint> y; */\nconst string s = \"RWBuffer<uint> z\";\n"
+     "// [[vk::image_format(\"r32ui\")]]\n[[vk::image_format(\"r32ui\")]] RWBuffer<uint> b;\n", true},
+    {"R7 parameters, locals, typedefs, macro bodies and formats without a Vulkan type untouched", "bus_x.cs", true,
+     "void f(RWBuffer<uint> p, RWBuffer<float4> q) { RWBuffer<uint> l = p; }\n"
+     "typedef RWBuffer<uint> BusU;\n"
+     "#define BUS_DECL RWBuffer<uint> bus_m\n"
+     "#define BUS_LONG(x) \\\n    RWBuffer<uint> x\n"
+     "RWBuffer<uint3> v3;\nRWBuffer<half> h;\nRWBuffer<MyType> m;\nRasterizerOrderedBuffer<uint> r;\n"
+     "RWBuffer_not_a_type<uint> n;\nRWBuffer;\n",
+     "void f(RWBuffer<uint> p, RWBuffer<float4> q) { RWBuffer<uint> l = p; }\n"
+     "typedef RWBuffer<uint> BusU;\n"
+     "#define BUS_DECL RWBuffer<uint> bus_m\n"
+     "#define BUS_LONG(x) \\\n    RWBuffer<uint> x\n"
+     "RWBuffer<uint3> v3;\nRWBuffer<half> h;\nRWBuffer<MyType> m;\nRasterizerOrderedBuffer<uint> r;\n"
+     "RWBuffer_not_a_type<uint> n;\nRWBuffer;\n", false},
+    {"R7 declarations after a directive line and inside #if branches", "bus_x.cs", true,
+     "#ifdef A\nRWBuffer<uint> a;\n#else\n  RWBuffer<float4> a;\n#endif\n",
+     "#ifdef A\n[[vk::image_format(\"r32ui\")]] RWBuffer<uint> a;\n#else\n  [[vk::image_format(\"rgba32f\")]] RWBuffer<float4> a;\n#endif\n",
+     true},
+    {"R7 an include (not top level) is annotated too", "r3/bus_lanes.h", false,
+     "RWBuffer<uint> bus_c;\n",
+     "[[vk::image_format(\"r32ui\")]] RWBuffer<uint> bus_c;\n", true},
 };
 
 void RunShimCases(Checker& c)
@@ -506,9 +565,9 @@ bool ReflectedBindings(DxcWorker& worker, const Vfs& vfs, const char* name, cons
 
 // The shader bus buffer lanes and UAV outputs (B2b / B4a): sources shaped like the lane shaders a script
 // registers, compiled through the live DXC path, and the descriptor type and storage format each reflects.
-// The formats are annotated with [[vk::image_format]] on purpose: with -fspv-use-unknown-image-format an
-// unannotated RWBuffer<uint> is an Unknown format and reflects four components, so a bus pass that wants the
-// one-uint-an-element view (RWBuffer<uint>, atomics) must name r32ui.
+// Most formats are annotated with [[vk::image_format]]: with -fspv-use-unknown-image-format an unannotated
+// RWBuffer<uint> would be an Unknown format (four components, no atomics), so the shim (rule 7) names the
+// format of an unannotated RWBuffer<T> itself; the "unannotated" cases below pin that.
 struct BusBindingCase
 {
     const char* name;
@@ -544,6 +603,25 @@ const BusBindingCase kBusBindingCases[] =
      "[[vk::image_format(\"rgba32ui\")]] RWBuffer<uint4> bus_a : register(u0);\n"
      "[numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) { bus_a[0] = uint4(1, 1, 1, 0); }\n",
      "bus_a", SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, true, SpvImageFormatRgba32ui},
+    {"live bus: UNANNOTATED RWBuffer<uint> InterlockedAdd is a storage texel buffer of r32ui (one component)",
+     "bus_cs_buf_un.cs", "cs_5_0",
+     "RWBuffer<uint> bus_c : register(u0);\n"
+     "[numthreads(64, 1, 1)] void main(uint3 id : SV_DispatchThreadID)\n"
+     "{ uint old; InterlockedAdd(bus_c[id.x & 7u], 1u, old); }\n",
+     "bus_c", SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, true, SpvImageFormatR32ui},
+    {"live bus: UNANNOTATED globallycoherent RWBuffer<uint> InterlockedAdd is r32ui", "bus_cs_buf_gc.cs", "cs_5_0",
+     "globallycoherent RWBuffer<uint> bus_c : register(u0);\n"
+     "[numthreads(64, 1, 1)] void main(uint3 id : SV_DispatchThreadID)\n"
+     "{ uint old; InterlockedAdd(bus_c[id.x & 7u], 1u, old); }\n",
+     "bus_c", SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, true, SpvImageFormatR32ui},
+    {"live bus: UNANNOTATED RWBuffer<uint4> write is a storage texel buffer of rgba32ui", "bus_cs_buf_u4.cs", "cs_5_0",
+     "RWBuffer<uint4> bus_a : register(u0);\n"
+     "[numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) { bus_a[0] = uint4(1, 1, 1, 0); }\n",
+     "bus_a", SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, true, SpvImageFormatRgba32ui},
+    {"live bus: UNANNOTATED RWBuffer<float4> write is a storage texel buffer of rgba32f", "bus_cs_buf_f4.cs", "cs_5_0",
+     "RWBuffer<float4> bus_o : register(u0);\n"
+     "[numthreads(64, 1, 1)] void main(uint3 id : SV_DispatchThreadID) { bus_o[id.x] = float4(id.x, 0, 0, 1); }\n",
+     "bus_o", SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, true, SpvImageFormatRgba32f},
     {"live bus: RWTexture2D<float4> write is a storage image of rgba8", "bus_cs_tex.cs", "cs_5_0",
      "[[vk::image_format(\"rgba8\")]] RWTexture2D<float4> bus_t : register(u0);\n"
      "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) { bus_t[id.xy] = float4(1, 0, 0, 1); }\n",
