@@ -16,7 +16,8 @@
 //   5. Shader bus object masks (S2.5): the r3 bus_mask*.ps / bus_hidden_resolve.ps sources the
 //      mask renderer binds - shim rules 4/5 leave them alone, the SV_Depth-only resolve and the
 //      #define-main particle shaders compile and reflect, the register(t0)/(s0) cutout and
-//      blend shaders bind where the mask code assumes.
+//      blend shaders bind where the mask code assumes. RunBusMaskCompat (the --bus-mask-compat
+//      report) lives here too: it shares the reflection helpers.
 //
 // The expected texts were derived by hand from each rule's contract and the
 // DXC accept/reject results were confirmed offline with dxc.exe and
@@ -30,8 +31,12 @@
 #include <spirv_reflect.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <filesystem>
+#include <mutex>
+#include <set>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -1237,6 +1242,236 @@ int RunSelfTest(const DxcShared* dxc)
     printf("selftest: %d checks, %d failed - %s\n", c.checks, c.failed, c.failed == 0 ? "PASS" : "FAIL");
     SetQuietLog(false);
     return c.failed;
+}
+
+// ---------------------------------------------------------------------------
+// --bus-mask-compat: does each bus_mask*.ps fit the descriptor layout of the pass it would replace?
+//
+// R5 builds a draw's descriptor layout from the constant table bound with the pixel shader (the source pass's
+// table), and D3D11-style "swap only the pixel shader" (Option A in the S2.5 design) is valid only when
+// the mask shader's texture / sampler bindings are a subset of that table at the SAME binding numbers. This
+// compiles every bus_mask*.ps and every other r3 pixel shader of the VFS and reports, per mask shader, how
+// many corpus shaders it is a subset of. The "relevant" column narrows the corpus to the shaders the mask
+// is meant to replace (cutout: *_aref, particle masks: *particle*, others: everything). A report: it exits
+// 0 whatever the counts say, and 1 only when a bus_mask*.ps itself fails to compile.
+// ---------------------------------------------------------------------------
+namespace
+{
+typedef std::set<uint32_t> BindSet; // (class << 16) | slot; class 0 = t, 1 = s, 3 = outside every window
+
+BindSet SlotsOf(const std::vector<ReflectedBinding>& bindings)
+{
+    BindSet s;
+    for (const ReflectedBinding& b : bindings)
+    {
+        int cls = -1;
+        switch (b.type)
+        {
+        case SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLER:
+            cls = 1;
+            break;
+        case SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+        case SPV_REFLECT_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+        case SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+            cls = 0;
+            break;
+        default:
+            break;
+        }
+        if (cls < 0)
+            continue;
+        const uint32_t base = r5_vk_resource_binding_base(cls == 0 ? R5_VK_RESOURCE_TEXTURE : R5_VK_RESOURCE_SAMPLER,
+                                                          R5_VK_STAGE_PIXEL);
+        if (b.binding >= base && b.binding < base + R5_VK_RESOURCE_SLOT_COUNT)
+            s.insert((uint32_t(cls) << 16) | (b.binding - base));
+        else
+            s.insert((3u << 16) | b.binding);
+    }
+    return s;
+}
+
+std::string SlotsText(const BindSet& s)
+{
+    if (s.empty())
+        return "nothing";
+    std::string t;
+    for (uint32_t v : s)
+    {
+        const uint32_t cls = v >> 16;
+        t += (t.empty() ? "" : " ");
+        t += cls == 0 ? "t" : cls == 1 ? "s" : "?";
+        t += std::to_string(v & 0xFFFFu);
+    }
+    return t;
+}
+
+struct CompatJob
+{
+    std::string key;
+    bool mask = false;
+    bool compiled = false;
+    bool blank = false;
+    std::string error;
+    BindSet slots;
+};
+} // namespace
+
+int RunBusMaskCompat(const DxcShared* dxc, const Vfs& vfs, const DefineList& defines, int threads, int optLevel,
+                     const std::string& corpusFilter, bool verbose)
+{
+    static const char* const psExt[] = {".ps"};
+    std::vector<CompatJob> jobs;
+    size_t maskCount = 0;
+    for (const std::string& key : vfs.KeysWithExt(psExt, 1))
+    {
+        if (key.compare(0, 3, "r3/") != 0)
+            continue;
+        CompatJob j;
+        j.key = key;
+        if (key.compare(0, 11, "r3/bus_mask") == 0)
+        {
+            j.mask = true;
+            ++maskCount;
+        }
+        else if (key.compare(0, 7, "r3/bus_") == 0 || key.find("_msaa") != std::string::npos ||
+                 (!corpusFilter.empty() && key.find(corpusFilter) == std::string::npos))
+            continue; // the bus helpers are not a pass to replace; R5 pins MSAA off
+        jobs.push_back(std::move(j));
+    }
+    if (!maskCount)
+    {
+        fprintf(stderr, "error: no r3/bus_mask*.ps in the VFS - pass the gamedata directory that holds them\n");
+        return 2;
+    }
+    if (jobs.size() == maskCount)
+    {
+        fprintf(stderr, "error: no corpus pixel shaders to compare against - add --base <unpacked shaders.db0 tree>\n");
+        return 2;
+    }
+
+    std::atomic<size_t> next(0);
+    std::atomic<bool> initFailed(false);
+    std::string initError;
+    std::mutex errMutex;
+    int n = threads > 0 ? threads : int(std::thread::hardware_concurrency());
+    n = std::max(1, std::min(n, 64));
+    n = int(std::min<size_t>(size_t(n), jobs.size()));
+    auto work = [&]() {
+        DxcWorker worker;
+        std::string werr;
+        if (!worker.Init(dxc, werr))
+        {
+            std::lock_guard<std::mutex> lock(errMutex);
+            initError = werr;
+            initFailed = true;
+            return;
+        }
+        std::vector<uint8_t> spirv;
+        for (;;)
+        {
+            const size_t i = next.fetch_add(1);
+            if (i >= jobs.size())
+                break;
+            CompatJob& j = jobs[i];
+            std::string source;
+            if (!vfs.Read(j.key, source))
+            {
+                j.error = "unreadable";
+                continue;
+            }
+            spirv.clear();
+            const DxcWorker::Result r = worker.Compile(vfs, j.key, source, "ps_5_0", defines, optLevel, spirv, j.error);
+            if (r == DxcWorker::BLANK)
+            {
+                j.blank = true;
+                continue;
+            }
+            if (r != DxcWorker::COMPILED)
+                continue;
+            std::vector<ReflectedBinding> bindings;
+            if (!ReflectBindingsOfSpirv(spirv, bindings, j.error))
+                continue;
+            j.compiled = true;
+            j.slots = SlotsOf(bindings);
+        }
+    };
+    std::vector<std::thread> pool;
+    for (int i = 0; i < n; ++i)
+        pool.emplace_back(work);
+    for (std::thread& t : pool)
+        t.join();
+    if (initFailed)
+    {
+        fprintf(stderr, "error: %s\n", initError.c_str());
+        return 2;
+    }
+
+    size_t corpusOk = 0, corpusFailed = 0;
+    for (const CompatJob& j : jobs)
+        if (!j.mask)
+        {
+            if (j.compiled)
+                ++corpusOk;
+            else if (!j.blank)
+                ++corpusFailed;
+        }
+
+    printf("bus-mask-compat: %zu mask shader(s) against %zu corpus pixel shader(s) (%zu failed to compile and are skipped)\n",
+           maskCount, corpusOk, corpusFailed);
+    printf("  a mask shader is Option-A safe (pixel-shader swap) for a pass when its texture/sampler slots are a subset of "
+           "that pass's pixel shader's\n\n");
+
+    int maskFailures = 0;
+    size_t unsafeMasks = 0;
+    for (const CompatJob& m : jobs)
+    {
+        if (!m.mask)
+            continue;
+        const std::string shortName = m.key.substr(3);
+        if (!m.compiled)
+        {
+            printf("FAIL %-34s does not compile%s\n%s", shortName.c_str(), m.blank ? " (blank source)" : "",
+                   m.error.empty() ? "" : ("      " + m.error.substr(0, m.error.find('\n')) + "\n").c_str());
+            ++maskFailures;
+            continue;
+        }
+        const char* relevant = m.key.find("cutout") != std::string::npos ? "_aref"
+                               : m.key.find("particle") != std::string::npos ? "particle" : "";
+        size_t allSubset = 0, allTotal = 0, relSubset = 0, relTotal = 0;
+        std::vector<const CompatJob*> relBad;
+        for (const CompatJob& p : jobs)
+        {
+            if (p.mask || !p.compiled)
+                continue;
+            const bool subset = std::includes(p.slots.begin(), p.slots.end(), m.slots.begin(), m.slots.end());
+            ++allTotal;
+            allSubset += subset;
+            if (!*relevant || p.key.find(relevant) != std::string::npos)
+            {
+                ++relTotal;
+                relSubset += subset;
+                if (!subset)
+                    relBad.push_back(&p);
+            }
+        }
+        const bool safe = relTotal > 0 && relSubset == relTotal;
+        if (!safe)
+            ++unsafeMasks;
+        printf("%s %-34s needs %-12s subset of %zu/%zu corpus; relevant (%s) %zu/%zu%s\n", safe ? "ok  " : "WARN",
+               shortName.c_str(), SlotsText(m.slots).c_str(), allSubset, allTotal, *relevant ? relevant : "all",
+               relSubset, relTotal, relTotal == 0 ? "  (no relevant shader in the corpus)" : "");
+        const size_t show = verbose ? relBad.size() : std::min<size_t>(relBad.size(), 5);
+        for (size_t i = 0; i < show; ++i)
+            printf("       not a subset of %-40s which binds %s\n", relBad[i]->key.substr(3).c_str(),
+                   SlotsText(relBad[i]->slots).c_str());
+        if (show < relBad.size())
+            printf("       ... %zu more (-v lists all)\n", relBad.size() - show);
+    }
+
+    printf("\nbus-mask-compat summary: %zu mask shader(s), %d compile failure(s), %zu with relevant passes it does not fit "
+           "(those need the merged (src_vs, mask_ps) constant table, Option B-light)\n",
+           maskCount, maskFailures, unsafeMasks);
+    return maskFailures ? 1 : 0;
 }
 
 } // namespace r5v
