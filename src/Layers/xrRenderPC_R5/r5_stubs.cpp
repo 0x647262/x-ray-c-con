@@ -4966,7 +4966,7 @@ public:
 			//	and would mislead anyone comparing detail cost against the D3D
 			//	path.
 			{
-				const bool have = RImplementation.Details && RImplementation.Details->dtFS;
+				const bool have = RImplementation.has_details();
 				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
 				    "VK details: %u dips, %u verts | batch %u | %u slots awaiting unpack | reset yes",
 				    RCache.stat.r.s_details.dips,

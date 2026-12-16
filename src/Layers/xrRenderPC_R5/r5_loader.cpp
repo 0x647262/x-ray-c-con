@@ -810,7 +810,7 @@ void CRender::PrewarmPipelines()
 	//	(hw_Render_dump) picks E[lod_id] straight off the object's shader: wave0
 	//	and wave1 use E[0], the still pass E[1], all with hw_Geom's declaration;
 	//	the grass shadow draw reuses the wave dump, i.e. E[0] in the shadow scope.
-	if (!budget_hit && Details && Details->dtFS && psDeviceFlags.is(rsDetails) &&
+	if (!budget_hit && has_details() && psDeviceFlags.is(rsDetails) &&
 		Details->hw_Geom && Details->hw_Geom->dcl)
 	{
 		const SDeclaration* ddecl = Details->hw_Geom->dcl._get();
