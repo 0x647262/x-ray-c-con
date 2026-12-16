@@ -74,6 +74,7 @@ struct terrain_input
 	ref_texture tex;
 	bool exists = false;                 // a .dds is on disk; false inputs never gate or trigger a build
 	ID3DBaseTexture* built = nullptr;    // surface the last build sampled
+	u32 built_token = 0;                 // vk_view_token() beside it: a recycled handle moves the token, not the pointer
 };
 
 ref_rt g_rt;
@@ -186,8 +187,16 @@ bool inputs_resident()
 				r5_texture_admit_reload_if_due(t);
 			ready = false;
 		}
-		else if (pending || !t->surface_get_raw())
+		else if (pending)
 			ready = false;
+		else if (!t->surface_get_for_bind())
+		{
+			// RAM-first loads leave a loaded texture with no surface until its first bind, and a
+			// height map is only ever sampled by the build, so nothing else would ever materialize
+			// it. The bind accessor does that (and re-queues the load of a payload the RAM cap
+			// evicted); null means in flight, so this input still gates the build.
+			ready = false;
+		}
 	}
 	return ready;
 }
@@ -204,7 +213,7 @@ bool inputs_changed()
 		if (!in.exists || !t)
 			continue;
 		ID3DBaseTexture* const surf = t->surface_get_raw();
-		if (surf && surf != in.built)
+		if (surf && (surf != in.built || t->vk_view_token() != in.built_token))
 			return true;
 	}
 	return false;
@@ -402,7 +411,7 @@ void r5_ssfx_terrain_update()
 		for (const terrain_input& in : g_inputs)
 		{
 			const CTexture* t = in.tex._get();
-			if (in.exists && t && !t->flags.bLoaded)
+			if (in.exists && t && (!t->flags.bLoaded || !t->surface_get_raw()))
 				VkLog(ELogCategory::Resource, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
 				    "VK ssfx terrain:   '%s' not loaded", log_name(in));
 		}
@@ -417,7 +426,11 @@ void r5_ssfx_terrain_update()
 	}
 
 	for (terrain_input& in : g_inputs)
-		in.built = in.tex._get() ? in.tex->surface_get_raw() : nullptr;
+	{
+		const CTexture* t = in.tex._get();
+		in.built = t ? t->surface_get_raw() : nullptr;
+		in.built_token = t ? t->vk_view_token() : 0;
+	}
 	if (0 == g_builds)
 		VkLog(ELogCategory::Resource, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
 		    "VK ssfx terrain: built after %u frames", g_wait);
