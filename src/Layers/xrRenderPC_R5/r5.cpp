@@ -12542,6 +12542,11 @@ void CRender::Render()
 				Target->phase_ssfx_volumetric_blur();
 		}
 
+		//	Shader bus stage 'lighting': R4 runs it first thing in phase_combine, after the
+		//	lights and volumetrics and before phase_ssao / the SSFX AO and IL passes, which
+		//	read the light accumulator. R5's accumulate and volumetric blur are done here.
+		r5_bus_phase(ShaderBus::stage_lighting);
+
 		//	Ambient occlusion into rt_ssao. The G-buffer is complete and
 		//	untouched by the accumulator, so AO can read it here; it must
 		//	run before the composite, whose scene_lit consumes the result.
@@ -12607,10 +12612,6 @@ void CRender::Render()
 			//	existed) would feed phase_ssfx_ssr's "s_prev_pos" read THIS
 			//	frame's position instead of last frame's.
 		}
-
-		//	Shader bus stage 'lighting': the start of the combine, after the lights, AO/IL and
-		//	volumetrics (R4: first thing in phase_combine).
-		r5_bus_phase(ShaderBus::stage_lighting);
 
 		//	The sky and the clouds, once, straight into the combine destination
 		//	the staging below clears - R4's own order. The combine blends the lit
