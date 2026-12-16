@@ -12943,9 +12943,6 @@ void CRender::Render()
 			if (scope_3D_fake_enabled)
 				Target->phase_3DSSReticle();
 		}
-		//	Shader bus stage 'post': before post processing (R4: after the flares, before phase_pp).
-		r5_bus_phase(ShaderBus::stage_post);
-
 		//	Foundation task: R4 runs seven separate phase functions in this
 		//	slot; collapsing them into ONE call site here is what lets..07 each
 		//	add their own stage inside phase_pp_chain() without ever touching
@@ -13020,6 +13017,11 @@ void CRender::Render()
 			R5_PHASE(R5P_flares);
 			g_pGamePersistent->Environment().RenderFlares();
 		}
+
+		//	Shader bus stage 'post', R4's slot exactly: after combine_2 and the lens flares,
+		//	immediately before phase_pp. The image is rt_pp; the final combine wrote it there
+		//	because pp_begin() asks r5_bus_post_needs_image() (see r5_bus_passes.h).
+		r5_bus_phase(ShaderBus::stage_post);
 
 		//	The actor/camera post-process, R4's slot exactly
 		//	(r4_rendertarget_phase_combine.cpp): after combine_2 AND

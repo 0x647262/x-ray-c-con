@@ -822,6 +822,12 @@ public:
 	//	rt_prev_color.
 	bool SceneComposited() const { return m_bloom_ok && m_composite_ready && !m_composite_failed; }
 
+	//	TRUE between phase_combine_final's pp_begin() and phase_pp() on a frame whose final
+	//	combine (and the lens flares) went into rt_pp instead of the swapchain, i.e. while rt_pp
+	//	holds the finished frame the actor post-process is about to present. The shader bus post
+	//	stage reads and writes that image.
+	bool PostImageInPP() const { return m_pp_active != FALSE; }
+
 	//	Distortion slot: R4's mask-production slot (post-forward,
 	//	post-bloom, r4_rendertarget_phase_combine.cpp) only exists when the
 	//	bloom MRT set is alive - R5_NO_BLOOM has no equivalent late point,

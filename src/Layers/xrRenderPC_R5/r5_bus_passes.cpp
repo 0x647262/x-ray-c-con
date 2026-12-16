@@ -126,6 +126,8 @@ struct bus_pass_run
 	ShaderBus::pass_spec spec;
 	ref_shader shader;
 	bool reads_image = false;
+	// writes the image post processing reads (`"scene"` at the post stage) instead of its own targets
+	bool writes_scene = false;
 	// outputs with a mip chain, a bit each
 	u8 mips = 0;
 	u32 enables = 0;
@@ -172,10 +174,20 @@ void bus_pass_check(const bus_pass_run& r, const xr_vector<ShaderBus::target_spe
 		reason = "this renderer has no compute passes";
 		return;
 	}
-	if (p.output_count == 1 && (!xr_strcmp(p.outputs[0], "scene") || !xr_strcmp(p.outputs[0], "albedo") ||
-	                            !xr_strcmp(p.outputs[0], "light") || !xr_strcmp(p.outputs[0], "heat")))
+	if (p.output_count == 1 && (!xr_strcmp(p.outputs[0], "albedo") || !xr_strcmp(p.outputs[0], "light") ||
+	                            !xr_strcmp(p.outputs[0], "heat")))
 	{
 		reason.printf("this renderer cannot write '%s' yet, a pass writes its own targets here", p.outputs[0].c_str());
+		return;
+	}
+	if (r.writes_scene && p.stage != ShaderBus::stage_post)
+	{
+		reason = "this renderer writes the scene at the post stage only";
+		return;
+	}
+	if (r.writes_scene && p.pingpong.size())
+	{
+		reason = "repeated pixel passes cannot write the scene";
 		return;
 	}
 
@@ -193,7 +205,13 @@ void bus_pass_check(const bus_pass_run& r, const xr_vector<ShaderBus::target_spe
 		string_path name;
 		xr_strcpy(name, in.texture.c_str());
 		fix_texture_name(name);
-		for (u32 o = 0; o < p.output_count; ++o)
+		// the post stage writes rt_pp, the image its s_image copy comes from
+		if (r.writes_scene && !xr_strcmp(name, "$user$pp"))
+		{
+			reason.printf("it reads the scene it writes through '%s'", in.texture.c_str());
+			return;
+		}
+		for (u32 o = 0; o < p.output_count && !r.writes_scene; ++o)
 		{
 			LPCSTR id = p.outputs[o].c_str();
 			string64 own, buf, bufu;
@@ -217,6 +235,9 @@ void bus_pass_check(const bus_pass_run& r, const xr_vector<ShaderBus::target_spe
 			}
 		}
 	}
+
+	if (r.writes_scene)
+		return;
 
 	CRT* first = r5_bus_target_rt(p.outputs[0], false);
 	const ShaderBus::target_spec* own = nullptr;
@@ -252,7 +273,7 @@ void bus_pass_check(const bus_pass_run& r, const xr_vector<ShaderBus::target_spe
 // Moves the run counters of a pass, gives its pass_time and notes it for get_pass_time when note is set.
 void bus_pass_time(bus_pass_run& r, Fvector4& t, bool note = true)
 {
-	const u32 clears = r5_bus_target_clears(r.spec.outputs[0]);
+	const u32 clears = r.writes_scene ? 0 : r5_bus_target_clears(r.spec.outputs[0]);
 	if (clears != r.clears)
 	{
 		r.clears = clears;
@@ -272,11 +293,19 @@ void bus_pass_time(bus_pass_run& r, Fvector4& t, bool note = true)
 		ShaderBus::set_pass_time(r.spec.id, t, Device.dwFrame);
 }
 
-// The scene the passes of a stage read through `s_image`, null before the frame has one.
-CRT* bus_scene()
+// The scene the passes of a stage read through `s_image` and the post stage writes, null when the
+// frame has none. At the scene stage it is rt_scene, the combined scene before the bloom. At the
+// post stage it is rt_pp, the image after the final combine and the lens flares that the actor
+// post-process presents: it holds that image only on a frame that routed the final combine
+// through rt_pp (CRenderTarget::pp_begin, which r5_bus_post_needs_image asks for).
+CRT* bus_scene(u32 stage)
 {
 	CRenderTarget* T = RImplementation.Target;
-	return (T && T->Valid() && T->SceneComposited() && T->rt_scene) ? &*T->rt_scene : nullptr;
+	if (!T || !T->Valid() || !T->SceneComposited())
+		return nullptr;
+	if (stage == ShaderBus::stage_post)
+		return (T->PostImageInPP() && T->rt_pp) ? &*T->rt_pp : nullptr;
+	return T->rt_scene ? &*T->rt_scene : nullptr;
 }
 
 BOOL bus_geom_ensure()
@@ -292,6 +321,15 @@ BOOL bus_geom_ensure()
 	return TRUE;
 }
 } // namespace
+
+bool r5_bus_post_needs_image()
+{
+	const bool svp = Device.m_SecondViewport.IsSVPFrame();
+	for (const bus_pass_run& r : g_runs[ShaderBus::stage_post])
+		if (r.spec.enabled && (!svp || r.spec.svp) && (r.reads_image || r.writes_scene))
+			return true;
+	return false;
+}
 
 void r5_bus_passes_release()
 {
@@ -326,6 +364,7 @@ static void bus_passes_rebuild(u32 serial)
 
 		bus_pass_run r;
 		r.spec = p;
+		r.writes_scene = p.output_count == 1 && !xr_strcmp(p.outputs[0], "scene");
 		for (const bus_pass_run& was : old[p.stage])
 			if (was.spec.id == p.id)
 			{
@@ -396,7 +435,7 @@ void r5_bus_passes_update()
 	for (u32 s = ShaderBus::stage_scene; s <= ShaderBus::stage_post; ++s)
 		for (const bus_pass_run& r : g_runs[s])
 			scene_copy = scene_copy || r.reads_image;
-	CRT* scene = bus_scene();
+	CRT* scene = bus_scene(ShaderBus::stage_scene);
 	if (scene_copy && scene && (!g_scene_copy || g_scene_copy->dwWidth != scene->dwWidth ||
 	                            g_scene_copy->dwHeight != scene->dwHeight || g_scene_copy->fmt != scene->fmt))
 	{
@@ -417,7 +456,7 @@ void r5_bus_phase(u32 stage)
 		return;
 
 	const bool svp = Device.m_SecondViewport.IsSVPFrame();
-	CRT* const scene = bus_scene();
+	CRT* const scene = bus_scene(stage);
 
 	// what the phases around this one staged, put back at the end
 	ID3DRenderTargetView* saved_rt[4];
@@ -443,14 +482,21 @@ void r5_bus_phase(u32 stage)
 		// every output must be a live target before anything is copied or bound
 		CRT* out[4] = {nullptr, nullptr, nullptr, nullptr};
 		bool outputs_ok = true;
-		for (u32 o = 0; o < r.spec.output_count; ++o)
+		if (r.writes_scene)
 		{
-			out[o] = r5_bus_target_rt(r.spec.outputs[o], false);
-			outputs_ok = outputs_ok && out[o] && out[o]->pRT;
+			// the image post processing reads, present only on a frame the final combine went through rt_pp
+			out[0] = scene;
+			outputs_ok = scene && scene->pRT;
 		}
+		else
+			for (u32 o = 0; o < r.spec.output_count; ++o)
+			{
+				out[o] = r5_bus_target_rt(r.spec.outputs[o], false);
+				outputs_ok = outputs_ok && out[o] && out[o]->pRT;
+			}
 		if (!outputs_ok)
 			continue;
-		for (u32 o = 0; o < r.spec.output_count; ++o)
+		for (u32 o = 0; o < r.spec.output_count && !r.writes_scene; ++o)
 			r5_bus_target_rotate(r.spec.outputs[o]);
 
 		// a pingpong pass alternates its output with the partner, an odd count starts the partner as a copy of the output
