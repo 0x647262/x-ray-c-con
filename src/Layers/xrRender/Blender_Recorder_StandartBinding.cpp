@@ -1258,7 +1258,9 @@ static class ssfx_smap_res : public R_constant_setup
 {
 	virtual void setup(R_constant* C)
 	{
-#if defined(USE_DX11)
+//	USE_VK: R5 sizes its sun shadow cascades from o.smapsize
+//	(r5_rendertarget.cpp m_smap_size = o.smapsize), the same value R4 binds.
+#if defined(USE_DX11) || defined(USE_VK)
 		RCache.set_c(C, RImplementation.o.smapsize, 0,0,0);
 #endif
 	}
