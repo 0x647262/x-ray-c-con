@@ -45,6 +45,10 @@
 #include "../xrRenderVK/vkRenderTarget.h"
 #include "../xrRenderVK/vkLog.h"
 #include "r5_rendertarget.h"
+#include "r5_bus_textures.h"
+#include "r5_bus_passes.h"
+#include "r5_bus_targets.h"
+#include "r5_bus_mask.h"
 #include "r5_ssfx_terrain.h"
 #include "r5_fluid.h"
 #include "../../xrEngine/fmesh.h"
@@ -1311,6 +1315,23 @@ void CRender::level_Unload()
 	// bound. Invalidate() directly, not the g_dedicated_server-gated
 	// OnFrameEnd(): level unload must invalidate unconditionally.
 	RCache.Invalidate();
+
+	//	Shader bus resources the left level can still pin: the lane-texture slots
+	//	hold ref_textures (dynamic-model textures a script pointed a lane at), the
+	//	pass list holds compiled shaders and the scene scratch, and the script and
+	//	mask targets (up to seven R32F masks) sit outside Visuals[] and Shaders,
+	//	so nothing below frees them. Same set and order as the device-destroy and
+	//	reset paths (r5_stubs.cpp): texture aliases first (an alias must not
+	//	outlive the target it names), then the passes that sample them, then the
+	//	targets, then the engine masks. Each is re-creatable: the next Begin()'s
+	//	update functions rebuild whatever the registry still lists (their serial /
+	//	epoch latches are reset by these calls). The readback and buffer lanes
+	//	are left alone: they hold staging buffers, not level surfaces, and look
+	//	their source target up by id at capture time.
+	r5_bus_textures_destroy();
+	r5_bus_passes_release();
+	r5_bus_targets_release();
+	r5_bus_mask_release();
 
 	//	MapTextures[0..3] point into the terrain blenders' name buffers, which die with this
 	//	level's shaders: the module drops its copy and zeroes them while they are still valid.
