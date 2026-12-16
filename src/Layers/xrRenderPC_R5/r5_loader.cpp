@@ -45,6 +45,7 @@
 #include "../xrRenderVK/vkRenderTarget.h"
 #include "../xrRenderVK/vkLog.h"
 #include "r5_rendertarget.h"
+#include "r5_ssfx_terrain.h"
 #include "r5_fluid.h"
 #include "../../xrEngine/fmesh.h"
 #include "../../xrEngine/xrLevel.h"
@@ -1156,6 +1157,12 @@ void CRender::level_Load(IReader* fs)
 		    ps_r2_ls_flags.test(R2FLAG_FAST_DETAILS_UPDATE) ? "on" : "off");
 		Details->Load();
 
+		//	SSS24 terrain height map, R4's slot (r4_loader.cpp:99): every visual's shader is
+		//	compiled by now, so RImplementation.MapTextures[0..3] hold the last terrain
+		//	blender's detail names. The module copies them out and marks the map dirty; it is
+		//	built in-frame once those textures are resident. A no-op when gated off.
+		r5_ssfx_terrain_level_loaded();
+
 		//	Last, and inside the non-dedicated arm: it needs the visuals, the
 		//	shader table and the render targets, and a dedicated server has no
 		//	targets to read formats from. Ahead of the summary Msg so the prewarm
@@ -1271,6 +1278,10 @@ void CRender::level_Unload()
 	// bound. Invalidate() directly, not the g_dedicated_server-gated
 	// OnFrameEnd(): level unload must invalidate unconditionally.
 	RCache.Invalidate();
+
+	//	MapTextures[0..3] point into the terrain blenders' name buffers, which die with this
+	//	level's shaders: the module drops its copy and zeroes them while they are still valid.
+	r5_ssfx_terrain_level_unloaded();
 
 	u32 I;
 

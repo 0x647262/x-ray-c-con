@@ -29,6 +29,9 @@
 #include "r5_rendertarget.h"
 #include "r5_fluid.h" // r5_fluid_update/r5_fluid_volumes - CRender::Render() below
 #include "r5_bus_passes.h" // r5_bus_phase - the shader bus pass slots in CRender::Render() below
+#include "r5_ssfx_special_pos.h"
+#include "r5_ssfx_terrain.h"
+#include "r5_ssfx_water_data.h"
 #include "../xrRenderPC_R4/r2_types.h"
 #include "../../xrEngine/environment.h"
 #include "r5_create_shader.h"
@@ -2187,7 +2190,7 @@ static const char* const k_r5_phase_marker[] = {
 	"R5 phase: hom", "R5 phase: sky layer", "R5 phase: scene begin", "R5 phase: flat",
 	"R5 phase: walk", "R5 phase: admit", "R5 phase: sort", "R5 phase: draw",
 	"R5 phase: fluid", "R5 phase: dynamic", "R5 phase: particles gbuffer", "R5 phase: hud",
-	"R5 phase: lods", "R5 phase: details", "R5 phase: wallmarks", "R5 phase: sun smap",
+	"R5 phase: lods", "R5 phase: details", "R5 phase: wallmarks", "R5 phase: ssfx data", "R5 phase: sun smap",
 	"R5 phase: rain", "R5 phase: ssfx sss", "R5 phase: sky depth", "R5 phase: water",
 	"R5 phase: distort", "R5 phase: accumulate", "R5 phase: spot smap", "R5 phase: point smap",
 	"R5 phase: spot volumetric", "R5 phase: emissive", "R5 phase: ssao", "R5 phase: composite",
@@ -12221,7 +12224,7 @@ void CRender::Render()
 		//	after every opaque scene draw that writes the depth the hulls test
 		//	against (flat walk, dynamics, particle G-buffer draws; the verified
 		//	order is render_scene_dynamic ->
-		//	render_scene_particles_gbuffer -> THIS -> scope3dss_tempzb_update
+		//	render_scene_particles_gbuffer -> THIS -> gbuffer_prehud_snapshot
 		//	-> HUD -> lods), still inside the G-buffer scope, strictly BEFORE
 		//	the 3DSS depth snapshot and the HUD pass (the weapon never occludes
 		//	a light) and well before phase_accumulate. SVP/scope frames never
@@ -12235,13 +12238,18 @@ void CRender::Render()
 		//	"after main Part-0 scene draws, before the HUD/secondary scene
 		//	pass". R5's equivalent boundary is here - after
 		//	render_scene_dynamic()/render_scene_particles_gbuffer(), before the HUD
-		//	block below - see CRenderTarget::scope3dss_tempzb_update()'s own
+		//	block below - see CRenderTarget::gbuffer_prehud_snapshot()'s own
 		//	header comment (r5_rendertarget.cpp) for the Vulkan barrier/copy
 		//	mechanics and why the scene's G-buffer scope has to close and
 		//	reopen around it. Gated on scope_3D_fake_enabled exactly as R4
 		//	gates its own copy.
-		if (scope_3D_fake_enabled && Target)
-			Target->scope3dss_tempzb_update();
+		//	The same scope break also takes the SSS24 pre-HUD Position snapshot
+		//	(rt_Position -> rt_Accumulator) when the special-position module is active.
+		//	prehud_pos pairs the snapshot with the special-position draw below: the accumulator
+		//	holds last frame's lighting until a snapshot overwrites it.
+		BOOL prehud_pos = FALSE;
+		if ((scope_3D_fake_enabled || r5_ssfx_special_pos_active()) && Target)
+			prehud_pos = Target->gbuffer_prehud_snapshot(scope_3D_fake_enabled);
 
 		//	The weapon in the player's hands. It is not in the spatial database -
 		//	the HUD manager hands its visuals straight to the graph manager - so
@@ -12318,6 +12326,18 @@ void CRender::Render()
 			R5_PHASE(R5P_wmarks);
 			Target->phase_wallmarks();
 			m_wallmarks_engine->Render();
+		}
+
+		//	SSS24 data passes, R4's slot (r4_R_render.cpp): after wallmarks and before rain.
+		//	$user$ssfx_pos_special (packed normal, no-HUD depth, material id) for SSS/AO, then
+		//	the terrain height map (one-shot, waits for its textures). Both close the open
+		//	scope and restore the staged targets; phase_rain below binds its own. Each is a
+		//	cheap no-op when its module is gated off.
+		{
+			R5_PHASE(R5P_ssfx_data);
+			if (prehud_pos)
+				r5_ssfx_special_pos_draw();
+			r5_ssfx_terrain_update();
 		}
 
 		//	R4's DEFER_RAIN slot: the G-buffer is complete, sky and the
@@ -12680,6 +12700,9 @@ void CRender::Render()
 			if (RImplementation.o.ssfx_water && !Device.m_SecondViewport.IsSVPFrame())
 			{
 				Target->phase_ssfx_water_ssr();
+				//	SSS24 rain ripple simulation, R4's slot: right after the water-SSR
+				//	save, before the blur. A no-op without rain or when gated off.
+				r5_ssfx_rain_ripples();
 				Target->phase_ssfx_water_blur();
 				Target->phase_ssfx_water_waves();
 			}
@@ -13290,7 +13313,7 @@ void CRender::Render()
 			static const char* const s_name[] =
 			{
 				"hom", "skyL", "sceneBg", "flat*", "walk", "admit", "sort", "draw", "fluid", "dyn",
-				"partG", "hud", "lods", "details", "wmark", "smap", "rain",
+				"partG", "hud", "lods", "details", "wmark", "ssfxData", "smap", "rain",
 				//	The ssfx slots follow their enum positions exactly: sss
 				//	right after rain, ssr/water right after comp, fog right
 				//	after bloom (r5.h eR5Phase is the order contract). ssfxRain

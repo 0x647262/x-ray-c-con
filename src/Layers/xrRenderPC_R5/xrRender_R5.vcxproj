@@ -87,6 +87,11 @@
     <ClInclude Include="r5_bus_textures.h" />
     <ClInclude Include="r5_bus_targets.h" />
     <ClInclude Include="r5_bus_passes.h" />
+    <ClInclude Include="r5_rt_ops.h" />
+    <ClInclude Include="r5_ssfx_scope.h" />
+    <ClInclude Include="r5_ssfx_special_pos.h" />
+    <ClInclude Include="r5_ssfx_terrain.h" />
+    <ClInclude Include="r5_ssfx_water_data.h" />
     <ClInclude Include="r5_vk_demand.h" />
     <ClInclude Include="..\xrRender\LightTrack.h" />
     <ClInclude Include="..\xrRender\du_box.h" />
@@ -233,6 +238,11 @@
     <ClCompile Include="r5_bus_textures.cpp" />
     <ClCompile Include="r5_bus_targets.cpp" />
     <ClCompile Include="r5_bus_passes.cpp" />
+    <ClCompile Include="r5_rt_ops.cpp" />
+    <ClCompile Include="r5_ssfx_scope.cpp" />
+    <ClCompile Include="r5_ssfx_special_pos.cpp" />
+    <ClCompile Include="r5_ssfx_terrain.cpp" />
+    <ClCompile Include="r5_ssfx_water_data.cpp" />
     <ClCompile Include="r5_vk_demand.cpp" />
     <ClCompile Include="..\xrRender\du_box.cpp" />
     <ClCompile Include="..\xrRender\du_cone.cpp" />

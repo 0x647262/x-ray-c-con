@@ -233,7 +233,7 @@ public:
 	//	3DSS (3D Shader Scopes) producer target - R4's rt_tempzb
 	//	("$user$temp_zb", r4_rendertarget.cpp), a full-resolution D24S8
 	//	snapshot of the base depth buffer taken once per frame after Part-0
-	//	scene draws (CRenderTarget::scope3dss_tempzb_update(), below) so type-2
+	//	scene draws (CRenderTarget::gbuffer_prehud_snapshot(), below) so type-2
 	//	lens shaders (models_scope_zwrite.s's "s_base" bind) can sample a
 	//	static depth reference while the LIVE base depth keeps moving under
 	//	later G-buffer/forward work. Same format/lifetime as rt_Depth - created
@@ -242,12 +242,9 @@ public:
 	//	not need a vid_restart to take effect.
 	ref_rt rt_tempzb;
 
-	//	R4 dropped its own r2_RT_ssfx_taa define when it moved to taa_data/pv_frame
-	//	targets; R5 keeps the original registry name for its TAA history.
-	static constexpr LPCSTR r5_RT_ssfx_taa = "$user$ssfx_taa";
-
-	//	R4's exact registry aliases/size/format (r2_types.h: r2_RT_ssfx_taa =
-	//	"$user$ssfx_taa", r2_RT_ssfx_accum = "$user$ssfx_accum";
+	//	R4's registry aliases/size/format (r2_types.h: rt_ssfx_taa is registered as
+	//	r2_RT_ssfx_taa_data = "$user$ssfx_rt_ssfx_taa_data" and rt_prev_color as
+	//	r2_RT_ssfx_taa_pv_frame = "$user$ssfx_taa_pv_frame"; r2_RT_ssfx_accum = "$user$ssfx_accum";
 	//	r4_rendertarget.cpp's CRenderTarget::CRenderTarget() - both full-res
 	//	A16B16G16R16F, created unconditionally). rt_ssfx_taa is TAA's own
 	//	persistent "prepared motion vector" history, ping-ponged via a copy
@@ -671,7 +668,7 @@ public:
 	//	stable across every render- quality combination" property the contract
 	//	acceptance criteria need. Same size/format as rt_scene (Create()) so
 	//	the capture blit never stretches even on the common rt_scene-source
-	//	frame. Registry name is R4's own r2_RT_ssfx_prev_frame (Create(),
+	//	frame. Registry name is R4's own r2_RT_ssfx_taa_pv_frame (Create(),
 	//	r5_rendertarget.cpp) - see that call site for why the STRING is R4's
 	//	even though the write trigger is not. SceneComposited() above is the
 	//	public query for whether phase_composite() wrote anything real THIS
@@ -1071,7 +1068,7 @@ public:
 	//	records it in CRender's pending table; CRenderDeviceRenderR5::Begin()
 	//	applies the results two frames later. Called from CRender::Render right
 	//	after render_scene_particles_gbuffer(), inside the G-buffer scope, before
-	//	scope3dss_tempzb_update() and the HUD. Changes nothing that is rendered.
+	//	gbuffer_prehud_snapshot() and the HUD. Changes nothing that is rendered.
 	//	Lives in r5_rendertarget.cpp because the hull geometry and mask pass are
 	//	file-statics there. Skips itself before phase_accumulate's lazy accum_init
 	//	has run (m_accum_ready) and on SVP frames.
@@ -1642,12 +1639,15 @@ public:
 	//	reads the result as "s_rimage" - see rt_ssfx_generic_temp's own header
 	//	comment.
 	void ssfx_generic_temp_update();
-	//	3DSS (3D Shader Scopes) producer 1 of 2 - snapshots rt_Depth into
-	//	rt_tempzb ("$user$temp_zb"). Called once per frame from the r5.cpp call
-	//	site, after render_scene_particles_gbuffer(), before the HUD block - R4's
-	//	own boundary. See the definition (r5_rendertarget.cpp) for the Vulkan
-	//	barrier/copy shape.
-	void scope3dss_tempzb_update();
+	//	Pre-HUD G-buffer snapshots behind ONE scope break. Called once per frame from the
+	//	r5.cpp call site, after render_scene_particles_gbuffer(), before the HUD block -
+	//	R4's own boundary. do_depth snapshots rt_Depth into rt_tempzb ("$user$temp_zb",
+	//	3DSS producer 1 of 2, scope_3D_fake_enabled); independently, when the SSS24
+	//	special-position module is active, rt_Position is copied into rt_Accumulator
+	//	(R4's CopyResource at r4_R_render.cpp:242, the "no HUD" depth of
+	//	$user$ssfx_pos_special). See the definition (r5_rendertarget.cpp) for the
+	//	Vulkan barrier/copy shape. Returns TRUE when the Position snapshot was taken.
+	BOOL gbuffer_prehud_snapshot(BOOL do_depth);
 	//	3DSS (3D Shader Scopes) reticle phase - R4's phase_3DSSReticle. Called
 	//	once per frame from the r5.cpp call site, between
 	//	phase_ssfx_motion_blur and phase_pp_chain - R4's own slot.

@@ -45,6 +45,10 @@
 #include "../xrRender/FBasicVisual.h"
 #include "r5_rendertarget.h"
 #include "r5_bus_passes.h" // r5_bus_post_needs_image
+#include "r5_ssfx_scope.h"
+#include "r5_ssfx_special_pos.h"
+#include "r5_ssfx_terrain.h"
+#include "r5_ssfx_water_data.h"
 //	FVF::TL / FVF::F_TL - the "already transformed" vertex R4 feeds every
 //	mounted full-screen stub.vs through (its g_combine, r4_rendertarget.cpp).
 //	Not reachable through any other header in this chain; r5_sectors.cpp and
@@ -81,12 +85,6 @@
 #include "../xrRenderVK/vkTexture.h"
 #include "../xrRenderVK/vkLog.h"
 #include "../xrRenderPC_R4/r2_types.h"
-//	R4 on this base dropped the TAA previous-frame copy (the upscaler keeps its own
-//	history), so r2_types.h no longer names it. R5 still creates the target under
-//	the same registry name its Phase 6 history consumers sample.
-#ifndef r2_RT_ssfx_prev_frame
-#define r2_RT_ssfx_prev_frame "$user$ssfx_prev_frame"
-#endif
 #include "r5_fluid.h" // r5_fluid_sim_shutdown() - CRenderTarget::Destroy() below
 //	r5_build_shader_defines (corpus-PS helper needs the same engine define set
 //	every embedded compile in this file already gets) and nothing else - the
@@ -2118,8 +2116,9 @@ BOOL CRenderTarget::Create()
 	rt_tempzb.create("$user$temp_zb", m_width, m_height, D3DFMT_D24S8);
 	//	R4's exact registry aliases/size/format - see rt_ssfx_taa's own header
 	//	comment (r5_rendertarget.h) for the full R4 citation. Unconditional,
-	//	same reasoning as rt_ssfx_volumetric/rt_ssfx_rain.
-	rt_ssfx_taa.create(r5_RT_ssfx_taa, m_width, m_height, D3DFMT_A16B16G16R16F);
+	//	same reasoning as rt_ssfx_volumetric/rt_ssfx_rain. rt_ssfx_taa carries R4's
+	//	TAA data role (r2_RT_ssfx_taa_data).
+	rt_ssfx_taa.create(r2_RT_ssfx_taa_data, m_width, m_height, D3DFMT_A16B16G16R16F);
 	rt_ssfx_accum.create(r2_RT_ssfx_accum, m_width, m_height, D3DFMT_A16B16G16R16F);
 	if (!rt_ssfx_taa || !rt_ssfx_accum)
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: SSFX TAA history/scratch unavailable, phase_ssfx_taa will stay idle");
@@ -2441,8 +2440,16 @@ BOOL CRenderTarget::Create()
 	//	r4_rendertarget.cpp - see rt_ssfx_water's own header comment
 	//	(r5_rendertarget.h).
 	rt_ssfx_water.create(r2_RT_ssfx_water, m_width, m_height, D3DFMT_A8R8G8B8);
-	rt_ssfx_water_waves.create(r2_RT_ssfx_water_waves, 512, 512, D3DFMT_A8R8G8B8);
-	if (!rt_ssfx_water || !rt_ssfx_water_waves)
+	//	SSS24 water data module (rain ripples, two-pass waves). Created HERE, ahead of the
+	//	waves target: when it owns $user$ssfx_water_waves (SSS24 waves build shader present)
+	//	this class must not register its own 512x512 one under the same name - the resource
+	//	manager would hand the first-registered CRT to both. Without the build shader
+	//	(SSS23) the module owns nothing and the single-pass path below is unchanged.
+	r5_ssfx_water_data_create(m_width, m_height);
+	const bool waves_owned = r5_ssfx_water_waves_owned();
+	if (!waves_owned)
+		rt_ssfx_water_waves.create(r2_RT_ssfx_water_waves, 512, 512, D3DFMT_A8R8G8B8);
+	if (!rt_ssfx_water || (!waves_owned && !rt_ssfx_water_waves))
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: SSFX water scratch unavailable, phase_ssfx_water_blur/waves will stay idle");
 	if (RImplementation.o.ssfx_bloom)
 	{
@@ -2504,12 +2511,11 @@ BOOL CRenderTarget::Create()
 	//	Same size/format as rt_scene, since it is a same-resolution copy of it
 	//	- see rt_prev_color's own comment (r5_rendertarget.h) for why the
 	//	source is rt_scene and not rt_Color. Registry name is R4's OWN
-	//	r2_RT_ssfx_prev_frame ("$user$ssfx_prev_frame", r2_types.h) rather than
+	//	r2_RT_ssfx_taa_pv_frame ("$user$ssfx_taa_pv_frame", r2_types.h) rather than
 	//	an invented one - a corpus shader ported 1 from R4 that samples
-	//	"s_previous_frame"/ "s_ssfx_prev_frame" (blender_smaa.cpp's
-	//	s_previous_depth is a DIFFERENT R4 target, r2_RT_ssfx_prevPos - not
-	//	this one) resolves against this target with zero extra plumbing when
-	//	its wave lands. The WRITE trigger differs from R4's (every real scene
+	//	"s_previous" (blender_smaa.cpp's s_previous_depth is a DIFFERENT R4
+	//	target, r2_RT_ssfx_prevPos - not this one) resolves against this target
+	//	with zero extra plumbing when its wave lands. The WRITE trigger differs from R4's (every real scene
 	//	frame here, TAA-only there - see the header comment) but the registry
 	//	identity does not need to. Created unconditionally, independent of
 	//	m_bloom_ok - if bloom setup fails and rt_scene never comes to exist,
@@ -2517,9 +2523,9 @@ BOOL CRenderTarget::Create()
 	//	from it (SceneComposited() gate), so an rt_prev_color with no source
 	//	just never gets written that session, same "infra with a dormant
 	//	producer" shape rt_MotionVectors already has.
-	rt_prev_color.create(r2_RT_ssfx_prev_frame, m_width, m_height, D3DFMT_A8R8G8B8);
+	rt_prev_color.create(r2_RT_ssfx_taa_pv_frame, m_width, m_height, D3DFMT_A8R8G8B8);
 	if (!rt_prev_color)
-		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: $user$ssfx_prev_frame unavailable, Phase 6 history consumers will read stale/black previous-frame colour");
+		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: $user$ssfx_taa_pv_frame unavailable, Phase 6 history consumers will read stale/black previous-frame colour");
 
 	//	Sun shafts: R4's pair, full resolution and A8R8G8B8 exactly as
 	//	r4_rendertarget.cpp creates them. Their absence costs shafts alone.
@@ -2623,6 +2629,14 @@ BOOL CRenderTarget::Create()
 	if (!rt_menu_color || !rt_menu_mask)
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: menu compositor targets unavailable, PP UI falls back to the ungraded direct path");
 
+	//	SSS24 / 3DSS modules. Each owns its targets and gates itself (ssfx_core plus its own
+	//	shader files), so a stock install creates nothing here. After rt_scene so the scope
+	//	module's scene copy takes its format. Nothing may be recorded here (outside
+	//	BeginFrame); the targets are zero-filled by the prime hooks in phase_frame_begin.
+	r5_ssfx_scope_create(m_width, m_height, rt_scene ? rt_scene->fmt : D3DFMT_A8R8G8B8);
+	r5_ssfx_special_pos_create(m_width, m_height);
+	r5_ssfx_terrain_create();
+
 	if (!Valid())
 	{
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: G-buffer creation failed at %ux%u", m_width, m_height);
@@ -2642,55 +2656,90 @@ BOOL CRenderTarget::Create()
 //	then reopens the IDENTICAL G-buffer attachment set with LOAD (not CLEAR) so
 //	the HUD draws that immediately follow this call see the untouched G-buffer
 //	content, exactly as if this function had never run.
-void CRenderTarget::scope3dss_tempzb_update()
+//
+//	It also takes the pre-HUD Position snapshot R4 makes at r4_R_render.cpp:242
+//	(CopyResource(rt_Accumulator <- rt_Position) before the HUD draw), the "no HUD"
+//	depth that $user$ssfx_pos_special packs (r5_ssfx_special_pos.h). Both snapshots
+//	share the one scope break. rt_Accumulator is only scratch here: phase_accumulate
+//	clears it again once per frame before any lighting writes it.
+//
+//	do_depth: the 3DSS depth snapshot (scope_3D_fake_enabled at the call site).
+//	The Position snapshot runs when the special-position module owns a target; TRUE when
+//	it was taken (the special-position draw must be paired with it on the same frame).
+BOOL CRenderTarget::gbuffer_prehud_snapshot(BOOL do_depth)
 {
-	if (!Valid() || !rt_Depth || !rt_tempzb)
-		return;
+	if (!Valid() || !rt_Depth)
+		return FALSE;
 	if (!FrameLoopVK.m_frame_valid)
-		return;
+		return FALSE;
 
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
 	if (VK_NULL_HANDLE == cmd)
-		return;
+		return FALSE;
 
-	VkImage src_img = RenderTargetsVK.ImageOf((VkImageView)rt_Depth->pZRT);
-	VkImage dst_img = RenderTargetsVK.ImageOf((VkImageView)rt_tempzb->pZRT);
-	if (VK_NULL_HANDLE == src_img || VK_NULL_HANDLE == dst_img)
-		return;
+	VkImage src_img = VK_NULL_HANDLE;
+	VkImage dst_img = VK_NULL_HANDLE;
+	if (do_depth && rt_tempzb)
+	{
+		src_img = RenderTargetsVK.ImageOf((VkImageView)rt_Depth->pZRT);
+		dst_img = RenderTargetsVK.ImageOf((VkImageView)rt_tempzb->pZRT);
+	}
+	do_depth = VK_NULL_HANDLE != src_img && VK_NULL_HANDLE != dst_img;
+	const BOOL do_pos = r5_ssfx_special_pos_active() && rt_Position && rt_Accumulator &&
+	    rt_Position->pRT && rt_Accumulator->pRT;
+	if (!do_depth && !do_pos)
+		return FALSE;
 
 	RenderScopeVK.End(cmd);
 
-	//	rt_Depth: VK_RenderScope::End(cmd) ONLY calls vkCmdEndRendering plus
-	//	perf bookkeeping - it does NOT transition any attachment's layout; only
-	//	Set() does that (this class's own header comment, vkRenderTarget.h).
-	//	rt_Depth is therefore still DEPTH_STENCIL_ATTACHMENT_OPTIMAL here,
-	//	exactly the real state RenderToTarget's own raw-End precedent relies on
-	//	for the swapchain (COLOR_ATTACHMENT_OPTIMAL before/after its own End()
-	//	call, this file). The RCache.set_ZB/set_RT_apply reopen below runs
-	//	through Set(), which performs the shader-read <-> attachment transition
-	//	on ITS OWN images - but this barrier is not that path, so it must state
-	//	rt_Depth's true current layout itself.
-	const r5_blit_side depth_src{src_img, m_width, m_height,
-		VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-		VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-		VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-		VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-		VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
+	if (do_pos)
+	{
+		//	CopyColor is legal mid-G-buffer: the scope is closed above and the reopen below
+		//	LOADs. It declines (samples, format or extent mismatch) with nothing recorded;
+		//	then pos_special reads whatever the accumulator held, so say so once.
+		static bool s_pos_copy_declined_logged = false;
+		if (!RenderTargetsVK.CopyColor(cmd, (VkImageView)rt_Position->pRT, (VkImageView)rt_Accumulator->pRT) &&
+		    !s_pos_copy_declined_logged)
+		{
+			s_pos_copy_declined_logged = true;
+			VkLog(ELogCategory::Resource, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+			    "VK ssfx pos_special: Position->Accumulator pre-HUD copy declined, no-HUD depth is stale");
+		}
+	}
+	if (do_depth)
+	{
+		//	rt_Depth: VK_RenderScope::End(cmd) ONLY calls vkCmdEndRendering plus
+		//	perf bookkeeping - it does NOT transition any attachment's layout; only
+		//	Set() does that (this class's own header comment, vkRenderTarget.h).
+		//	rt_Depth is therefore still DEPTH_STENCIL_ATTACHMENT_OPTIMAL here,
+		//	exactly the real state RenderToTarget's own raw-End precedent relies on
+		//	for the swapchain (COLOR_ATTACHMENT_OPTIMAL before/after its own End()
+		//	call, this file). The RCache.set_ZB/set_RT_apply reopen below runs
+		//	through Set(), which performs the shader-read <-> attachment transition
+		//	on ITS OWN images - but this barrier is not that path, so it must state
+		//	rt_Depth's true current layout itself.
+		const r5_blit_side depth_src{src_img, m_width, m_height,
+			VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+			VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+			VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+			VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+			VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
 
-	//	rt_tempzb: rests at SHADER_READ_ONLY_OPTIMAL both before and after - it
-	//	is NEVER bound as an attachment through the normal scope machinery,
-	//	only copied into (here) and sampled (models_scope_zwrite.s's "s_base"),
-	//	so its resting layout never changes and its VK_RenderTargets record
-	//	stays truthful without this call updating it. Real prior-frame hazard,
-	//	not a discard: last frame's zwrite/ reticle draws sampled it, so the
-	//	barrier below waits on that fragment-shader read before the transfer
-	//	write, exactly as a persisting, every-frame-resampled target requires.
-	const r5_blit_side depth_dst{dst_img, m_width, m_height,
-		VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-		VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
+		//	rt_tempzb: rests at SHADER_READ_ONLY_OPTIMAL both before and after - it
+		//	is NEVER bound as an attachment through the normal scope machinery,
+		//	only copied into (here) and sampled (models_scope_zwrite.s's "s_base"),
+		//	so its resting layout never changes and its VK_RenderTargets record
+		//	stays truthful without this call updating it. Real prior-frame hazard,
+		//	not a discard: last frame's zwrite/ reticle draws sampled it, so the
+		//	barrier below waits on that fragment-shader read before the transfer
+		//	write, exactly as a persisting, every-frame-resampled target requires.
+		const r5_blit_side depth_dst{dst_img, m_width, m_height,
+			VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+			VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
 
-	r5_transfer_copy_depth(cmd, depth_src, depth_dst);
+		r5_transfer_copy_depth(cmd, depth_src, depth_dst);
+	}
 
 	//	Reopen the SAME G-buffer set phase_scene_begin established - LOAD, not
 	//	CLEAR, so the content this closed scope was holding (this frame's
@@ -2715,6 +2764,7 @@ void CRenderTarget::scope3dss_tempzb_update()
 	RCache.set_RT(rt_MotionVectors->pRT, 3);
 	RCache.set_ZB(rt_Depth->pZRT);
 	RCache.set_RT_apply();
+	return do_pos;
 }
 
 
@@ -3000,6 +3050,14 @@ void CRenderTarget::Destroy()
 	m_menu_distort_ready = FALSE;
 	m_menu_distort_failed = FALSE;
 	m_pp_chain = 0;
+	//	SSS24 module targets go last: the texture lists above (ssfxsss/ssfxao/... build
+	//	lists, the pp lists) bind them and are freed by the shutdowns, so no list outlives
+	//	a target. Device reset reaches here through Target destroy/create, so no
+	//	separate release hook exists.
+	r5_ssfx_water_data_destroy();
+	r5_ssfx_terrain_destroy();
+	r5_ssfx_special_pos_destroy();
+	r5_ssfx_scope_destroy();
 	//	Prime latch, same reset reason as m_lum_primed above: vid_restart
 	//	deletes and re-Creates the object, so the next phase_frame_begin must
 	//	re-arm the clear against the fresh target.
@@ -4286,7 +4344,7 @@ BOOL CRenderTarget::luminance_init()
 //
 //	Three properties are load-bearing:
 //	- LAYOUT. VK_RenderScope::End only ends the rendering scope, it transitions
-//	  no attachment (scope3dss_tempzb_update's own note), so this target can
+//	  no attachment (gbuffer_prehud_snapshot's own note), so this target can
 //	  still be COLOR_ATTACHMENT_OPTIMAL from the producer's scope.
 //	  VK_RenderTargets::Transition is therefore asked for the shader-read
 //	  resting layout FIRST: it reads the tracked layout, no-ops when already
@@ -4640,6 +4698,18 @@ void CRenderTarget::phase_frame_begin()
 		r5_set_single_RT(rt_secondVP->pRT, nullptr);
 		RenderScopeVK.ClearNextOpen("secondVP prime", 0.f);
 		RCache.set_RT_apply();
+	}
+
+	//	SSS24 / 3DSS module targets: one-time zero fill so no shader samples them in
+	//	UNDEFINED layout (dry-weather frames, before the first scope-in, before the first
+	//	terrain build). Create() runs outside BeginFrame and cannot clear. Each hook is a
+	//	cheap no-op once primed or when its module is gated off.
+	if (FrameLoopVK.m_frame_valid)
+	{
+		r5_ssfx_scope_prime();
+		r5_ssfx_special_pos_prime();
+		r5_ssfx_terrain_prime();
+		r5_ssfx_water_data_prime();
 	}
 
 	//	Expose the sky the way R4 does: point s_tonemap at the completed
@@ -8118,7 +8188,7 @@ static BOOL r5_light_scissor(const Fvector& cVS, float radius, u32 W, u32 H, Ire
 //	is the only way it can become visible again.
 //
 //	WHERE: CRender::Render calls this right after render_scene_particles_gbuffer()
-//	(the last opaque scene draw), before scope3dss_tempzb_update() and the HUD, so
+//	(the last opaque scene draw), before gbuffer_prehud_snapshot() and the HUD, so
 //	the depth the hulls test against holds the whole world and the weapon never
 //	occludes a light. It lives in this file because g_accum_mask, g_lv_geom,
 //	r5_light_volume_xform and r5_accum_set_volume_xform are file-statics.
@@ -14785,7 +14855,7 @@ static void r5_ssfx_copy_blit(STextureList* src)
 //	the End bypasses RCache, so without the dirty flag the next set_RT_apply
 //	early-outs on its unchanged staged bindings, never reopens a scope, and
 //	every following draw is silently dropped as draws_no_scope (see
-//	scope3dss_tempzb_update's own note). CopyColor leaves both targets in
+//	gbuffer_prehud_snapshot's own note). CopyColor leaves both targets in
 //	SHADER_READ_ONLY_OPTIMAL with their records updated, which is the layout
 //	the draw path's next scope switch would have returned them to.
 static BOOL r5_ssfx_copy_direct(const ref_rt& src, const ref_rt& dst)
@@ -14944,6 +15014,13 @@ void CRenderTarget::phase_3DSSReticle()
 	//	(rt_Generic_0 has moved on since the composite-time copy too).
 	ssfx_generic_temp_update();
 
+	//	Step 2b (SSS24): refresh $user$scene_final / $user$upscaled_pos / $user$upscaled_heat,
+	//	the inputs of models_scope_reticle*.s (s_prev_frame, s_position, s_heat). Copies, not
+	//	aliases: step 3 attaches rt_scene and rt_Position to the same draw. Closes the open
+	//	scope and invalidates the staged targets, which step 3 re-stages. A no-op when the
+	//	module is gated off (no 3DSS scope shaders installed), costing nothing outside a scope.
+	r5_ssfx_scope_prepare();
+
 	//	Step 3: Generic0 + Position + base depth.
 	r5_set_dual_RT(rt_scene->pRT, rt_Position->pRT, rt_Depth->pZRT);
 
@@ -14954,6 +15031,19 @@ void CRenderTarget::phase_3DSSReticle()
 
 	//	Step 5: strict back-to-front drain under HUD projection.
 	RImplementation.render_ScopeSorted();
+}
+
+//	Binds $user$ssfx_pos_special (SSS24 special-position buffer, r5_ssfx_special_pos.h) on a
+//	build list whose shader declares s_pos_special (ssfx_ao, ssfx_sss, ssfx_sss_ext). Nothing
+//	is pushed when the shader does not reflect the slot or the module is gated off (the slot
+//	then reads the logged transparent-black stand-in, as before the module existed).
+static void r5_bind_pos_special(STextureList* list, R_constant_table& table)
+{
+	CRT* rt = r5_ssfx_pos_special();
+	if (!rt || !rt->pTexture)
+		return;
+	if (const R_constant* c = table.get("s_pos_special"))
+		list->push_back(std::make_pair(u32(c->samp.index), rt->pTexture));
 }
 
 BOOL CRenderTarget::ssfxao_init()
@@ -14994,6 +15084,7 @@ BOOL CRenderTarget::ssfxao_init()
 	bind_if(g_ssfxao_build_tex, g_ssfxao_build_table, "s_motion_vectors", rt_MotionVectors);
 	bind_if(g_ssfxao_build_tex, g_ssfxao_build_table, "ssfx_ao", rt_ssfx_ao);
 	bind_if(g_ssfxao_build_tex, g_ssfxao_build_table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_pos_special(g_ssfxao_build_tex, g_ssfxao_build_table);
 	if (const R_constant* J = g_ssfxao_build_table.get("jitter0"))
 		g_ssfxao_build_tex->push_back(std::make_pair(u32(J->samp.index), g_ssfx_jitter));
 
@@ -16439,6 +16530,7 @@ BOOL CRenderTarget::ssfxsss_init()
 	bind_if(g_ssfxsss_build_tex, g_ssfxsss_build_table, "s_motion_vectors", rt_MotionVectors);
 	bind_if(g_ssfxsss_build_tex, g_ssfxsss_build_table, "sss_image", rt_ssfx_sss);
 	bind_if(g_ssfxsss_build_tex, g_ssfxsss_build_table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_pos_special(g_ssfxsss_build_tex, g_ssfxsss_build_table);
 	if (const R_constant* J = g_ssfxsss_build_table.get("jitter0"))
 		g_ssfxsss_build_tex->push_back(std::make_pair(u32(J->samp.index), g_ssfx_jitter));
 
@@ -16706,6 +16798,7 @@ BOOL CRenderTarget::ssfxsssext_init()
 	bind_if(g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table, "s_motion_vectors", rt_MotionVectors);
 	bind_if(g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table, "sss_image", rt_ssfx_sss_ext);
 	bind_if(g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_pos_special(g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table);
 	if (const R_constant* J = g_ssfxsssext_build_table.get("jitter0"))
 		g_ssfxsssext_build_tex_ext->push_back(std::make_pair(u32(J->samp.index), g_ssfx_jitter));
 
@@ -16714,6 +16807,7 @@ BOOL CRenderTarget::ssfxsssext_init()
 	bind_if(g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table, "s_motion_vectors", rt_MotionVectors);
 	bind_if(g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table, "sss_image", rt_ssfx_sss_ext2);
 	bind_if(g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_pos_special(g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table);
 	if (const R_constant* J = g_ssfxsssext_build_table.get("jitter0"))
 		g_ssfxsssext_build_tex_ext2->push_back(std::make_pair(u32(J->samp.index), g_ssfx_jitter));
 
@@ -17475,7 +17569,9 @@ static void r5_ssfxwater_shutdown()
 
 BOOL CRenderTarget::ssfxwater_init()
 {
-	if (!rt_ssfx_water || !rt_ssfx_water_waves || !rt_ssfx_temp || !rt_ssfx_temp2)
+	//	The waves target is the SSS24 module's when it owns the two-pass waves.
+	const bool waves_owned = r5_ssfx_water_waves_owned();
+	if (!rt_ssfx_water || (!waves_owned && !rt_ssfx_water_waves) || !rt_ssfx_temp || !rt_ssfx_temp2)
 		return FALSE;
 
 	//	Blur - r3\ssfx_water_blur.ps, ONE shader, reused twice (E[0]/E[1],
@@ -17491,11 +17587,15 @@ BOOL CRenderTarget::ssfxwater_init()
 	if (!r5_pp_fixed_function_state(g_ssfxwater_noblur_table, "smp_linear", g_ssfxwater_noblur_state))
 		return FALSE;
 
-	//	Waves - r3\ssfx_water_waves.ps (E[5], blender_blur.cpp).
-	if (!pp_stage_init("stub_screen_space", "ssfx_water_waves", "r5_ssfx_water_waves", g_ssfxwater_waves_table, g_ssfxwater_waves_ps, g_ssfxwater_waves_vs))
-		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxwater_waves_table, "smp_linear", g_ssfxwater_waves_state))
-		return FALSE;
+	//	Waves - r3\ssfx_water_waves.ps (E[5], blender_blur.cpp). Single-pass SSS23 path only;
+	//	the SSS24 module draws its own two passes.
+	if (!waves_owned)
+	{
+		if (!pp_stage_init("stub_screen_space", "ssfx_water_waves", "r5_ssfx_water_waves", g_ssfxwater_waves_table, g_ssfxwater_waves_ps, g_ssfxwater_waves_vs))
+			return FALSE;
+		if (!r5_pp_fixed_function_state(g_ssfxwater_waves_table, "smp_linear", g_ssfxwater_waves_state))
+			return FALSE;
+	}
 
 	if (!g_ssfxwater_height)
 		g_ssfxwater_height.create("fx\\water_height");
@@ -17529,7 +17629,11 @@ BOOL CRenderTarget::ssfxwater_init()
 	//	but present; a body that reads 'water_waves' needs the height texture
 	//	and is not drawn without it.
 	xr_delete(g_ssfxwater_waves_tex);
-	if (const R_constant* c_waves = g_ssfxwater_waves_table.get("water_waves"))
+	if (waves_owned)
+	{
+		//	No list: phase_ssfx_water_waves forwards to the module before it looks at one.
+	}
+	else if (const R_constant* c_waves = g_ssfxwater_waves_table.get("water_waves"))
 	{
 		if (g_ssfxwater_height)
 		{
@@ -17642,6 +17746,13 @@ BOOL CRenderTarget::phase_ssfx_water_blur()
 //	Fully self-contained - see this method's own header declaration.
 void CRenderTarget::phase_ssfx_water_waves()
 {
+	//	SSS24: the module draws the two-pass waves (height into _tmp, normals + mips into the
+	//	256x256 target). Nothing of this class's single-pass path is touched.
+	if (r5_ssfx_water_waves_owned())
+	{
+		r5_ssfx_water_waves();
+		return;
+	}
 	if (!m_ssfxwater_ready && !m_ssfxwater_failed)
 	{
 		m_ssfxwater_ready = ssfxwater_init();
@@ -18246,7 +18357,7 @@ BOOL CRenderTarget::ssfxtaa_init()
 	g_ssfxtaa_resolve_tex_scene->push_back(std::make_pair(u32(c_cur->samp.index), rt_scene->pTexture));
 	g_ssfxtaa_resolve_tex_smaa->push_back(std::make_pair(u32(c_cur->samp.index), rt_smaa_out->pTexture));
 	g_ssfxtaa_resolve_tex_ppscratch->push_back(std::make_pair(u32(c_cur->samp.index), rt_pp_scratch->pTexture));
-	//	R4's r2_RT_ssfx_prev_frame - R5 reuses the same registry-named
+	//	R4's r2_RT_ssfx_taa_pv_frame - R5 reuses the same registry-named
 	//	buffer, rt_prev_color, for E[1]'s "s_previous" read here. Correct
 	//	only because phase_ssfx_taa now ALSO writes rt_prev_color itself,
 	//	between E[1] and E[2] (see that copy's own
@@ -19995,8 +20106,9 @@ BOOL CRenderTarget::pp_init()
 	}
 
 	//	Both elements read the same three inputs, at their OWN reflected slots.
-	//	s_base0 and s_base1 both resolve to rt_pp: postprocess.s points both at
-	//	$user$albedo, so the mounted body's two reads are two reads of one
+	//	s_base0 and s_base1 both resolve to rt_pp: SSS24's postprocess.s points both
+	//	at $user$scene_final (SSS23: $user$albedo) - neither name is looked up here,
+	//	this list binds rt_pp explicitly - so the mounted body's two reads are two reads of one
 	//	target (the duality offset between them is in the tc, not the source).
 	//	s_base1 is bind-if-present for the same reason every other optional
 	//	slot in this file is - DXC reflection only keeps names a body actually
@@ -20881,7 +20993,7 @@ void CRenderTarget::phase_rain()
 //	sample or transfer is ordered against this one through that chain, without
 //	each caller having to know which. Naming the same layout on the way out is
 //	what keeps the VK_RenderTargets record truthful without these calls
-//	updating it, the identical contract scope3dss_tempzb_update's destination
+//	updating it, the identical contract gbuffer_prehud_snapshot's destination
 //	side relies on.
 static r5_blit_side r5_rest_side(VkImage image, u32 w, u32 h)
 {

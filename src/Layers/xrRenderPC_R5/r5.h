@@ -127,6 +127,7 @@ enum eR5Phase
 	R5P_lods,       // render_scene_lods
 	R5P_details,    // CDetailManager::Render (grass)
 	R5P_wmarks,     // phase_wallmarks + the engine wallmark draw
+	R5P_ssfx_data,  // SSS24 special-position draw + terrain height map update
 	R5P_smap,       // render_scene_smap (fed from its own census timer)
 	R5P_rain,       // render_rain_smap + phase_rain
 	R5P_ssfx_sss,   // phase_ssfx_sss
