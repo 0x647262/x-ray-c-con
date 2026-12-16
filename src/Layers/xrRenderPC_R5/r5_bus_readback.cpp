@@ -644,6 +644,16 @@ void r5_bus_readback_poll()
 	if (g_rings.empty())
 		return;
 
+	// Begin() runs before this frame records anything: a slot still marked recorded belongs to a frame
+	// whose End() never reached the commit, and no submit will ever carry its copy
+	for (readback_ring& ring : g_rings)
+		for (u32 k = 0; k < ShaderBus::readback_ring; ++k)
+			if (ring.slots[k].recorded)
+			{
+				ring.slots[k].recorded = false;
+				ring.slots[k].busy = false;
+			}
+
 	u64 completed = 0;
 	bool queried = VK_NULL_HANDLE != FrameLoopVK.timeline &&
 		VK_SUCCESS == vkGetSemaphoreCounterValue(HWVK.device, FrameLoopVK.timeline, &completed);
