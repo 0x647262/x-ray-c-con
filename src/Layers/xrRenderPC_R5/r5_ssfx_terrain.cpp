@@ -192,13 +192,19 @@ bool inputs_resident()
 	return ready;
 }
 
-// True when a resident input's surface is not the one the last build sampled.
+// True when an input has a NEW surface, non-null and not the one the last build sampled. A null
+// surface (evicted) is not a change: the built map is still valid, and rebuilding for it would
+// only re-admit the load against the eviction and burn the build budget on an identical map.
+// An input that returns with the same surface as built does not count either.
 bool inputs_changed()
 {
 	for (const terrain_input& in : g_inputs)
 	{
 		const CTexture* t = in.tex._get();
-		if (in.exists && t && t->surface_get_raw() != in.built)
+		if (!in.exists || !t)
+			continue;
+		ID3DBaseTexture* const surf = t->surface_get_raw();
+		if (surf && surf != in.built)
 			return true;
 	}
 	return false;
