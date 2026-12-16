@@ -1714,7 +1714,7 @@ VK_RenderTargets::BufferCopy VK_RenderTargets::CopyColorToBuffer(VkCommandBuffer
 
 	VkBufferImageCopy region{};
 	region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-	region.imageOffset = {i32(x), i32(y), 0};
+	region.imageOffset = {s32(x), s32(y), 0};
 	region.imageExtent = {w, h, 1};
 	vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, 1, &region);
 

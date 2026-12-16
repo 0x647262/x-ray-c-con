@@ -1542,7 +1542,7 @@ static bool apply_rwbuffer_format(R5_ShimSource& ss)
         const size_t elemBegin = q;
         while (q < n && r5_is_code(code, q) && r5_is_ident_char(src[q]))
             ++q;
-        const xr_string elem(src, elemBegin, q - elemBegin);
+        const xr_string elem(src.data() + elemBegin, q - elemBegin);
         q = r5_skip_ws(src, code, q);
         if (q >= n || src[q] != '>' || !r5_is_code(code, q))
             continue;
@@ -1568,7 +1568,7 @@ static bool apply_rwbuffer_format(R5_ShimSource& ss)
                     --open;
                 if (open < 2)
                     break;
-                const xr_string group(src, open, e - open);
+                const xr_string group(src.data() + open, e - open);
                 annotated |= group.find("image_format") != xr_string::npos;
                 start = open - 2;
                 continue;
@@ -1576,7 +1576,7 @@ static bool apply_rwbuffer_format(R5_ShimSource& ss)
             size_t w = e;
             while (w > 0 && r5_is_ident_char(src[w - 1]) && r5_is_code(code, w - 1))
                 --w;
-            if (w < e && r5_is_decl_modifier(xr_string(src, w, e - w)))
+            if (w < e && r5_is_decl_modifier(xr_string(src.data() + w, e - w)))
             {
                 start = w;
                 continue;
