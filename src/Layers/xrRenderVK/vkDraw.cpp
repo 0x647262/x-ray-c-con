@@ -2754,6 +2754,12 @@ struct VK_DescWayHeader
 	u32 last_frame = 0;
 };
 
+//	Field-wise VkDescriptorImageInfo compare (the struct has 4 padding bytes).
+static inline bool r5_image_info_equal(const VkDescriptorImageInfo& a, const VkDescriptorImageInfo& b)
+{
+	return a.imageView == b.imageView && a.sampler == b.sampler && a.imageLayout == b.imageLayout;
+}
+
 struct VK_DescAssemblyCache
 {
 	//	The list itself: storage the cached VkWriteDescriptorSet entries'
@@ -4684,6 +4690,8 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	else
 	{
 		++DrawStatsVK.descriptor_full_assembles_avoided;
+		//	Image entries need no refresh on a hit: each was validated above (a stale one
+		//	was re-resolved or forced the full rebuild), so only the reused count moves.
 		//	Refresh every buffer entry in place. dc.writes[i].pBufferInfo
 		//	already points at dc.buffers[i] - set once, the draw this entry
 		//	was first appended - so overwriting this struct's contents is
@@ -4693,15 +4701,10 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 		//	exactly - same upload-or-not branch, same MarkDrawn cadence - so
 		//	a refreshed entry is byte-identical to what a full assemble() of
 		//	this same live state would have produced.
-		for (u32 i = 0; i < dc.write_count; ++i)
+		DrawStatsVK.descriptor_image_entries_reused += (dc.write_count - buffer_entry_count) - stale_count;
+		for (u32 i = 0; i < buffer_entry_count; ++i)
 		{
 			VK_DescAssemblyCache::Entry& e = dc.entries[i];
-			if (!e.is_buffer)
-			{
-				if (0 == ((stale_mask >> i) & 1))
-					++DrawStatsVK.descriptor_image_entries_reused;
-				continue;
-			}
 			//	A palette set for this draw (vkSkinBones.h) is bound in place of the shadow.
 			if (const VK_SkinBind* skin = vk_skin_pending_for(e.shadow))
 			{
@@ -4803,7 +4806,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 			}
 			else if (s_verify_writes[i].pImageInfo)
 			{
-				if (0 != memcmp(&s_verify_images[i], &dc.images[i], sizeof(VkDescriptorImageInfo)))
+				if (!r5_image_info_equal(s_verify_images[i], dc.images[i]))
 				{
 					mismatch = TRUE;
 					bad_index = i;
@@ -4848,7 +4851,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 						stream_race = FALSE;
 					continue;
 				}
-				if (!lw.pImageInfo || 0 == memcmp(&s_verify_images[i], &dc.images[i], sizeof(VkDescriptorImageInfo)))
+				if (!lw.pImageInfo || r5_image_info_equal(s_verify_images[i], dc.images[i]))
 					continue;
 				any_image_diff = TRUE;
 				const VkDescriptorImageInfo& ci = dc.images[i];
