@@ -51,6 +51,7 @@ VK_HW HWVK;
 //	(this file's own DedicatedOnly records, plus every -dxdebug census) only
 //	exists in a -dxdebug run, the one state where the dedicated sink opens.
 extern float r__vk_streaming_budget;
+extern int r__vk_light_occq_precise; // r5.cpp: 0 = occlusion queries begin with flags 0, 1 = PRECISE_BIT
 
 namespace
 {
@@ -1208,6 +1209,11 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 		"VK: multiDrawIndirect %d maxDrawIndirectCount %u", has_multi_draw_indirect,
 		physical_device_props.limits.maxDrawIndirectCount);
 	f2.features.fragmentStoresAndAtomics = supported.fragmentStoresAndAtomics;
+	//	occlusionQueryPrecise: only for the r__vk_light_occq_precise A/B (OccqBegin
+	//	sets VK_QUERY_CONTROL_PRECISE_BIT); enabled whenever reported so the cvar
+	//	can be flipped live. It does not change queries begun with flags 0.
+	has_occlusion_query_precise = supported.occlusionQueryPrecise ? TRUE : FALSE;
+	f2.features.occlusionQueryPrecise = supported.occlusionQueryPrecise;
 	f12.samplerMirrorClampToEdge = supported_12.samplerMirrorClampToEdge;
 	//	hostQueryReset (VK-14): the per-frame vkCmdResetQueryPool of the timestamp
 	//	and occlusion pools becomes a host vkResetQueryPool.
@@ -1490,12 +1496,12 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 		"VK: enabled features - robustBufferAccess %d (-vkrobust), robustImageAccess %d, textureCompressionBC %d, "
 		"samplerMirrorClampToEdge %d, shaderImageGatherExtended %d, depthClamp %d, fragmentStoresAndAtomics %d, "
 		"tessellationShader %d, geometryShader %d, samplerAnisotropy %d, fillModeNonSolid %d, imageCubeArray %d, "
-		"shaderClipDistance %d, maintenance4 %d",
+		"shaderClipDistance %d, maintenance4 %d, occlusionQueryPrecise %d",
 		int(f2.features.robustBufferAccess), int(f13.robustImageAccess), int(f2.features.textureCompressionBC),
 		int(f12.samplerMirrorClampToEdge), int(f2.features.shaderImageGatherExtended), int(f2.features.depthClamp),
 		int(f2.features.fragmentStoresAndAtomics), int(f2.features.tessellationShader), int(f2.features.geometryShader),
 		int(f2.features.samplerAnisotropy), int(f2.features.fillModeNonSolid), int(f2.features.imageCubeArray),
-		int(f2.features.shaderClipDistance), int(f13.maintenance4));
+		int(f2.features.shaderClipDistance), int(f13.maintenance4), int(f2.features.occlusionQueryPrecise));
 
 	ext_memory_priority = want_memory_priority;
 	ext_pageable_device_local_memory = want_pageable;
@@ -1731,10 +1737,13 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 		    queue_timestamp_valid_bits, timestamp_period_ns);
 
 	//	Occlusion query pool (4B-HWOCC). Non-precise occlusion queries (control
-	//	flags 0 at vkCmdBeginQuery) need no device feature - occlusionQueryPrecise
-	//	is only for VK_QUERY_CONTROL_PRECISE_BIT, which is never set - and every
-	//	graphics-capable queue family supports them, so there is no capability
-	//	gate to test, unlike the timestamp pool above. Creation failure leaves
+	//	flags 0 at vkCmdBeginQuery, the default) need no device feature -
+	//	occlusionQueryPrecise is only for VK_QUERY_CONTROL_PRECISE_BIT, set only
+	//	when r__vk_light_occq_precise is 1 and the feature was enabled above - and
+	//	every graphics-capable queue family supports them, so there is no capability
+	//	gate to test, unlike the timestamp pool above. A non-precise query may
+	//	report ANY non-zero count for "visible" (a driver boolean), so no
+	//	sample-count threshold may be applied to its result. Creation failure leaves
 	//	the pool null: every Occq* primitive is then a no-op that reports
 	//	"unavailable" and callers fail open. Runs once per device, so the
 	//	failure line is naturally logged once.
@@ -4600,7 +4609,11 @@ u32 VK_HW::OccqBegin(VkCommandBuffer cmd)
 			++occq_stats.overflow;
 		return R5_OCCQ_NONE;
 	}
-	vkCmdBeginQuery(cmd, occq_pool, slot * R5_OCCQ_PER_SLOT + idx, 0);
+	//	Re-read per query so the cvar toggles live; clamped to 0 when the device
+	//	lacks occlusionQueryPrecise (setting the bit then is a VUID violation).
+	const VkQueryControlFlags control =
+		(r__vk_light_occq_precise && has_occlusion_query_precise) ? VK_QUERY_CONTROL_PRECISE_BIT : 0;
+	vkCmdBeginQuery(cmd, occq_pool, slot * R5_OCCQ_PER_SLOT + idx, control);
 	occq_used[slot] = idx + 1;
 	if (RenderDebug::Enabled())
 		++occq_stats.issued;
@@ -4666,6 +4679,7 @@ void VK_HW::OccqCollectSlot(u32 slot)
 	occq_harvest_slot = slot;
 	occq_result_epoch = FrameLoopVK.timeline_epoch;
 	occq_result_count = 0;
+	memset(occq_raw_samples, 0, sizeof(occq_raw_samples));
 
 	const u32 used = occq_used[slot];
 	//	Epoch, submitted and the timeline counter all gate the read (see
@@ -4708,6 +4722,7 @@ void VK_HW::OccqCollectSlot(u32 slot)
 			++hidden;
 		}
 		occq_result[i] = r;
+		occq_raw_samples[i] = data[i * 2];
 	}
 	occq_result_count = used;
 	if (RenderDebug::Enabled())
@@ -4727,6 +4742,17 @@ u32 VK_HW::OccqHarvest(u32 slot, EOccqResult* out, u32 n_max) const
 	const u32 n = _min(occq_result_count, n_max);
 	for (u32 i = 0; i < n; ++i)
 		out[i] = occq_result[i];
+	return n;
+}
+
+u32 VK_HW::OccqRawSamples(u32 slot, u64* out, u32 n_max) const
+{
+	if (VK_NULL_HANDLE == occq_pool || nullptr == out || slot != occq_harvest_slot ||
+	    occq_result_epoch != FrameLoopVK.timeline_epoch)
+		return 0;
+	const u32 n = _min(occq_result_count, n_max);
+	for (u32 i = 0; i < n; ++i)
+		out[i] = occq_raw_samples[i];
 	return n;
 }
 

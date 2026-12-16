@@ -666,6 +666,7 @@ extern float r_ssaGLOD_start, r_ssaGLOD_end;
 //	marked not visible (1..8). Both defined in r5.cpp, console only, never saved.
 extern int r__vk_light_occq;
 extern int r__vk_light_occq_hysteresis;
+extern int r__vk_light_occq_precise; // A/B: 1 = VK_QUERY_CONTROL_PRECISE_BIT on light occlusion queries (r5.cpp)
 //	5B (shadow static multi-draw-indirect), console only, never saved.
 //	r__vk_shadow_mdi: 0 = per-draw replay, 1 (default) = the sun-cascade and
 //	frozen local-light static replays are ordered by (SPass*, SGeometry*) and

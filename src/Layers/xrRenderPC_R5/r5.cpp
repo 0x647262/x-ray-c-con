@@ -312,6 +312,13 @@ int r__vk_point_face_cull = 1;
 //	                    before a face's stored verdict becomes not-visible.
 int r__vk_light_occq = 1;
 int r__vk_light_occq_hysteresis = 4;
+//	  r__vk_light_occq_precise  A/B for the light-face flip investigation. 0 (default) =
+//	                    queries begin with flags 0 (non-precise: ANY non-zero
+//	                    count means visible, never threshold it). 1 = begin with
+//	                    VK_QUERY_CONTROL_PRECISE_BIT (exact sample counts);
+//	                    clamped to 0 when the device lacks occlusionQueryPrecise.
+//	                    Read at every vkCmdBeginQuery, so it toggles live.
+int r__vk_light_occq_precise = 0;
 //	  r__vk_smap_dyn_apply  5A-1 (wave5a §2.3), shadow-caster dynamic draws only;
 //	                    the scene walk is untouched. 0 = apply_object then
 //	                    apply_lmaterial, as before. 1 (default) = ROS pump only
@@ -353,6 +360,7 @@ namespace
 		CMD4(CCC_R5IntNoSave, "r__vk_point_face_cull", &r__vk_point_face_cull, 0, 1);
 		CMD4(CCC_R5IntNoSave, "r__vk_light_occq", &r__vk_light_occq, 0, 2);
 		CMD4(CCC_R5IntNoSave, "r__vk_light_occq_hysteresis", &r__vk_light_occq_hysteresis, 1, 8);
+		CMD4(CCC_R5IntNoSave, "r__vk_light_occq_precise", &r__vk_light_occq_precise, 0, 1);
 		CMD4(CCC_R5IntNoSave, "r__vk_smap_dyn_apply", &r__vk_smap_dyn_apply, 0, 2);
 		CMD4(CCC_R5IntNoSave, "r__vk_shadow_mdi", &r__vk_shadow_mdi, 0, 2);
 		CMD4(CCC_R5IntNoSave, "r__vk_shadow_mdi_indirect", &r__vk_shadow_mdi_indirect, 0, 1);
@@ -5373,12 +5381,30 @@ void CRender::occq_apply_harvest()
 		if (m_occq_regime && m_occq_regime != regime)
 		{
 			const OccqIssueProbe& probe = m_occq_probe[slot];
+			//	Raw counts of this harvest's non-Invalid results: all 1 = driver booleans,
+			//	small = edge pixels, large = full-hull counts. Gathered only here, at flip time.
+			u64 raw[R5_OCCQ_PER_SLOT];
+			const u32 n_raw = HWVK.OccqRawSamples(slot, raw, R5_OCCQ_PER_SLOT);
+			u32 n_valid = 0;
+			for (u32 i = 0; i < n_raw && i < n; ++i)
+				if (EOccqResult::Invalid != res[i])
+					raw[n_valid++] = raw[i];
+			u64 raw_min = 0, raw_p50 = 0, raw_max = 0;
+			if (n_valid)
+			{
+				std::sort(raw, raw + n_valid);
+				raw_min = raw[0];
+				raw_p50 = raw[n_valid / 2];
+				raw_max = raw[n_valid - 1];
+			}
 			VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
 			    "VK light occq flip: %s | %u results in one harvest at frame %u, issued frame %u | issuing "
 			    "frame's last hull ran with viewport depth [%.5f %.5f], scope depth format %u (0 = none) | "
-			    "camera (%.2f %.2f %.2f)",
+			    "camera (%.2f %.2f %.2f) | raw samples over %u results min %llu p50 %llu max %llu, precise %d",
 			    1 == regime ? "hidden -> visible" : "visible -> hidden", applied_visible + applied_hidden, frame,
-			    probe.frame, probe.vp_zmin, probe.vp_zmax, probe.depth_format, VPUSH(Device.vCameraPosition));
+			    probe.frame, probe.vp_zmin, probe.vp_zmax, probe.depth_format, VPUSH(Device.vCameraPosition),
+			    n_valid, static_cast<unsigned long long>(raw_min), static_cast<unsigned long long>(raw_p50),
+			    static_cast<unsigned long long>(raw_max), int(r__vk_light_occq_precise && HWVK.has_occlusion_query_precise));
 		}
 		m_occq_regime = regime;
 	}
