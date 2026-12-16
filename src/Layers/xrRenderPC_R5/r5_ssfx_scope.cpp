@@ -172,8 +172,10 @@ void draw_upscale(u32 e, scope_target_id a, scope_target_id b)
 	RCache.Render(D3DPT_TRIANGLELIST, offset, 0, 4, 0, 2);
 }
 
-// Blend this frame's position/heat with the history, then pack them as the next history. A cold
-// start seeds the history first from the freshly copied upscaled_pos/heat.
+// R4's order: blend this frame's position/heat with the history into upscaled_pos/heat, then
+// pack those as the history of the next frame. On a cold start upscaled_pos/heat already hold
+// the unblended frame (the caller copied them) and the history is stale, so only the pack runs:
+// blending first would reproject the frame by its own motion vectors against a seed of itself.
 void run_upscale(bool cold)
 {
 	const bool saved_scissor_on = RCache.m_scissor_enabled;
@@ -183,9 +185,8 @@ void run_upscale(bool cold)
 	const Fvector2 saved_vp_override = RCache.get_ViewportSizeOverride();
 	RCache.reset_ViewportSizeOverride();
 
-	if (cold)
-		draw_upscale(1, TGT_POS_PV, TGT_DATA_PV);
-	draw_upscale(0, TGT_POS, TGT_HEAT);
+	if (!cold)
+		draw_upscale(0, TGT_POS, TGT_HEAT);
 	draw_upscale(1, TGT_POS_PV, TGT_DATA_PV);
 
 	// closes the scope the draws opened and invalidates the staged targets, the caller sets its own
