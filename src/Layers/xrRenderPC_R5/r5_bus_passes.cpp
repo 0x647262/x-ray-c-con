@@ -614,11 +614,13 @@ static void bus_passes_rebuild(u32 serial)
 					reason.printf("output '%s' returns %s, the lane holds %s", p.outputs[0].c_str(), uint_lane ? "float4" : "uint4",
 					              uint_lane ? "uint4" : "float4");
 				// a uint lane takes four components a row or one an element, a float lane four. One an element
-				// is a RWBuffer<uint> carrying [[vk::image_format("r32ui")]]: without it the shader reflects
-				// as a 4 wide buffer, which is what a RWBuffer<uint4> is too, and no atomic is legal on it.
+				// is a RWBuffer<uint>. The shader shim (vkShaderShim.cpp rule 7) names the storage format of
+				// an unannotated RWBuffer<T> (r32ui here), so the declaration reflects as a 1 wide buffer and
+				// atomics are legal on it; an explicit [[vk::image_format]] is kept as written. Any other
+				// width (RWBuffer<uint2>, RWBuffer<float>) is refused by the components check below.
 				const u8 components = blender.uav_components[0];
 				if (!reason.size() && r.writes_buffer && components != 4 && !(uint_lane && components == 1))
-					reason.printf("output '%s' is not a RWBuffer<uint4>, RWBuffer<uint> ([[vk::image_format(\"r32ui\")]]) or RWBuffer<float4>",
+					reason.printf("output '%s' is not a RWBuffer<uint4>, RWBuffer<uint> or RWBuffer<float4>",
 					              p.outputs[0].c_str());
 				r.scalar = r.writes_buffer && uint_lane && components == 1;
 				// a buffer lane takes a RWBuffer, a target a RWTexture2D

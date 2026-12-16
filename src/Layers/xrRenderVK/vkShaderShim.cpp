@@ -1433,6 +1433,187 @@ static bool apply_skin_bone_cbuffers(R5_ShimSource& ss, LPCSTR shaderName)
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// Rule 7: RWBuffer<T> storage format
+//   RWBuffer<uint> b : register(u0);  ->  [[vk::image_format("r32ui")]] RWBuffer<uint> b ...
+// HLSL spells the element format of a RWBuffer in its type, one Vulkan storage
+// texel format per type, but DXC cannot see it through -fspv-use-unknown-image-
+// format: an unannotated RWBuffer<uint> comes out as an SpvImageFormatUnknown
+// image, which reflects as a 4-wide buffer (the engine binds a 4-wide view to a
+// 1-wide shader) and is illegal SPIR-V under InterlockedAdd (VUID-Standalone
+// Spirv-OpImageTexelPointer-04658). The attribute is injected for the types with
+// a legal format only:
+//   uint r32ui / int r32i / float r32f, uint2 rg32ui / int2 rg32i / float2 rg32f,
+//   uint4 rgba32ui / int4 rgba32i / float4 rgba32f.
+// uint3 and the rest have no Vulkan storage format and stay as written.
+// Left alone: a declaration that already carries image_format in any of its
+// [[...]] groups, a declaration inside a function or a parameter list, a typedef,
+// and a line of a preprocessor directive. The attribute goes before everything
+// else on the declaration (DXC rejects it after 'globallycoherent': "cannot be
+// applied to types").
+// ---------------------------------------------------------------------------
+static const char* r5_rwbuffer_format(const xr_string& elem)
+{
+    static const struct
+    {
+        const char* type;
+        const char* format;
+    } map[] = {
+        {"uint", "r32ui"},   {"int", "r32i"},   {"float", "r32f"},
+        {"uint2", "rg32ui"}, {"int2", "rg32i"}, {"float2", "rg32f"},
+        {"uint4", "rgba32ui"}, {"int4", "rgba32i"}, {"float4", "rgba32f"},
+    };
+    for (const auto& m : map)
+        if (elem == m.type)
+            return m.format;
+    return nullptr;
+}
+
+// Declaration modifiers DXC accepts between the attributes and the type.
+static bool r5_is_decl_modifier(const xr_string& w)
+{
+    return w == "globallycoherent" || w == "reordercoherent" || w == "extern" || w == "static" || w == "uniform" ||
+        w == "const" || w == "volatile" || w == "precise";
+}
+
+// TRUE when `p` sits on a preprocessor directive's line (continuations included).
+static bool r5_in_directive(const xr_string& src, size_t p)
+{
+    size_t line = p;
+    for (;;)
+    {
+        while (line > 0 && src[line - 1] != '\n')
+            --line;
+        size_t k = line;
+        while (k < p && (src[k] == ' ' || src[k] == '\t'))
+            ++k;
+        if (k < src.size() && src[k] == '#')
+            return true;
+        // the previous physical line continues into this one with a backslash
+        size_t e = line;
+        if (e > 0)
+            --e; // the '\n'
+        if (e > 0 && src[e - 1] == '\r')
+            --e;
+        if (line == 0 || e == 0 || src[e - 1] != '\\')
+            return false;
+        p = line = e - 1;
+    }
+}
+
+static bool apply_rwbuffer_format(R5_ShimSource& ss)
+{
+    xr_string& src = ss.text;
+    if (src.find("RWBuffer") == xr_string::npos)
+        return false;
+
+    const xr_vector<char>& code = ss.code();
+    const size_t n = src.size();
+    xr_vector<R5_Edit> edits;
+
+    // brace / paren depth of the scan position, advanced as the matches ascend
+    size_t depthAt = 0;
+    int braces = 0, parens = 0;
+
+    size_t at = 0;
+    while ((at = src.find("RWBuffer", at)) != xr_string::npos)
+    {
+        const size_t p = at;
+        at += 8;
+        if (!r5_match_word(src, code, p, "RWBuffer"))
+            continue;
+
+        for (; depthAt < p; ++depthAt)
+        {
+            if (code[depthAt] != R5M_CODE)
+                continue;
+            const char ch = src[depthAt];
+            braces += (ch == '{') - (ch == '}');
+            parens += (ch == '(') - (ch == ')');
+        }
+        if (braces != 0 || parens != 0)
+            continue; // a local or a parameter, not a global resource
+
+        // "<" element ">" then a variable name
+        size_t q = r5_skip_ws(src, code, p + 8);
+        if (q >= n || src[q] != '<' || !r5_is_code(code, q))
+            continue;
+        q = r5_skip_ws(src, code, q + 1);
+        const size_t elemBegin = q;
+        while (q < n && r5_is_code(code, q) && r5_is_ident_char(src[q]))
+            ++q;
+        const xr_string elem(src, elemBegin, q - elemBegin);
+        q = r5_skip_ws(src, code, q);
+        if (q >= n || src[q] != '>' || !r5_is_code(code, q))
+            continue;
+        const char* format = r5_rwbuffer_format(elem);
+        if (!format)
+            continue;
+        q = r5_skip_ws(src, code, q + 1);
+        if (q >= n || !r5_is_code(code, q) || !(isalpha((unsigned char)src[q]) || src[q] == '_'))
+            continue; // not a declarator
+        if (r5_in_directive(src, p))
+            continue;
+
+        // Walk back over modifiers and [[...]] groups to the start of the declaration.
+        size_t start = p;
+        bool annotated = false;
+        for (;;)
+        {
+            const size_t e = r5_skip_ws_back(src, code, start);
+            if (e >= 2 && src[e - 1] == ']' && src[e - 2] == ']' && r5_is_code(code, e - 1))
+            {
+                size_t open = e - 2;
+                while (open >= 2 && !(src[open - 1] == '[' && src[open - 2] == '[' && r5_is_code(code, open - 1)))
+                    --open;
+                if (open < 2)
+                    break;
+                const xr_string group(src, open, e - open);
+                annotated |= group.find("image_format") != xr_string::npos;
+                start = open - 2;
+                continue;
+            }
+            size_t w = e;
+            while (w > 0 && r5_is_ident_char(src[w - 1]) && r5_is_code(code, w - 1))
+                --w;
+            if (w < e && r5_is_decl_modifier(xr_string(src, w, e - w)))
+            {
+                start = w;
+                continue;
+            }
+            break;
+        }
+        if (annotated)
+            continue;
+
+        // A declaration only: what precedes it must end a statement (or a directive line).
+        const size_t e = r5_skip_ws_back(src, code, start);
+        if (e > 0 && r5_is_code(code, e - 1))
+        {
+            const char prev = src[e - 1];
+            if (prev == '(' || prev == ',' || prev == '<' || prev == ':' || prev == '=')
+                continue;
+            size_t w = e;
+            while (w > 0 && r5_is_ident_char(src[w - 1]) && r5_is_code(code, w - 1))
+                --w;
+            if (src.compare(w, e - w, "typedef") == 0 && e - w == 7)
+                continue;
+        }
+
+        R5_Edit ed;
+        ed.begin = ed.end = start;
+        ed.text = "[[vk::image_format(\"";
+        ed.text += format;
+        ed.text += "\")]] ";
+        edits.push_back(std::move(ed));
+    }
+
+    if (r5_apply_edits(src, edits) == 0)
+        return false;
+    ss.changed();
+    return true;
+}
+
 bool CShaderShimVK::Apply(LPCSTR shaderName, LPCSTR source, UINT sourceLen, bool topLevel, xr_string& out)
 {
     out.assign(source, sourceLen);
@@ -1471,6 +1652,15 @@ bool CShaderShimVK::Apply(LPCSTR shaderName, LPCSTR source, UINT sourceLen, bool
         applied = true;
         if (VK_SHIM_VERBOSE())
             VK_SHIM_LOG(Info, DedicatedOnly, "VK Shim [%s]: sbones_array/_prev declarations wrapped as cbuffers (R5_SKIN_BONE_UBO)", shaderName);
+    }
+
+    // Rule 7: unannotated RWBuffer<T> gets the one storage format its type has.
+    // Includes too: a shared header can declare the lane buffers.
+    if (apply_rwbuffer_format(ss))
+    {
+        applied = true;
+        if (VK_SHIM_VERBOSE())
+            VK_SHIM_LOG(Info, DedicatedOnly, "VK Shim [%s]: RWBuffer<T> declarations annotated with [[vk::image_format]]", shaderName);
     }
 
     // Rule 4: duplicate entry-point semantic. Top-level sources only: it edits

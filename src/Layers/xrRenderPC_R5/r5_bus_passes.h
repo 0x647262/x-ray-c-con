@@ -23,8 +23,9 @@
 // the shader declares each output as `RWTexture2D<T> bus_<id>` (a target of the owner, written at
 // level 0, any mip chain rebuilt after each run) or, as its only output, a buffer lane of the
 // owner as `RWBuffer<float4>` (float lane), `RWBuffer<uint4>` or `RWBuffer<uint>` (uint lane, the
-// scalar form needs [[vk::image_format("r32ui")]]: unannotated it reflects as a 4 wide buffer and
-// is taken for a RWBuffer<uint4>). UAVs sit at u0 to u7 of the compute stage (found by
+// scalar form needs no annotation: the shader shim gives an unannotated RWBuffer<T> the one
+// storage format its type has, here r32ui; an explicit [[vk::image_format]] is kept as written).
+// UAVs sit at u0 to u7 of the compute stage (found by
 // r5_vk_resource_index_is_uav / _decompose). A UAV a shader declares without an
 // [[vk::image_format]] needs the device's unformatted storage image access; a declared one must
 // match the target's format. The dispatch covers the first output's size in groups of `group`, a
