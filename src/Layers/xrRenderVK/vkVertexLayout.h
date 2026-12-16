@@ -27,6 +27,10 @@ public:
     //                    pipeline can be built around - an unmapped declaration
     //                    type, a float/int base-type mismatch with the shader
     //                    input, or a location past maxVertexInputAttributes.
+    //                    Also, without vertexAttributeRobustness: an empty
+    //                    declaration or an unfed input that cannot get a
+    //                    placeholder (VUID-07904), and a signedness coercion to
+    //                    A2B10G10R10_SINT where that vertex fetch is unsupported.
     //                    The out arrays are meaningless; the caller must not
     //                    create a pipeline (VUID-vkCreateGraphicsPipelines-
     //                    pVertexInputState / 08733 family).

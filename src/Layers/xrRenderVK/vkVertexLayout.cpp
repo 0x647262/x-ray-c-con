@@ -319,7 +319,9 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
     if (elemCount == 0)
     {
         RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK VertexLayout: '%s' vertex declaration is empty", debug_name ? debug_name : "?");
-        return Result::MissingOptional;
+        //  vs_inputs is non-empty here: without vertexAttributeRobustness every
+        //  Location needs an attribute (VUID-07904) and an empty state has none.
+        return HWVK.has_vertex_attribute_robustness ? Result::MissingOptional : Result::HardIncompatible;
     }
 
     // stride per stream = max(offset + size) over the whole declaration,
@@ -485,19 +487,31 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
             //	buffer the draw never bound. The input still reads stream 0's data,
             //	not its own; this makes the pipeline valid, it does not fix the gap,
             //	which stays counted and logged above and by the caller.
-            //	Skipped (the gap then stays invalid and loud) when the location is
-            //	out of range or stream 0 cannot carry it.
-            if (in.location >= maxAttribs)
-                continue;
+            //	Without robustness, a location out of range or a stream 0 that cannot
+            //	carry it refuses the build (HardIncompatible below).
             if (HWVK.has_vertex_attribute_robustness)
                 continue;
+            //  No robustness: an input left undescribed is an invalid pipeline
+            //  (VUID-07904), so an unplaceable one refuses the build.
+            if (in.location >= maxAttribs)
+            {
+                RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+                    "VK VertexLayout: '%s' VS input '%s' location %u exceeds maxVertexInputAttributes %u, cannot be described",
+                    debug_name ? debug_name : "?", in.semantic.c_str(), in.location, maxAttribs);
+                return Result::HardIncompatible;
+            }
             //  The placeholder is ONE 32-bit component (Vulkan expands the missing
             //  ones to (r, 0, 0, 1)), so it needs only 4 bytes at offset 0 of the
             //  stream: robustBufferAccess is off, and a full vec4 on a stream with
             //  a smaller stride would read past the last vertex of a tightly packed
             //  buffer. Stream 0 under 4 bytes cannot carry it.
             if (strides[0] < 4)
-                continue;
+            {
+                RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+                    "VK VertexLayout: '%s' VS input '%s' (location %u) is unfed and stream 0 (stride %u) cannot carry a placeholder",
+                    debug_name ? debug_name : "?", in.semantic.c_str(), in.location, strides[0]);
+                return Result::HardIncompatible;
+            }
             if (!streamsSeen[0])
             {
                 streamsSeen[0] = 1;
@@ -525,6 +539,8 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
 
 bool VK_VertexLayout::DeclContradictsVS(const xr_vector<VK_VertexInput>& vs_inputs, const D3DVERTEXELEMENT9* els)
 {
+    if (!els)
+        return false; // no declaration, so no element to contradict the VS
     for (u32 e = 0; els[e].Stream != 0xFF; ++e)
     {
         string64 expected;
@@ -543,6 +559,8 @@ bool VK_VertexLayout::DeclContradictsVS(const xr_vector<VK_VertexInput>& vs_inpu
 const VK_VertexInput* VK_VertexLayout::FirstUnfedInput(const xr_vector<VK_VertexInput>& vs_inputs,
     const D3DVERTEXELEMENT9* els)
 {
+    if (!els)
+        return vs_inputs.empty() ? nullptr : &vs_inputs.front(); // nothing feeds anything
     for (const VK_VertexInput& in : vs_inputs)
     {
         bool fed = false;

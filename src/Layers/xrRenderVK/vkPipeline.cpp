@@ -763,14 +763,14 @@ VkPipeline VK_PipelineManager::Build(const VK_PipelineKey& key, const VK_Pipelin
 	}
 	else
 	{
-		//	Build never runs, so nothing above can report it. The pipeline gets an
-		//	empty vertex input state and every attribute reads zero - which draws
-		//	a degenerate mesh, silently, exactly like the unfed-input case.
+		//	Only reached with no VS input signature (every vs_inputs case is handled
+		//	above). Build never runs, so nothing above can report it. The pipeline
+		//	gets an empty vertex input state and every attribute reads zero - which
+		//	draws a degenerate mesh, silently, exactly like the unfed-input case.
 		if (RenderDebug::Enabled())
 			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
-			    "VK pipeline: '%s' missing %s - no vertex input bound",
-			    info.debug_name ? info.debug_name : "?",
-			    info.vs_inputs ? "vertex declaration" : "VS input signature");
+			    "VK pipeline: '%s' missing VS input signature - no vertex input bound",
+			    info.debug_name ? info.debug_name : "?");
 		++HWVK.vertex_input_gaps;
 	}
 
