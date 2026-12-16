@@ -984,6 +984,16 @@ void CRender::PrewarmPipelines()
 	    PipelineManagerVK.builds, PipelineManagerVK.hits, PipelineManagerVK.failures, reuse_run);
 }
 
+//	True when the scene walk has an element to draw this shader with: the
+//	NORMAL_HQ element for ordinary visuals, or the LMODELS element for MT_LOD
+//	impostors. Vanilla `details\lod` is a l_special-only shader (E[4], no
+//	normal/normal_hq), drawn by render_scene_lods through E[SE_R1_LMODELS]; its
+//	empty NORMAL_HQ slot is by design, the same on R4.
+static bool r5_shader_has_scene_element(Shader* sh)
+{
+	return sh && (sh->E[SE_R2_NORMAL_HQ]._get() || sh->E[SE_R1_LMODELS]._get());
+}
+
 void CRender::level_Load(IReader* fs)
 {
 	//	History consumers (legacy mblur, SSFX mblur, TAA) must not reproject
@@ -1024,16 +1034,16 @@ void CRender::level_Load(IReader* fs)
 			xr_strcpy(n_tlist, delim + 1);
 			Shaders[i] = DEV->Create(n_sh, n_tlist);
 
-			//	A shader with no SE_R2_NORMAL_HQ element cannot draw in the
-			//	scene phase, and every visual referencing it is silently
-			//	dropped by the walk - about a third of visible geometry on
-			//	swamps. Naming them here, once at load, is the whole
+			//	A shader with neither a SE_R2_NORMAL_HQ nor an LMODELS element
+			//	cannot draw in the scene phase, and every visual referencing it
+			//	is silently dropped by the walk - about a third of visible
+			//	geometry on swamps. Naming them here, once at load, is the whole
 			//	diagnostic: the per-frame counter can only say how many.
 			//	E[2] (shadow) is reported too, because a shader carrying a
 			//	shadow element but no normal one points at the blender
 			//	emitting only some phases, rather than at a failed compile.
-			if (!Shaders[i] || !Shaders[i]->E[SE_R2_NORMAL_HQ]._get())
-				VkLog(ELogCategory::Resource, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated, "VK level: shader '%s' / '%s' has no normal-HQ element%s - "
+			if (!r5_shader_has_scene_element(Shaders[i]._get()))
+				VkLog(ELogCategory::Resource, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated, "VK level: shader '%s' / '%s' has no normal-HQ or LMODELS element%s - "
 				    "visuals using it will not draw",
 				    n_sh, n_tlist,
 				    (Shaders[i] && Shaders[i]->E[SE_R2_SHADOW]._get()) ? " (has shadow)" : "");
