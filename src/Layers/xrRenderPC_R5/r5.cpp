@@ -5261,6 +5261,14 @@ void CRender::occq_record(u32 idx, CLight_R5* L, u32 face)
 	p.epoch = FrameLoopVK.timeline_epoch;
 	if (idx + 1 > m_occq_pending_used[slot])
 		m_occq_pending_used[slot] = idx + 1;
+	if (RenderDebug::Enabled())
+	{
+		OccqIssueProbe& probe = m_occq_probe[slot];
+		probe.frame = Device.dwFrame;
+		probe.vp_zmin = r5_vp_depth_min;
+		probe.vp_zmax = r5_vp_depth_max;
+		probe.depth_format = u32(RenderScopeVK.DepthFormat());
+	}
 }
 
 void CRender::occq_forget_light(const CLight_R5* L)
@@ -5304,6 +5312,7 @@ void CRender::occq_apply_harvest()
 	const u64 epoch = FrameLoopVK.timeline_epoch;
 	const u32 hysteresis = u32(clampr(r__vk_light_occq_hysteresis, 1, 8));
 	OccqPending* row = m_occq_pending[slot];
+	u32 applied_visible = 0, applied_hidden = 0;
 
 	for (u32 i = 0; i < used; ++i)
 	{
@@ -5333,6 +5342,7 @@ void CRender::occq_apply_harvest()
 			f.inv_streak = 0;
 			f.last_result_frame = frame;
 			f.frame2test = frame + ::Random.randI(10, 20); // R4 delay_large_min/max
+			++applied_visible;
 			if (RenderDebug::Enabled())
 				++g_occq_res_visible;
 			break;
@@ -5343,6 +5353,7 @@ void CRender::occq_apply_harvest()
 				f.visible = false;
 			f.last_result_frame = frame;
 			f.frame2test = frame + 1; // R4: a hidden light is re-tested next frame
+			++applied_hidden;
 			if (RenderDebug::Enabled())
 				++g_occq_res_hidden;
 			break;
@@ -5351,6 +5362,25 @@ void CRender::occq_apply_harvest()
 				++g_occq_res_invalid;
 			break;
 		}
+	}
+	//	Flip probe (see m_occq_probe, r5.h): a harvest of at least 4 results that
+	//	all agree is a decisive one; a decisive harvest that disagrees with the
+	//	previous decisive one is the moment the whole population changed verdict.
+	if (RenderDebug::Enabled() && applied_visible + applied_hidden >= 4 &&
+	    (0 == applied_visible || 0 == applied_hidden))
+	{
+		const u8 regime = applied_visible ? 1 : 2;
+		if (m_occq_regime && m_occq_regime != regime)
+		{
+			const OccqIssueProbe& probe = m_occq_probe[slot];
+			VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
+			    "VK light occq flip: %s | %u results in one harvest at frame %u, issued frame %u | issuing "
+			    "frame's last hull ran with viewport depth [%.5f %.5f], scope depth format %u (0 = none) | "
+			    "camera (%.2f %.2f %.2f)",
+			    1 == regime ? "hidden -> visible" : "visible -> hidden", applied_visible + applied_hidden, frame,
+			    probe.frame, probe.vp_zmin, probe.vp_zmax, probe.depth_format, VPUSH(Device.vCameraPosition));
+		}
+		m_occq_regime = regime;
 	}
 	//	Once-only guarantee: the slot's range is empty from here, so a second call
 	//	for the same slot (HWVK.OccqHarvest returns the same cache again) finds
