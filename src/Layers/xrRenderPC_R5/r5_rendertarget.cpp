@@ -2664,8 +2664,9 @@ BOOL CRenderTarget::Create()
 //	clears it again once per frame before any lighting writes it.
 //
 //	do_depth: the 3DSS depth snapshot (scope_3D_fake_enabled at the call site).
-//	The Position snapshot runs when the special-position module owns a target; TRUE when
-//	it was taken (the special-position draw must be paired with it on the same frame).
+//	The Position snapshot runs when the special-position module owns a target; the return
+//	value is TRUE only when CopyColor really recorded it (a declined copy leaves last frame's
+//	lighting in rt_Accumulator, so the special-position draw must not run on that frame).
 BOOL CRenderTarget::gbuffer_prehud_snapshot(BOOL do_depth)
 {
 	if (!Valid() || !rt_Depth)
@@ -2692,18 +2693,19 @@ BOOL CRenderTarget::gbuffer_prehud_snapshot(BOOL do_depth)
 
 	RenderScopeVK.End(cmd);
 
+	BOOL pos_copied = FALSE;
 	if (do_pos)
 	{
 		//	CopyColor is legal mid-G-buffer: the scope is closed above and the reopen below
 		//	LOADs. It declines (samples, format or extent mismatch) with nothing recorded;
-		//	then pos_special reads whatever the accumulator held, so say so once.
+		//	the caller then skips the special-position draw, so say so once.
+		pos_copied = RenderTargetsVK.CopyColor(cmd, (VkImageView)rt_Position->pRT, (VkImageView)rt_Accumulator->pRT);
 		static bool s_pos_copy_declined_logged = false;
-		if (!RenderTargetsVK.CopyColor(cmd, (VkImageView)rt_Position->pRT, (VkImageView)rt_Accumulator->pRT) &&
-		    !s_pos_copy_declined_logged)
+		if (!pos_copied && !s_pos_copy_declined_logged)
 		{
 			s_pos_copy_declined_logged = true;
 			VkLog(ELogCategory::Resource, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
-			    "VK ssfx pos_special: Position->Accumulator pre-HUD copy declined, no-HUD depth is stale");
+			    "VK ssfx pos_special: Position->Accumulator pre-HUD copy declined, special-position draw skipped");
 		}
 	}
 	if (do_depth)
@@ -2764,7 +2766,7 @@ BOOL CRenderTarget::gbuffer_prehud_snapshot(BOOL do_depth)
 	RCache.set_RT(rt_MotionVectors->pRT, 3);
 	RCache.set_ZB(rt_Depth->pZRT);
 	RCache.set_RT_apply();
-	return do_pos;
+	return pos_copied;
 }
 
 
