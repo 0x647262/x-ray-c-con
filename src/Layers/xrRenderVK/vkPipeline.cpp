@@ -13,6 +13,7 @@
 #include "../xrRender/RenderDebug.h"
 #include "vkShaderCache.h" // WriteFileAtomic
 #include "vkShaderShim.h"  // IsDepthOnlyCasterPs
+#include <mutex>
 
 VK_PipelineManager PipelineManagerVK;
 
@@ -59,6 +60,54 @@ VK_Set0BindingProbe vk_set0_binding_probe()
 static bool r5_pso_failure_is_transient(VkResult res)
 {
 	return VK_ERROR_OUT_OF_HOST_MEMORY == res || VK_ERROR_OUT_OF_DEVICE_MEMORY == res;
+}
+
+//	A fragment module built by VK_HW::CreateInterfaceFilledFragment for one
+//	pipeline build: not in the module records, so nothing else will destroy it.
+//	Vulkan allows destroying a module as soon as the create call that used it
+//	has returned, and the pipeline cache keys on the key (which names the
+//	original ps), so the patched copy never outlives Build.
+namespace
+{
+	struct R5ScopedModule
+	{
+		VkShaderModule m = VK_NULL_HANDLE;
+		R5ScopedModule() = default;
+		R5ScopedModule(const R5ScopedModule&) = delete;
+		R5ScopedModule& operator=(const R5ScopedModule&) = delete;
+		~R5ScopedModule()
+		{
+			if (VK_NULL_HANDLE != m && VK_NULL_HANDLE != HWVK.device)
+				vkDestroyShaderModule(HWVK.device, m, nullptr);
+		}
+	};
+
+	//	Count + log each application once: one "VK interface zero-fill" line
+	//	per (ps module, location), the running total of pipelines built with a
+	//	filled module in each line. Pipeline builds are few and one-off per
+	//	key, so a lock and a short linear list cost nothing.
+	void r5_note_interface_fill(u64 ps_uid, const char* ps_name, const char* vs_name, u32 filled)
+	{
+		static std::mutex s_guard;
+		static xr_vector<std::pair<u64, u32>> s_seen;
+		static u32 s_pipelines = 0;
+
+		std::lock_guard<std::mutex> lock(s_guard);
+		++s_pipelines;
+		for (u32 loc = 0; loc < 32; ++loc)
+		{
+			if (0 == ((filled >> loc) & 1u))
+				continue;
+			const std::pair<u64, u32> id(ps_uid, loc);
+			if (std::find(s_seen.begin(), s_seen.end(), id) != s_seen.end())
+				continue;
+			s_seen.push_back(id);
+			VkLog(ELogCategory::Pipeline, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
+				"VK interface zero-fill: ps='%s' location %u (vs='%s'; no VS output, D3D11 reads 0) "
+				"[%u pipeline builds filled so far]",
+				ps_name ? ps_name : "?", loc, vs_name ? vs_name : "?", s_pipelines);
+		}
+	}
 }
 
 static const ULONGLONG k_pso_oom_backoff_ms = 500;
@@ -620,7 +669,27 @@ VkPipeline VK_PipelineManager::Build(const VK_PipelineKey& key, const VK_Pipelin
 			    "caster) to %u colour attachment(s) - it writes no colour", info.debug_name, key.color_count);
 	}
 	const bool depth_only_no_discard = (0 == key.color_count) && !HWVK.ModuleHasDiscard(key.ps);
-	add_stage(depth_only_no_discard ? VK_NULL_HANDLE : key.ps, VK_SHADER_STAGE_FRAGMENT_BIT);
+	//	D3D11 reads a pixel-shader input no vertex output feeds as zero; Vulkan
+	//	leaves an unwritten Location undefined (and the layer reports
+	//	VUID-RuntimeSpirv-OpEntryPoint-08743). The corpus pairs models_selflight
+	//	(SV_Position only) with accum_emissive, which samples s_base at
+	//	TEXCOORD0.xy, so the fragment stage is swapped for a copy whose
+	//	unmatched inputs are zero-initialised Private variables. Only a plain
+	//	VS->PS pair is judged: with a geometry or tessellation stage the
+	//	fragment inputs come from that stage, whose interface is not modelled.
+	R5ScopedModule ps_filled;
+	VkShaderModule ps_module = depth_only_no_discard ? VK_NULL_HANDLE : key.ps;
+	if (VK_NULL_HANDLE != ps_module && VK_NULL_HANDLE == key.gs && VK_NULL_HANDLE == key.ds)
+	{
+		u32 filled = 0;
+		ps_filled.m = HWVK.CreateInterfaceFilledFragment(key.vs, key.ps, &filled);
+		if (VK_NULL_HANDLE != ps_filled.m)
+		{
+			ps_module = ps_filled.m;
+			r5_note_interface_fill(HWVK.ModuleUid(key.ps), info.ps_name, info.vs_name, filled);
+		}
+	}
+	add_stage(ps_module, VK_SHADER_STAGE_FRAGMENT_BIT);
 
 	//	The state object the key names, from the caller. A uid with no matching
 	//	object (or the wrong one) would silently build with default blending

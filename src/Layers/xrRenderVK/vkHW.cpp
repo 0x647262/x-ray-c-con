@@ -23,6 +23,7 @@
 #include "vkHW.h"
 #include "vkPipeline.h" // PipelineManagerVK.PurgeModule on module destroy
 #include "vkConstantTable.h" // RemapGraphicsSets on the way into vkCreateShaderModule
+#include "vkInterfaceFill.h" // VS->PS interface scan at module creation, zero-fill at pipeline build
 #include "vkRenderTarget.h"
 #include "vkConstantRing.h"
 #include "vkIndirectRing.h"
@@ -3349,6 +3350,26 @@ VkShaderModule VK_HW::CreateShaderModule(const void* spv, size_t spv_size, LPCST
 	//	differ, which this scan never reads.
 	const u32 frag_outputs = r5_spirv_fragment_outputs(spv, spv_size);
 
+	//	The VS->PS interface of the words the driver was handed (what the
+	//	zero-fill patches later): a vertex module's user outputs, a fragment
+	//	module's rewritable inputs plus a shared copy of its words. Only the
+	//	stages that take part pay for the scan; a fragment module with nothing
+	//	to rewrite keeps no copy.
+	u32 vs_outputs = R5_IFACE_UNKNOWN;
+	u32 fill_candidates = 0;
+	std::shared_ptr<const xr_vector<u32>> fragment_words;
+	if (VK_SUCCESS == res)
+	{
+		if (0 == strcmp(stage, "vertex"))
+			vs_outputs = r5_spirv_vertex_output_locations(code, code_words);
+		else if (0 == strcmp(stage, "fragment"))
+		{
+			fill_candidates = r5_spirv_fragment_fill_candidates(code, code_words);
+			if (fill_candidates)
+				fragment_words = std::make_shared<xr_vector<u32>>(code, code + code_words);
+		}
+	}
+
 	if (VK_SUCCESS != res)
 	{
 		//	Unconditional, no diagnostics gate: a refused module takes with it
@@ -3372,6 +3393,9 @@ VkShaderModule VK_HW::CreateShaderModule(const void* spv, size_t spv_size, LPCST
 		stale_uid = rec.uid;
 		rec.discards = r5_spirv_has_discard(spv, spv_size);
 		rec.frag_outputs = frag_outputs;
+		rec.vs_outputs = vs_outputs;
+		rec.fill_candidates = fill_candidates;
+		rec.fragment_words = std::move(fragment_words);
 		rec.id = ctx;
 		rec.uid = ++m_module_uid_next;
 	}
@@ -3417,6 +3441,56 @@ u32 VK_HW::ModuleFragmentOutputMask(VkShaderModule m) const
 	xrCriticalSectionGuard guard(m_module_records_guard);
 	xr_unordered_map<VkShaderModule, ModuleRecord>::const_iterator it = m_module_records.find(m);
 	return it != m_module_records.end() ? it->second.frag_outputs : ~0u;
+}
+
+VkShaderModule VK_HW::CreateInterfaceFilledFragment(VkShaderModule vs, VkShaderModule ps, u32* out_filled) const
+{
+	if (out_filled)
+		*out_filled = 0;
+	if (VK_NULL_HANDLE == vs || VK_NULL_HANDLE == ps || VK_NULL_HANDLE == device)
+		return VK_NULL_HANDLE;
+
+	u32 fill = 0;
+	std::shared_ptr<const xr_vector<u32>> words;
+	{
+		xrCriticalSectionGuard guard(m_module_records_guard);
+		const xr_unordered_map<VkShaderModule, ModuleRecord>::const_iterator vit = m_module_records.find(vs);
+		const xr_unordered_map<VkShaderModule, ModuleRecord>::const_iterator pit = m_module_records.find(ps);
+		if (vit == m_module_records.end() || pit == m_module_records.end())
+			return VK_NULL_HANDLE;
+		//	vs_outputs == R5_IFACE_UNKNOWN (~0) reads as "writes every
+		//	location": nothing is filled against an interface we do not model.
+		fill = pit->second.fill_candidates & ~vit->second.vs_outputs;
+		if (0 == fill)
+			return VK_NULL_HANDLE;
+		words = pit->second.fragment_words;
+	}
+	if (!words)
+		return VK_NULL_HANDLE;
+
+	xr_vector<u32> patched;
+	if (!r5_spirv_zero_fill_inputs(words->data(), words->size(), fill, patched))
+		return VK_NULL_HANDLE;
+
+	VkShaderModuleCreateInfo sci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+	sci.codeSize = patched.size() * sizeof(u32);
+	sci.pCode = patched.data();
+	VkShaderModule module = VK_NULL_HANDLE;
+	const VkResult res = vkCreateShaderModule(device, &sci, nullptr, &module);
+	if (VK_SUCCESS != res)
+	{
+		//	The pipeline builds with the unpatched module instead (the
+		//	behaviour before this existed): say so once, not per pipeline.
+		static volatile LONG s_reported_fill_failed = 0;
+		if (0 == ::InterlockedExchange(&s_reported_fill_failed, 1))
+			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+				"VK interface zero-fill: vkCreateShaderModule refused the patched fragment module "
+				"(VkResult %d, fill mask 0x%X) - building with the unpatched module", int(res), fill);
+		return VK_NULL_HANDLE;
+	}
+	if (out_filled)
+		*out_filled = fill;
+	return module;
 }
 
 u32 VK_HW::ModuleId(VkShaderModule m) const

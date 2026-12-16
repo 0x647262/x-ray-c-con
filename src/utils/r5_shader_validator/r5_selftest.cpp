@@ -20,6 +20,8 @@
 
 #include "r5_validator.h"
 #include "vkShaderShim.h"
+#include "r5_standalone_shim.h" // u32 / xr_vector for the SPIR-V interface fill
+#include "vkInterfaceFill.h"
 
 #include <spirv_reflect.h>
 
@@ -592,6 +594,59 @@ void RunLiveCases(Checker& c, const DxcShared* dxc)
         CrossStageCheck(vsTc, psTc, issues);
         c.expect(!HasSeverity(issues, SEV_FAIL) && !HasSeverity(issues, SEV_WARN),
                  "cross-stage: matching TEXCOORD0 passes clean");
+    }
+
+    // interface zero-fill (vkInterfaceFill): the models_selflight -> accum_emissive shape. D3D11 reads a PS input
+    // with no VS output as 0; the engine rewrites such an input into a zero-initialised Private variable.
+    {
+        const DefineList none;
+        std::vector<uint8_t> psSpv, vsNoneSpv, vsTcSpv;
+        std::string e1, e2, e3;
+        const bool okPs2 = worker.Compile(vfs, "fill.ps",
+            "float4 main(float4 pos : SV_Position, float2 tc : TEXCOORD0) : SV_Target { return float4(tc, 0, 1); }\n",
+            "ps_5_0", none, 1, psSpv, e1) == DxcWorker::COMPILED;
+        const bool okVs2 = worker.Compile(vfs, "fill0.vs",
+            "float4 main(float4 p : POSITION) : SV_Position { return p; }\n", "vs_5_0", none, 1, vsNoneSpv, e2) ==
+            DxcWorker::COMPILED;
+        const bool okVs3 = worker.Compile(vfs, "fill1.vs",
+            "struct VO { float2 tc : TEXCOORD0; float4 pos : SV_Position; };\n"
+            "VO main(float4 p : POSITION) { VO o; o.tc = p.xy; o.pos = p; return o; }\n",
+            "vs_5_0", none, 1, vsTcSpv, e3) == DxcWorker::COMPILED;
+        c.expect(okPs2 && okVs2 && okVs3, "live: zero-fill shaders compile");
+        if (okPs2 && okVs2 && okVs3)
+        {
+            const u32* ps = reinterpret_cast<const u32*>(psSpv.data());
+            const size_t psN = psSpv.size() / 4;
+            const u32 vsNoneOut = r5_spirv_vertex_output_locations(reinterpret_cast<const u32*>(vsNoneSpv.data()),
+                                                                   vsNoneSpv.size() / 4);
+            const u32 vsTcOut = r5_spirv_vertex_output_locations(reinterpret_cast<const u32*>(vsTcSpv.data()),
+                                                                 vsTcSpv.size() / 4);
+            const u32 cand = r5_spirv_fragment_fill_candidates(ps, psN);
+            c.expect(vsNoneOut == 0 && vsTcOut == 1 && cand == 1,
+                     "zero-fill: SV_Position-only VS writes no location, TEXCOORD0 VS writes 1, PS reads location 0");
+
+            xr_vector<u32> patched;
+            c.expect(r5_spirv_zero_fill_inputs(ps, psN, cand & ~vsNoneOut, patched),
+                     "zero-fill: the unmatched TEXCOORD0 input is rewritten");
+            xr_vector<u32> untouched;
+            c.expect((cand & ~vsTcOut) == 0 && !r5_spirv_zero_fill_inputs(ps, psN, cand & ~vsTcOut, untouched),
+                     "zero-fill: a matched interface needs no rewrite");
+
+            std::vector<uint8_t> bytes(patched.size() * sizeof(u32));
+            memcpy(bytes.data(), patched.data(), bytes.size());
+            StageInfo patchedPs, vsInfo;
+            std::string err2;
+            const bool reflected = !bytes.empty() && ReflectSpirv(bytes, R5_VK_STAGE_PIXEL, patchedPs, err2) &&
+                ReflectSpirv(vsNoneSpv, R5_VK_STAGE_VERTEX, vsInfo, err2);
+            c.expect(reflected, std::string("zero-fill: the rewritten module parses") + (reflected ? "" : ": " + err2));
+            if (reflected)
+            {
+                std::vector<Issue> issues;
+                CrossStageCheck(vsInfo, patchedPs, issues);
+                c.expect(patchedPs.inputs.empty() && !HasSeverity(issues, SEV_FAIL),
+                         "zero-fill: the rewritten PS has no input left for the VS to miss (no 08743)");
+            }
+        }
     }
 }
 

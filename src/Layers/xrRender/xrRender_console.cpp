@@ -1415,18 +1415,31 @@ public:
 #if !defined(USE_VK)
 //	Stands in for a VK-only command on other renderers: does nothing, but remembers
 //	its last argument so saving user.ltx here writes back the value R5 persisted.
+//	`persisted` = R5 writes the command to user.ltx (vk_stats); a command R5 never
+//	saves (vk_residency, a one-shot action) must not appear in the file either.
 class CCC_VkOnlyInert : public IConsole_Command
 {
 	TStatus m_last_args;
+	const bool m_persisted;
 
 public:
-	CCC_VkOnlyInert(LPCSTR N) : IConsole_Command(N)
+	CCC_VkOnlyInert(LPCSTR N, bool persisted) : IConsole_Command(N), m_persisted(persisted)
 	{
 		bEmptyArgsHandled = TRUE;
 		xr_strcpy(m_last_args, "off");
 	}
-	virtual void Execute(LPCSTR args) { xr_strcpy(m_last_args, args); }
+	virtual void Execute(LPCSTR args)
+	{
+		//	A bare `vk_stats` (empty args) must not blank the remembered value.
+		if (args && args[0])
+			xr_strcpy(m_last_args, args);
+	}
 	virtual void Status(TStatus& S) { xr_strcpy(S, m_last_args); }
+	virtual void Save(IWriter* F)
+	{
+		if (m_persisted)
+			IConsole_Command::Save(F);
+	}
 };
 #endif
 
@@ -2626,8 +2639,8 @@ void xrRender_initconsole()
 	//	Inert here: the VK-only monitors below are persisted by R5 (vk_stats on) and
 	//	an R4 session sharing user.ltx would otherwise print "Unknown command" on
 	//	every launch and drop the line on save.
-	CMD1(CCC_VkOnlyInert, "vk_stats");
-	CMD1(CCC_VkOnlyInert, "vk_residency");
+	CMD2(CCC_VkOnlyInert, "vk_stats", true);
+	CMD2(CCC_VkOnlyInert, "vk_residency", false);
 #endif
 #if RENDER == R_R4 || RENDER == R_R5
 	//	Extra-heavy -dxdebug probes (RenderDebug::VerboseEnabled); never persisted.

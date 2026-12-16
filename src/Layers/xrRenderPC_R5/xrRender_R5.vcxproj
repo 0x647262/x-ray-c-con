@@ -98,6 +98,7 @@
     <ClInclude Include="..\xrRenderVK\vkR_Backend_Runtime.h" />
     <ClInclude Include="..\xrRenderVK\vkShaderCompiler.h" />
     <ClInclude Include="..\xrRenderVK\vkShaderShim.h" />
+    <ClInclude Include="..\xrRenderVK\vkInterfaceFill.h" />
     <ClInclude Include="..\xrRenderVK\vkConstantTable.h" />
     <ClInclude Include="..\xrRenderVK\vkCommonTypes.h" />
     <ClInclude Include="..\xrRenderVK\vkVertexInput.h" />
@@ -128,6 +129,7 @@
     <ClCompile Include="..\xrRenderVK\vkIndirectRing.cpp" />
     <ClCompile Include="..\xrRenderVK\vkShaderCompiler.cpp" />
     <ClCompile Include="..\xrRenderVK\vkShaderShim.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkInterfaceFill.cpp" />
     <ClCompile Include="..\xrRenderVK\vkConstantTable.cpp" />
     <ClCompile Include="..\xrRenderVK\vkConstantBuffer.cpp" />
     <ClCompile Include="..\xrRenderVK\vkR_constants_cache.cpp" />

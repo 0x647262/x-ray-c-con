@@ -5276,6 +5276,7 @@ void CRender::occq_record(u32 idx, CLight_R5* L, u32 face)
 		probe.vp_zmin = r5_vp_depth_min;
 		probe.vp_zmax = r5_vp_depth_max;
 		probe.depth_format = u32(RenderScopeVK.DepthFormat());
+		probe.precise = (r__vk_light_occq_precise && HWVK.has_occlusion_query_precise) ? 1 : 0;
 	}
 }
 
@@ -5404,7 +5405,7 @@ void CRender::occq_apply_harvest()
 			    1 == regime ? "hidden -> visible" : "visible -> hidden", applied_visible + applied_hidden, frame,
 			    probe.frame, probe.vp_zmin, probe.vp_zmax, probe.depth_format, VPUSH(Device.vCameraPosition),
 			    n_valid, static_cast<unsigned long long>(raw_min), static_cast<unsigned long long>(raw_p50),
-			    static_cast<unsigned long long>(raw_max), int(r__vk_light_occq_precise && HWVK.has_occlusion_query_precise));
+			    static_cast<unsigned long long>(raw_max), int(probe.precise));
 		}
 		m_occq_regime = regime;
 	}
