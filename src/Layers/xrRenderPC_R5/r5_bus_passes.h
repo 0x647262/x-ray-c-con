@@ -19,7 +19,7 @@
 // (`$user$albedo`, `$user$accum`, `$user$heat`, `$user$generic0`, `$user$pp`); `s_image` is the
 // copy of the scene before the pass and is fine.
 //
-// Compute passes (`cs`, registered once ShaderBus::enable_compute_passes is on, see r5_stubs.cpp):
+// Compute passes (`cs`, registered once ShaderBus::enable_gpu_lanes is on, see r5_stubs.cpp):
 // the shader declares each output as `RWTexture2D<T> bus_<id>` (a target of the owner, written at
 // level 0, any mip chain rebuilt after each run) or, as its only output, a buffer lane of the
 // owner as `RWBuffer<float4>` (float lane), `RWBuffer<uint4>` or `RWBuffer<uint>` (uint lane, the
