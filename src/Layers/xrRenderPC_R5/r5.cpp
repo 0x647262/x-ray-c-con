@@ -376,8 +376,10 @@ namespace
 		CMD4(CCC_R5IntNoSave, "r__vk_shadow_mdi", &r__vk_shadow_mdi, 0, 2);
 		CMD4(CCC_R5IntNoSave, "r__vk_shadow_mdi_indirect", &r__vk_shadow_mdi_indirect, 0, 1);
 		//	Developer override of the shader bus object masks (r5_bus_mask.h): 0 follows the shader
-		//	bus, 1 off, 2 on with every dynamic object tagged.
-		CMD4(CCC_R5IntNoSave, "r__vk_bus_mask_dev", &r__vk_bus_mask_dev, 0, 2);
+		//	bus, 1 off, 2 on with every dynamic object tagged, 3 also through the forward and hidden
+		//	paths; _dbg narrows the particle mask (1 no depth test, 2 plain shader).
+		CMD4(CCC_R5IntNoSave, "r__vk_bus_mask_dev", &r__vk_bus_mask_dev, 0, 3);
+		CMD4(CCC_R5IntNoSave, "r__vk_bus_mask_dbg", &r__vk_bus_mask_dbg, 0, 2);
 	}
 
 	constexpr u32 R5_FULLY_MASK = u32(-1);

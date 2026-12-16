@@ -43,6 +43,7 @@ void r5_blend_constants_reset();
 void vk_sync_sampler_generation();
 
 int r__vk_bus_mask_dev = 0;
+int r__vk_bus_mask_dbg = 0;
 bool g_r5_bus_mask_on = false;
 bool g_r5_bus_hud = false;
 u32 g_r5_bus_live = 0;
@@ -106,7 +107,8 @@ enum depth_mode : u32
 {
 	dm_equal,
 	dm_own,
-	dm_write
+	dm_write,
+	dm_nodepth // r__vk_bus_mask_dbg 1: the pass's state with the depth test off
 };
 
 // The most hidden tagged objects drawn into the mask per frame, the nearest kept.
@@ -216,6 +218,7 @@ struct mask_state
 	int blend_ok = -1;
 	bool clear_failed_logged = false;
 	bool msaa_logged = false;
+	int dbg_logged = 0;
 	// the frame of the last update, and what the shaders sampled then (see r5_bus_mask_refresh)
 	u32 update_frame = u32(-1);
 	u32 sample_signature = 0;
@@ -265,7 +268,7 @@ vkState* derive_state(const vkState* src, depth_mode mode)
 	d->cull_mode = src->cull_mode;
 	d->scissor = src->scissor;
 
-	d->z_enable = mode == dm_write ? TRUE : src->z_enable;
+	d->z_enable = mode == dm_write ? TRUE : mode == dm_nodepth ? FALSE : src->z_enable;
 	d->z_write = mode == dm_write ? TRUE : FALSE;
 	d->z_func = mode == dm_equal ? D3DCMP_EQUAL : mode == dm_write ? D3DCMP_LESSEQUAL : src->z_func;
 	d->stencil_enable = FALSE;
@@ -593,9 +596,14 @@ void run_walk(const xr_vector<R5BusMaskDraw>& list, list_style style, walk_kind 
 				continue;
 			// world before element, as at the colour draw
 			RCache.set_xform_world(d.xform);
-			const mask_kind kind = style == style_forward ? mesh_kind(*P) : style == style_particle ? particle_kind(*P) : mk_plain;
+			// r__vk_bus_mask_dbg 2 draws particles with the plain mask shader (isolates a pixel shader or
+			// texture problem), 1 without a depth test (isolates a depth or state problem)
+			mask_kind kind = style == style_forward ? mesh_kind(*P) : style == style_particle ? particle_kind(*P) : mk_plain;
+			if (style == style_particle && r__vk_bus_mask_dbg == 2)
+				kind = mk_plain;
 			const bool own = style == style_forward || style == style_particle;
-			if (!bind_pass(*P, kind, own ? dm_own : dm_equal))
+			const depth_mode mode = style == style_particle && r__vk_bus_mask_dbg == 1 ? dm_nodepth : own ? dm_own : dm_equal;
+			if (!bind_pass(*P, kind, mode))
 				continue;
 			RCache.bus_object.apply(d.obj);
 			RImplementation.set_LOD(d.lod);
@@ -1025,12 +1033,26 @@ void r5_bus_mask_update()
 
 	const bool hud = force || ShaderBus::declared(g.lane_hud);
 	// an engine target exists only while a compiled pass samples its texture
-	const bool ids = ShaderBus::samples_object_ids();
-	const bool particles = ShaderBus::samples_particles();
-	const u32 cover = ShaderBus::samples_cover();
+	// dev 3 builds every target a consumer could read, whether or not one does
+	const bool all = r__vk_bus_mask_dev >= 3;
+	const bool ids = all || ShaderBus::samples_object_ids();
+	const bool particles = all || ShaderBus::samples_particles();
+	const u32 cover = all ? u32(ShaderBus::cover_mask | ShaderBus::cover_ids | ShaderBus::cover_layer)
+	                      : ShaderBus::samples_cover();
 	g.sample_signature = sample_signature();
 	u32 layer = 0, hidden = 0, forward = 0;
 	const u32 world = force ? (1u << ShaderBus::mask_first_bit) : ShaderBus::mask_live_bits(&layer, &hidden, &forward);
+	// dev 3: the forced bit also reaches forward meshes and hidden objects, so every dynamic object
+	// goes through the coverage walk and the hidden gather as well
+	if (all)
+		forward = hidden = world;
+	if ((all || r__vk_bus_mask_dbg) && g.dbg_logged != r__vk_bus_mask_dbg + 1)
+	{
+		g.dbg_logged = r__vk_bus_mask_dbg + 1;
+		Msg("[SHADER-BUS] mask debug: dev %d, dbg %d (%s)", r__vk_bus_mask_dev, r__vk_bus_mask_dbg,
+		    r__vk_bus_mask_dbg == 1 ? "particle masks without a depth test" :
+		    r__vk_bus_mask_dbg == 2 ? "particle masks with the plain mask shader" : "particle masks as designed");
+	}
 
 	// the mask targets need MSAA off (R4's refusal, logged once)
 	bool held = hud || world != 0;
@@ -1227,7 +1249,18 @@ void r5_bus_mask_gather_hidden()
 	static xr_vector<std::pair<float, CObject*>> found;
 	g.hidden_list.clear();
 	g.hidden_rects.clear();
-	ShaderBus::mask_holders(g_r5_bus_hidden, holders);
+	// dev 3 takes the objects the frame did draw instead (the world records' owners), so the hidden
+	// path is exercised on any scene
+	const bool all = r__vk_bus_mask_dev >= 3;
+	if (all)
+	{
+		holders.clear();
+		for (const R5BusMaskDraw& d : g.world)
+			if (d.obj && std::find(holders.begin(), holders.end(), d.obj) == holders.end())
+				holders.push_back(d.obj);
+	}
+	else
+		ShaderBus::mask_holders(g_r5_bus_hidden, holders);
 	found.clear();
 	for (IRenderable* r : holders)
 	{
@@ -1235,7 +1268,7 @@ void r5_bus_mask_gather_hidden()
 		ISpatial* S = r->SpatialComponent.get();
 		dxRender_Visual* V = (dxRender_Visual*)r->renderable.visual;
 		// an object its parent draws, one drawn this frame, or one outside the spatial database is no hidden object
-		if (!O || !S || O->H_Parent() || !V || !S->spatial.node_ptr || V->vis.hom_frame == Device.dwFrame)
+		if (!O || !S || O->H_Parent() || !V || !S->spatial.node_ptr || (V->vis.hom_frame == Device.dwFrame && !all))
 			continue;
 		if (!(S->spatial.type & STYPE_RENDERABLE))
 			S->spatial_updatesector();
@@ -1256,7 +1289,8 @@ void r5_bus_mask_gather_hidden()
 			continue;
 		// occlusion is asked directly: hom_dynamic_visible answers visible while the dynamic HOM flag is
 		// off, and an occluded hidden object has no mask to draw. An object on the layer draws through walls.
-		if (!(r->renderable.bus_mask & g_r5_bus_hidden & g_r5_bus_layer) && !RImplementation.HOM.visible(S->spatial.sphere))
+		if (!all && !(r->renderable.bus_mask & g_r5_bus_hidden & g_r5_bus_layer) &&
+		    !RImplementation.HOM.visible(S->spatial.sphere))
 			continue;
 		found.emplace_back(Device.vCameraPosition.distance_to_sqr(S->spatial.sphere.P), O);
 	}
