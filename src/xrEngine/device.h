@@ -552,17 +552,18 @@ public:
     {
         extern u32 ps_r_upscaler_qual_token;
         extern int ps_ssfx_upscaler;
+        extern int ssfx_effective_upscaler();
 
-#if RENDER == R_R4
+        // No RENDER-macro gate: this inline is compiled in xrEngine (RENDER
+        // undefined there) and in every renderer, and differing bodies per TU
+        // are an ODR violation whose winner the linker picks. Which renderer
+        // has an upscaler is ssfx_effective_upscaler()'s call.
         extern u32 ps_r3_msaa;
-        if (ps_r3_msaa > 0)
+        if (ps_r3_msaa > 0 && ps_ssfx_upscaler != 0)
         {
             Msg("! UPSCALING ERROR : MSAA is enabled.");
             ps_ssfx_upscaler = 0;
         }
-#else
-        return;
-#endif
 
         /*
             1.0f,	// DLAA/NativeAA
@@ -573,10 +574,11 @@ public:
             0.33f	// Ultra Performance
         */
 
-        if (ps_ssfx_upscaler == 0)
+        if (ssfx_effective_upscaler() == NONE)
         {
             Real_Width = Target_Width;
             Real_Height = Target_Height;
+            Current_RenderScale = 1.0f;
 
             Msg("- UPSCALING : Resolution [ %ix%i ] -> [ %ix%i ]", Target_Width, Target_Height, Real_Width, Real_Height);
         }

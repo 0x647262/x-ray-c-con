@@ -1187,7 +1187,7 @@ static class ssfx_jitter : public R_constant_setup
         Fvector2 Jitter = {0,0}, Jitter_Prev = {0,0};
 
 #if defined(USE_DX11) || defined(USE_VK)
-		if (ps_ssfx_upscaler > 0)
+		if (ssfx_effective_upscaler() > 0)
 		{
 			Jitter.x = (Device.HaltonJittering[Device.dwFrame % 72].x * 2) / Device.Real_Width;
 			Jitter.y = (Device.HaltonJittering[Device.dwFrame % 72].y * 2) / Device.Real_Height;
@@ -1258,7 +1258,9 @@ static class ssfx_smap_res : public R_constant_setup
 {
 	virtual void setup(R_constant* C)
 	{
-#if defined(USE_DX11)
+//	USE_VK: R5 sizes its sun shadow cascades from o.smapsize
+//	(r5_rendertarget.cpp m_smap_size = o.smapsize), the same value R4 binds.
+#if defined(USE_DX11) || defined(USE_VK)
 		RCache.set_c(C, RImplementation.o.smapsize, 0,0,0);
 #endif
 	}
@@ -1309,7 +1311,7 @@ static class ssfx_upscaling_setup : public R_constant_setup
 {
     virtual void setup(R_constant* C)
     {
-        RCache.set_c(C, ps_ssfx_upscaler, Device.Current_RenderScale, ps_ssfx_taa.x, 0 ); // 0 NO - 1 FSR - 2 DLSS
+        RCache.set_c(C, ssfx_effective_upscaler(), Device.Current_RenderScale, ps_ssfx_taa.x, 0 ); // 0 NO - 1 FSR - 2 DLSS
     }
 }    binder_ssfx_upscaling_setup;
 

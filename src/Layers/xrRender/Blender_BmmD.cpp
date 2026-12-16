@@ -386,7 +386,9 @@ void CBlender_BmmD::Compile(CBlender_Compile& C)
 		uber_deffer(C, false, "base", "terrain_low", false, oT2_Name[0] ? oT2_Name : 0, true, z_prepass);
 		if (z_prepass) C.RS.SetRS(D3DRS_ZFUNC, D3DCMP_EQUAL);
 
-#if RENDER == R_R4
+//	R5 selects this element for terrain past 240 m (r5.cpp rimp_select_sh_static)
+//	and terrain_low_flat.ps samples s_color_texture, as the HQ element above.
+#if RENDER == R_R4 || RENDER == R_R5
 		if (RImplementation.o.ssfx_terrain)
 		{
 			LPSTR LodTexture = strconcat(sizeof(mask), mask, C.L_textures[0].c_str(), "_color");
