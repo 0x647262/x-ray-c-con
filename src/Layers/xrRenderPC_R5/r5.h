@@ -3423,6 +3423,12 @@ public:
 	xr_vector<Ui3dIcon> m_ui3d_queue;
 	virtual IDSGraphManager* GetUI3DGraph() override { return this; }
 	virtual void RenderUI3DDirect() override;
+	//	R4's icon atlas (r5_ui3d_atlas.h). Begin only decides; the icons fill
+	//	m_ui3d_queue as for the direct path and End draws them into the atlas.
+	virtual bool GetUI3DIconAtlasInfo(u32& width, u32& height, float& resolution) override;
+	virtual bool BeginUI3DIconAtlas() override;
+	virtual void BeginUI3DIconAtlasItem() override {}
+	virtual void EndUI3DIconAtlas() override;
 	void queue_ui3d_icon(dxRender_Visual* visual, const Fmatrix& xform, float distSQ);
 	void draw_ui3d_icon(const Ui3dIcon& icon);
 

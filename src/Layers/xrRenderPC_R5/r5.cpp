@@ -27,6 +27,7 @@
 #include "../xrRender/DetailManager.h"
 #include "../xrRender/DetailModel.h"
 #include "r5_rendertarget.h"
+#include "r5_ui3d_atlas.h"
 #include "r5_fluid.h" // r5_fluid_update/r5_fluid_volumes - CRender::Render() below
 #include "r5_bus_passes.h" // r5_bus_phase - the shader bus pass slots in CRender::Render() below
 #include "r5_bus_readback.h" // r5_bus_readback_capture - the shader bus readback taps in CRender::Render() below
@@ -11715,21 +11716,26 @@ void CRender::queue_ui3d_icon(dxRender_Visual* visual, const Fmatrix& xform, flo
 class R5Ui3dPass
 {
 public:
-	explicit R5Ui3dPass(CRenderTarget& target)
+	//	bind_target false: the caller has already bound the colour/depth set
+	//	(the icon atlas), only the icon camera is borrowed.
+	explicit R5Ui3dPass(CRenderTarget& target, bool bind_target = true)
 	    : m_target(target),
 	      m_world(RCache.get_xform_world()),
 	      m_view(RCache.get_xform_view()),
 	      m_project(RCache.get_xform_project()),
-	      m_full(Device.mFullTransform)
+	      m_full(Device.mFullTransform),
+	      m_bind_target(bind_target)
 	{
 		Device.mFullTransform = Device.mFullTransform3DIcons;
 		RCache.set_xform_view(Device.mView);
 		RCache.set_xform_project(Device.mProject3DIcons);
-		m_previous_target = m_target.ui3d_begin();
+		if (m_bind_target)
+			m_previous_target = m_target.ui3d_begin();
 	}
 	~R5Ui3dPass()
 	{
-		m_target.ui3d_end(m_previous_target);
+		if (m_bind_target)
+			m_target.ui3d_end(m_previous_target);
 		Device.mFullTransform = m_full;
 		RCache.set_xform_world(m_world);
 		RCache.set_xform_view(m_view);
@@ -11741,6 +11747,7 @@ public:
 private:
 	CRenderTarget& m_target;
 	const Fmatrix m_world, m_view, m_project, m_full;
+	const bool m_bind_target;
 	CRenderTarget::Ui3dBindings m_previous_target;
 };
 
@@ -11803,6 +11810,33 @@ void CRender::RenderUI3DDirect()
 			draw_ui3d_icon(icon);
 	}
 	m_ui3d_queue.clear();
+}
+
+bool CRender::GetUI3DIconAtlasInfo(u32& width, u32& height, float& resolution)
+{
+	return r5_ui3d_atlas_info(width, height, resolution);
+}
+
+bool CRender::BeginUI3DIconAtlas()
+{
+	return Target && r5_ui3d_atlas_begin(*Target);
+}
+
+//	The atlas is one pass over every cell's queued icons (far to near, strict
+//	back-to-front materials last), like R4's single r_dsgraph_render_ui_3d.
+void CRender::EndUI3DIconAtlas()
+{
+	if (!r5_ui3d_atlas_active())
+		return;
+	if (r5_ui3d_atlas_bind())
+	{
+		r5_sort_ui3d_queue(m_ui3d_queue);
+		R5Ui3dPass pass(*Target, false);
+		for (const Ui3dIcon& icon : m_ui3d_queue)
+			draw_ui3d_icon(icon);
+	}
+	m_ui3d_queue.clear();
+	r5_ui3d_atlas_finish();
 }
 
 //	Only the main scene pass queues: R4's graphs for shadow captures leave the
