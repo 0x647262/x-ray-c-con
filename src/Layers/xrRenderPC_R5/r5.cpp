@@ -13279,16 +13279,13 @@ void CRender::Render()
 			}
 		}
 
-		//	R4's slot for the screen-space sun shafts (its phase_combine calls
-		//	phase_sunshafts here): after the forward block has finished writing
-		//	the LDR, before bloom reads it. Self-gating - no-ops unless the mode
-		//	and the weather both ask for shafts.
 		//	The volumetric arm goes FIRST, R4's order: inside
 		//	r4_rendertarget_phase_combine.cpp CRenderTarget::phase_combine the
 		//	phase_combine_volumetric call sits above the phase_sunshafts one.
 		//	Both run in "combined" mode, and the screen-space blend is
 		//	ONE/INVSRCCOLOR - it reads the destination, so what it reads has to
-		//	already include the march.
+		//	already include the march; phase_sunshafts below still runs after
+		//	both.
 		//	The sun march PRODUCES into the volumetric accumulator and the spot
 		//	combine CONSUMES it, tonemapping the sum once, so the producer must
 		//	run first or the shafts are written after the only pass that would
@@ -13307,10 +13304,6 @@ void CRender::Render()
 			//	into, not a second one.
 			R5_PHASE(R5P_vol_spot);
 			Target->phase_volumetric_spot();
-		}
-		{
-			R5_PHASE(R5P_shafts);
-			Target->phase_sunshafts();
 		}
 
 		//	Shader bus stage 'scene': the combined scene before the bloom (R4: after the MSAA
@@ -13347,6 +13340,19 @@ void CRender::Render()
 		{
 			R5_PHASE(R5P_distort);
 			render_scene_distort();
+		}
+
+		//	R4's slot for the screen-space sun shafts (its phase_combine calls
+		//	phase_sunshafts right after the distortion pass): after the shader
+		//	bus 'scene' stage and the readback have seen the pre-shaft
+		//	radiance, before fog scattering. Neither bloom (reads
+		//	rt_bloom_src) nor the distortion mask (writes rt_Distort) touches
+		//	rt_scene, so only the bus view of the scene differs from running
+		//	it earlier. Self-gating - no-ops unless the mode and the weather
+		//	both ask for shafts.
+		{
+			R5_PHASE(R5P_shafts);
+			Target->phase_sunshafts();
 		}
 
 		//	R4's SSFX fog scattering arm (CRenderTarget::
