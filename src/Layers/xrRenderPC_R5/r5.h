@@ -2340,6 +2340,10 @@ public:
 		IRenderable* robj;
 		BOOL dynamic = FALSE;
 		float distSQ = 0.f;
+		//	val_fCustomFOV at push time (R4's item.fov), 0 for every static
+		//	push site. The drain re-applies it through CCustomFOVInitializer
+		//	per entry, like R4's render_graph_sorted.
+		float fov = 0.f;
 	};
 	//	Water surfaces held back for the forward pass into rt_Color. Collected
 	//	during the flat walk because drawing them into the G-buffer writes the
@@ -2419,6 +2423,8 @@ public:
 		IRenderable* robj;
 		//	See ForwardEntry::ssa - identical contract, same push sites.
 		float ssa;
+		//	See DistortEntry::fov - the same R4 item.fov, 0 for static pushes.
+		float fov = 0.f;
 	};
 	xr_vector<EmissiveEntry> m_emissive;
 	//	Emissive draw counts, recorded by render_scene_emissive and printed by
@@ -2474,6 +2480,9 @@ public:
 		//	key=distSQ) - see render_scope_hud(). Ignored by
 		//	m_scope_zwrite/m_scope_reticle, which never mix entry shapes.
 		bool is_lens;
+		//	val_fCustomFOV at push time (R4's item.fov on mapHUD/mapScopeHUD/
+		//	mapScopeHUDSorted); 0 for the static walk's entries.
+		float fov = 0.f;
 	};
 	//	Type 1 - back lens, AND ordinary HUD geometry deferred from
 	//	add_Dynamic's plain `else` arm: R4's mapHUD is the SAME shared

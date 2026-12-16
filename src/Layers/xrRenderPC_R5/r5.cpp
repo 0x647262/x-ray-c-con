@@ -45,6 +45,7 @@
 #include "../xrRender/ParticleGroup.h"
 #include "../xrRender/ParticleEffect.h"
 #include "../xrRender/CHudInitializer.h"
+#include "../xrRender/CCustomFOVInitializer.h"
 #include "../../xrEngine/xr_ioconsole.h" // Console (r5-only walk/cull switches below)
 #include "../../xrEngine/xr_ioc_cmd.h"
 //	g_hud, and CCustomHUD::Render_Last for the first-person weapon
@@ -7887,6 +7888,11 @@ void CRender::render_scene_distort()
 			//	world projects its projective lookups through the previous
 			//	draw's world. R4 survives the reverse order only because its
 			//	buckets pin Fidentity first. Do not re-swap these two lines.
+			//	The entry's own field of view (R4's render_graph_sorted draws
+			//	each item under CCustomFOVInitializer(item.fov)), set before
+			//	the element so its table captures the custom projection. No
+			//	depth change, as in R4's sorted drain.
+			CCustomFOVInitializer fov_projection(d->fov);
 			RCache.set_xform_world(d->xform);
 			RCache.set_Element(d->e);
 			apply_object(d->robj);
@@ -8076,6 +8082,8 @@ void CRender::render_scene_emissive()
 			{
 				if (BOOL(hud_pass) != em.hud || em.cam)
 					continue;
+				//	Own field of view, as R4's sorted-graph drain (see render_scene_distort).
+				CCustomFOVInitializer fov_projection(em.fov);
 				RCache.set_xform_world(em.xform);
 				RCache.set_Element(em.e);
 				apply_object(em.robj);
@@ -8179,6 +8187,8 @@ void CRender::render_scene_emissive()
 				r5_report_scope_mismatch(em.e->passes[0]->ps._get(), r5_staged_color_count());
 			//	World before element - see render_scene_distort for why that
 			//	order is load-bearing. Do not re-swap these two lines.
+			//	Own field of view, as R4's sorted-graph drain (see render_scene_distort).
+			CCustomFOVInitializer fov_projection(em.fov);
 			RCache.set_xform_world(em.xform);
 			RCache.set_Element(em.e);
 			apply_object(em.robj);
@@ -8377,6 +8387,10 @@ void CRender::render_scene_forward()
 			}
 			//	World before element - see render_scene_distort for why that
 			//	order is load-bearing. Do not re-swap these two lines.
+			//	Own field of view: R4's queue-1 packet draw takes the near depth
+			//	range with it, its strict-sorted drain does not, and a HUD entry
+			//	already sits inside the HUD pass's near range.
+			CCustomFOVInitializer fov_projection(f.fov, !f.hud && !f.e->flags.bStrictB2F);
 			RCache.set_xform_world(f.xform);
 			RCache.set_Element(f.e);
 			apply_object(f.robj);
@@ -8466,6 +8480,8 @@ void CRender::render_scene_forward()
 					++m_forward_water_skipped;
 					continue;
 				}
+				//	Own field of view; the cam bracket already holds the near range.
+				CCustomFOVInitializer fov_projection(f->fov);
 				RCache.set_xform_world(f->xform);
 				RCache.set_Element(f->e);
 				apply_object(f->robj);
@@ -8524,6 +8540,8 @@ void CRender::render_scene_forward()
 					++m_forward_water_skipped;
 					continue;
 				}
+				//	Own field of view; the cam bracket already holds the near range.
+				CCustomFOVInitializer fov_projection(f.fov);
 				RCache.set_xform_world(f.xform);
 				RCache.set_Element(f.e);
 				apply_object(f.robj);
@@ -8693,6 +8711,9 @@ void CRender::render_scope_hud()
 	//	breaking the GLOD transition.
 	auto draw_scope = [this](const ScopeLenseEntry& s)
 	{
+		//	Own field of view, as R4's sorted-graph drain draws mapHUD/
+		//	mapScopeHUD items; the caller's bracket holds the near range.
+		CCustomFOVInitializer fov_projection(s.fov);
 		RCache.set_xform_world(s.xform);
 		RCache.set_Element(s.e);
 		apply_object(s.robj);
@@ -8740,6 +8761,7 @@ void CRender::render_scope_hud()
 					r5_report_scope_mismatch(s.e->passes[iPass]->ps._get(), r5_staged_color_count());
 				//	World before element - see render_scene_distort for why that
 				//	order is load-bearing. Do not re-swap these two lines.
+				CCustomFOVInitializer fov_projection(s.fov);
 				RCache.set_xform_world(s.xform);
 				RCache.set_Element(s.e, iPass);
 				apply_object(s.robj);
@@ -8796,6 +8818,8 @@ void CRender::render_ScopeSorted()
 	rmNear();
 	for (const ScopeLenseEntry& s : m_scope_reticle)
 	{
+		//	Own field of view, as R4's mapScopeHUDSorted drain.
+		CCustomFOVInitializer fov_projection(s.fov);
 		RCache.set_xform_world(s.xform);
 		RCache.set_Element(s.e);
 		apply_object(s.robj);
@@ -11154,7 +11178,7 @@ void CRender::r5_route_particle_item(dxRender_Visual* V, const Fmatrix& xform, c
 			return;
 		if (ShaderElement* Ed = r5_drawable_distort_element(V))
 			m_distort.push_back({V, Ed, xform, m_in_hud, val_pObject, TRUE,
-			                      Device.vCameraPosition.distance_to_sqr(xform.c)});
+			                      Device.vCameraPosition.distance_to_sqr(xform.c), val_fCustomFOV});
 	};
 
 	//	Select the element exactly as add_Dynamic does, so the class decision
@@ -11651,13 +11675,13 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 				switch (E->flags.iScopeLense)
 				{
 				case 1: // back lens - R4's mapHUD.emplace_back(EPS, SSA, ...): front-pinned
-					m_scope_back.push_back({V, E, *xform, val_pObject, EPS, ssa, true});
+					m_scope_back.push_back({V, E, *xform, val_pObject, EPS, ssa, true, val_fCustomFOV});
 					return;
 				case 2: // zwrite lens - R4's mapScopeHUD.emplace_back(distSQ, SSA, ...): ascending
-					m_scope_zwrite.push_back({V, E, *xform, val_pObject, distSQ, ssa});
+					m_scope_zwrite.push_back({V, E, *xform, val_pObject, distSQ, ssa, false, val_fCustomFOV});
 					return;
 				case 3: // reticle - R4's mapScopeHUDSorted.emplace_back(distSQ, SSA, ...): strict B2F
-					m_scope_reticle.push_back({V, E, *xform, val_pObject, distSQ, ssa});
+					m_scope_reticle.push_back({V, E, *xform, val_pObject, distSQ, ssa, false, val_fCustomFOV});
 					return;
 				default:
 					break;
@@ -11675,7 +11699,7 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 		{
 			ShaderElement* Ed = &*V->shader->E[4];
 			if (Ed && Ed->flags.bDistort)
-				m_distort.push_back({V, Ed, *xform, m_in_hud, val_pObject, TRUE, distSQ});
+				m_distort.push_back({V, Ed, *xform, m_in_hud, val_pObject, TRUE, distSQ, val_fCustomFOV});
 		}
 		//	Self-illumination, same contract as the static walk: the selected
 		//	element's flag selects, E[4] renders, the visual keeps drawing
@@ -11714,7 +11738,7 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 				//	render_scene_emissive excludes em.cam from both hud_pass
 				//	draws below, so it is never rendered - see the exclusion
 				//	comment there.
-				m_emissive.push_back({V, Ee, *xform, m_in_hud, is_cam, val_pObject, ssa});
+				m_emissive.push_back({V, Ee, *xform, m_in_hud, is_cam, val_pObject, ssa, val_fCustomFOV});
 			}
 		}
 		//	Blended geometry is held for the forward pass, which draws after
@@ -11864,7 +11888,7 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 					if (r5_bus_mask_wants(true, val_busTag))
 						r5_bus_mask_capture(R5_BUSMASK_HUD, V, E, *xform, val_pObject, calcLOD(ssa, V->vis.sphere.R),
 						                    val_fCustomFOV, val_busTag);
-					m_scope_back.push_back({V, E, *xform, val_pObject, distSQ, ssa, false});
+					m_scope_back.push_back({V, E, *xform, val_pObject, distSQ, ssa, false, val_fCustomFOV});
 				}
 				else
 				{
@@ -11900,6 +11924,14 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 							r5_report_scope_mismatch(E->passes[iPass]->ps._get(), r5_staged_color_count(), forward_class);
 						//	World before element - see render_scene_distort for why that
 						//	order is load-bearing. Do not re-swap these two lines.
+						//	The object's own field of view (val_fCustomFOV, set by a
+						//	script attachment), set before the element so its table
+						//	captures the custom projection. R4 draws a HUD entry from
+						//	mapCustomFOV inside the HUD bracket (near range already
+						//	held) and a world entry through the queue-0 packet draw,
+						//	which takes the near range itself. Never under a shadow
+						//	capture, whose projection is the light's.
+						CCustomFOVInitializer fov_projection(smap ? 0.f : val_fCustomFOV, !m_in_hud);
 						RCache.set_xform_world(*xform);
 						RCache.set_Element(E, iPass);
 						//	W5-D2: apply_object (the ROS pump) timed on its own while
