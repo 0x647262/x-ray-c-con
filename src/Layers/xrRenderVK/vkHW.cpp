@@ -31,6 +31,7 @@
 #include "vkLog.h"
 #include "vkDraw.h" // -dxdebug auto-enables periodic vk_stats before context record
 #include "../xrRender/RenderDebug.h"
+#include "../xrRender/xrRender_console.h" // ps_r4_hdr10_on
 //	DXGI_FEATURE_PRESENT_ALLOW_TEARING's type declarations only - the
 //	factory itself is created via a dynamically-loaded dxgi.dll, so this
 //	header-only include adds no dxgi.lib link dependency.
@@ -70,9 +71,8 @@ namespace
 	constexpr u64 k_streaming_swapchain_unknown_reserve_bytes = 64ull << 20; // 64 MiB
 
 	// Returns TRUE (and `out_bytes` an estimate) only for swapchain formats
-	// this switch explicitly recognizes - every SDR pair CreateSwapchain
-	// currently negotiates. FALSE ("n/a") for anything else, including a
-	// future HDR10 negotiation this switch has not been taught yet - never a
+	// this switch explicitly recognizes - every SDR pair and the HDR10 pair
+	// CreateSwapchain negotiates. FALSE ("n/a") for anything else - never a
 	// fabricated guess for an unrecognized format.
 	BOOL r5_vk_swapchain_format_bytes(VkFormat f, u32& out_bytes)
 	{
@@ -516,14 +516,14 @@ BOOL VK_HW::CreateInstance(BOOL enable_validation)
 
 	//	VK_EXT_swapchain_colorspace: prerequisite for CreateSwapchain's HDR10
 	//	negotiation to see or select anything beyond
-	//	today's SDR pair - without it enabled, the spec limits
+	//	the SDR pair - without it enabled, the spec limits
 	//	vkGetPhysicalDeviceSurfaceFormatsKHR to reporting
 	//	VK_COLOR_SPACE_SRGB_NONLINEAR_KHR alone. Probed and pushed only when
 	//	the loader actually has it, the same pattern as the validation layer
 	//	check just below: a machine without it still creates its instance
-	//	exactly as before. The negotiation itself stays inert regardless
-	//	(VK_HW::k_hdr10_negotiation_enabled), so the only observable effect
-	//	of this push today is extra format/color-space pairs in the
+	//	exactly as before. The negotiation itself only runs when
+	//	ps_r4_hdr10_on is set; otherwise the only observable effect of this
+	//	push is extra format/color-space pairs in the
 	//	"* VK: surface format" census CreateSwapchain already logs.
 	//	The same list answers whether the loader offers VK_EXT_debug_utils
 	//	(implemented by the loader itself, so a nullptr-layer query sees it).
@@ -2319,20 +2319,13 @@ void VK_HW::DiscardUploadBatches()
 //	   with the PQ (ST.2084) transfer function; HDR10_ST2084_EXT implies
 //	   Rec.2020 primaries the same way G2084_NONE_P2020 does. Tried first
 //	   because it is the exact analog of the one pair R4 negotiates.
-//	2. VK_FORMAT_R16G16B16A16_SFLOAT + VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT
-//	   R4 has no second swapchain-level HDR format, but FP16 + extended-range
-//	   linear is the nearest capability match to what R4's OWN HDR10-mode
-//	   render targets already use internally - rt_Color, rt_Generic_0/1 and
-//	   rt_HDR10_HalfRes are all D3DFMT_A16B16G16R16F under dx11_hdr10
-//	   - and it is the pair Windows' compositor stack exposes as its other
-//	   HDR swapchain path (scRGB, DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709)
-//	   on drivers that route HDR through extended-range float rather than a
-//	   native 10-bit PQ surface. Tried second: an inferred equivalence, not
-//	   a literal port, so it only applies when #1 is absent.
-//	3. VK_FORMAT_B8G8R8A8_UNORM + VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, then
+//	   There is deliberately no scRGB (R16G16B16A16_SFLOAT +
+//	   EXTENDED_SRGB_LINEAR) second choice: the output shaders emit PQ
+//	   Rec.2020, which an extended-linear surface would misinterpret.
+//	2. VK_FORMAT_B8G8R8A8_UNORM + VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, then
 //	   VK_FORMAT_R8G8B8A8_UNORM + VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
-//	   Today's SDR pick, R4's RGB_FULL_G22_NONE_P709 fallback, tried in that
-//	   order whenever want_hdr is FALSE or neither HDR pair above is offered.
+//	   The SDR pick, R4's RGB_FULL_G22_NONE_P709 fallback, tried in that
+//	   order whenever want_hdr is FALSE or the HDR pair above is not offered.
 //	   See r5_select_swapchain_format's own comment for the fallback-ordering
 //	   rationale and the formats[0] last resort below it.
 //	The SDR fallback below tries two known-good UNORM pairs
@@ -2342,7 +2335,7 @@ void VK_HW::DiscardUploadBatches()
 //	caller, CreateSwapchain, before this function runs), but nothing verifies
 //	it is actually 8-bit SDR. r5_format_is_wide flags the one class of format
 //	that would silently break the "never present un-tonemapped HDR-shaped
-//	values" invariant this latch exists to hold: anything 10-bit-or-wider
+//	values" invariant of the SDR path: anything 10-bit-or-wider
 //	integer or any floating-point colour format. CreateSwapchain logs a
 //	distinct warning line when this fires instead of failing quietly.
 static BOOL r5_format_is_wide(VkFormat format)
@@ -2370,13 +2363,6 @@ static VkSurfaceFormatKHR r5_select_swapchain_format(
 		for (const VkSurfaceFormatKHR& f : formats)
 			if (VK_FORMAT_A2B10G10R10_UNORM_PACK32 == f.format &&
 				VK_COLOR_SPACE_HDR10_ST2084_EXT == f.colorSpace)
-			{
-				*out_is_hdr = TRUE;
-				return f;
-			}
-		for (const VkSurfaceFormatKHR& f : formats)
-			if (VK_FORMAT_R16G16B16A16_SFLOAT == f.format &&
-				VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT == f.colorSpace)
 			{
 				*out_is_hdr = TRUE;
 				return f;
@@ -2615,7 +2601,7 @@ extern u32 g_screenmode;
 //	bracket's business, not a swapchain-only rebuild's.
 static u32 s_swapchain_screenmode_at_create = 0;
 
-BOOL VK_HW::CreateSwapchain(u32 width, u32 height)
+BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 {
 	VkSurfaceCapabilitiesKHR caps;
 	const VkResult caps_res = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device, surface, &caps);
@@ -2694,20 +2680,19 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height)
 		VkLog(ELogCategory::Presentation, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
 			"VK: surface format %u: format %d, color space %d", i, formats[i].format, formats[i].colorSpace);
 
-	//	want_hdr collapses to FALSE unconditionally today:
-	//	k_hdr10_negotiation_enabled is the hard-off latch documented on the
-	//	VK_HW declaration (vkHW.h) - no tonemap/FP16 scene-path consumer
-	//	exists yet for a negotiated HDR swapchain. The probe above still ran
-	//	for real, and r5_select_swapchain_format's preference order is
-	//	exercised against whatever the hardware actually offered; the
-	//	result is just never selected while the latch is off.
-	const BOOL want_hdr = k_hdr10_negotiation_enabled && ext_swapchain_colorspace;
+	//	The HDR10 request is ps_r4_hdr10_on, re-read only on a full rebuild
+	//	(relatch_hdr10_request): that path also recreates the render targets
+	//	that read the same cvar, so swapchain and targets stay in agreement.
+	//	The in-place rebuild keeps the targets, so it keeps the request.
+	if (relatch_hdr10_request)
+		hdr10_requested = !!ps_r4_hdr10_on;
+	const BOOL want_hdr = hdr10_requested && ext_swapchain_colorspace;
 	BOOL is_hdr = FALSE, risky_fallback = FALSE;
 	VkSurfaceFormatKHR chosen = r5_select_swapchain_format(formats, want_hdr, &is_hdr, &risky_fallback);
 	VkLog(ELogCategory::Presentation, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-	    "VK: HDR10 negotiation: %s (latch %d, colorspace ext %d) -> format %d, color space %d",
+	    "VK: HDR10 negotiation: %s (requested %d, colorspace ext %d) -> format %d, color space %d",
 	    is_hdr ? "HDR10 selected" : (want_hdr ? "unsupported, SDR fallback" : "disabled, SDR"),
-	    k_hdr10_negotiation_enabled, ext_swapchain_colorspace, chosen.format, chosen.colorSpace);
+	    hdr10_requested, ext_swapchain_colorspace, chosen.format, chosen.colorSpace);
 	//	Neither known-SDR UNORM pair (B8G8R8A8/R8G8B8A8 +
 	//	SRGB_NONLINEAR) was in the surface's offered list, so the picked
 	//	format is an unverified formats[0] AND it is 10-bit-or-wider or
@@ -2833,6 +2818,7 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height)
 	}
 	swapchain_format = chosen.format;
 	swapchain_color_space = chosen.colorSpace;
+	hdr10_negotiated = is_hdr;
 	swapchain_extent = extent;
 	//	Snapshot only once creation succeeded - a failed vkCreateSwapchainKHR
 	//	leaves no live swapchain to compare against and returns before this
@@ -2960,7 +2946,7 @@ BOOL VK_HW::RebuildSwapchainSameShape(u32 width, u32 height)
 	const VkFormat old_format = swapchain_format;
 	const VkColorSpaceKHR old_color_space = swapchain_color_space;
 	const size_t old_count = swapchain_images.size();
-	if (!CreateSwapchain(width, height))
+	if (!CreateSwapchain(width, height, FALSE))
 		return FALSE;
 	return old_extent.width == swapchain_extent.width && old_extent.height == swapchain_extent.height &&
 		old_format == swapchain_format && old_color_space == swapchain_color_space &&
@@ -2973,6 +2959,7 @@ void VK_HW::DestroySwapchain()
 		vkDestroyImageView(device, v, nullptr);
 	swapchain_views.clear();
 	swapchain_images.clear();
+	hdr10_negotiated = FALSE;
 	if (VK_NULL_HANDLE != swapchain)
 	{
 		vkDestroySwapchainKHR(device, swapchain, nullptr);
