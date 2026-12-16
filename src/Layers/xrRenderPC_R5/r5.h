@@ -152,7 +152,7 @@ enum eR5Phase
 	R5P_ssfx_ssr,   // phase_ssfx_ssr
 	R5P_ssfx_water, // phase_ssfx_water_blur + phase_ssfx_water_waves
 	R5P_ssfx_rain,  // phase_ssfx_rain, R4's slot: right before the frame's
-	                // first Environment().RenderLast() call
+	                // Environment().RenderLast() call
 	R5P_forward,    // phase_forward_begin + RenderLast + forward + particles
 	R5P_volsun,     // phase_volumetric_sun
 	R5P_shafts,     // phase_sunshafts

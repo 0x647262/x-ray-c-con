@@ -1731,9 +1731,8 @@ private:
 	//	R4's SSFX rain arm - CBlender_ssfx_rain;
 	//	CRenderTarget::phase_ssfx_rain, gated on o.ssfx_rain alone (no
 	//	intensity check - R4's own gate has none) at the r5.cpp call site, R4's
-	//	own position - right before the frame's first Environment().RenderLast()
-	//	call, this file's own documented "combine-slot equivalent" anchor
-	//	(r5.cpp). Writes rt_ssfx_rain above; reads rt_Position/rt_scene (R4's
+	//	own position - right before the frame's Environment().RenderLast()
+	//	call (r5.cpp). Writes rt_ssfx_rain above; reads rt_Position/rt_scene (R4's
 	//	r2_RT_P/r2_RT_generic0) plus the already-landed rt_ssfx_volumetric
 	//	(R4's "volumetric_buffer" - populated earlier in the SAME frame by
 	//	phase_ssfx_volumetric_blur's own r5.cpp call site, R4's own ordering:

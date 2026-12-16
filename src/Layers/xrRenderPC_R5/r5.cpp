@@ -13162,9 +13162,8 @@ void CRender::Render()
 		//	rendertarget_phase_rain.cpp), R4's own position and gate
 		//	(r4_rendertarget_phase_combine.cpp: `if (o.ssfx_rain) {
 		//	phase_ssfx_rain(); u_setrt(...); } RenderLast();`) - right before the
-		//	frame's first Environment().RenderLast() call below, this file's own
-		//	documented "combine-slot equivalent" anchor (see that call site's
-		//	own comment). No intensity/vector gate - R4's own has none. See
+		//	Environment().RenderLast() call below, R4's own slot for it
+		//	(see that call site's own comment). No intensity/vector gate - R4's own has none. See
 		//	phase_ssfx_rain's own header comment (r5_rendertarget.cpp) for its
 		//	disposition against this file's landed vanilla wet-surface path
 		//	(phase_rain): orthogonal, not arbitrated - R4 runs both
@@ -13213,23 +13212,12 @@ void CRender::Render()
 				Target->ssfx_generic_temp_update();
 			Target->phase_forward_begin(TRUE);
 
-			//	R4 draws RenderLast TWICE per frame, and this is the first of
-			//	the two: CRenderTarget::phase_combine
-			//	(r4_rendertarget_phase_combine.cpp) calls it right after
-			//	binding rt_Generic_0, before its forward set runs, and
-			//	CRender::render_forward (r4_R_render.cpp) calls it again after
-			//	r_dsgraph_render_sorted. Neither call site is guarded - the
-			//	enclosing block in phase_combine has no condition. That block
-			//	ALSO calls phase_ssfx_rain() (C2, R5P_ssfx_rain above, run
-			//	earlier in this file's own frame order rather than re-fetched
-			//	here) before re-binding the targets - so rain is composited
-			//	over itself and reads denser than one pass would. Deliberate:
-			//	parity is judged against the DX11 picture, so R4's double-
-			//	composite is reproduced rather than corrected. Calling
-			//	RenderLast once - only in the post-composite tail below, R4's
-			//	render_forward slot - makes rain read thinner than DX11's. This
-			//	call is the combine-slot equivalent: same position relative to
-			//	the forward set.
+			//	R4 draws RenderLast exactly once per frame:
+			//	CRenderTarget::phase_combine (r4_rendertarget_phase_combine.cpp)
+			//	calls it right after binding rt_Generic_0, before its forward
+			//	set runs, unguarded. The call in CRender::render_forward
+			//	(r4_R_render.cpp) is commented out. This call is that single
+			//	slot: same position relative to the forward set.
 			g_pGamePersistent->Environment().RenderLast();
 
 			//	The HUD item / cam-attached 3D UI is drawn inside this call, at its
@@ -13237,17 +13225,11 @@ void CRender::Render()
 			render_scene_forward();
 
 			//	The rest of R4's post-combine set, in R4's order: the sorted
-			//	list (particles) after the forward elements, RenderLast (rain,
-			//	lightning) at the very end so rain streaks and splashes land
-			//	in front of everything - including the water the forward pass
-			//	just drew. LDR on the swapchain, no tonemap, no exposure, no
-			//	composite fog: identical treatment to DX11's.
-			//	This is the SECOND of the two RenderLast calls, R4's
-			//	CRender::render_forward slot; the first, R4's
-			//	CRenderTarget::phase_combine slot, is above - see the comment
-			//	there for why both exist.
+			//	list (particles) after the forward elements. LDR on the
+			//	swapchain, no tonemap, no exposure, no composite fog:
+			//	identical treatment to DX11's. RenderLast (rain, lightning)
+			//	already ran once above, R4's only slot for it.
 			render_scene_particles();
-			g_pGamePersistent->Environment().RenderLast();
 
 			//	AUDIT-10: the post-process UI belongs HERE, inside the forward
 			//	block, not in the tail. R4 fires it from
