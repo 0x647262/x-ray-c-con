@@ -1,0 +1,508 @@
+// Shader bus pixel passes on R5. Contract in r5_bus_passes.h.
+//
+// The pass shader is compiled through CBlender_Compile (so its constants, `Texture2D bus_*`
+// reads and samplers bind exactly as any blender shader's do, shared with the D3D renderers)
+// and drawn as one screen quad through the ordinary RCache path: set_Element, set_Geometry,
+// Render. Render targets go through RCache.set_RT, which opens R5's dynamic-rendering scope on
+// the draw and transitions the previous targets to shader-read; transfers (history copy, scene
+// copy, mip generation) close the scope first (r5_bus_close_scope), and the caller's staged
+// binding is put back at the end of each stage.
+
+#include "stdafx.h"
+#include <algorithm>
+#include "r5_bus_passes.h"
+#include "r5_bus_targets.h"
+#include "r5_rendertarget.h"
+#include "../xrRender/ResourceManager.h"
+#include "../xrRender/SH_RT.h"
+#include "../xrRender/FVF.h"
+#include "../xrRender/blenders/Blender.h"
+#include "../xrRender/blenders/Blender_Recorder.h"
+#include "../xrRender/dxRenderDeviceRender.h" // DEV
+#include "../xrRenderVK/vkRenderTarget.h"      // RenderTargetsVK, FrameLoopVK
+#include "../../xrEngine/shader_bus.h"
+
+void bus_alias(LPSTR out, u32 size, LPCSTR id, bool buffer, bool uint_rows);
+bool bus_slot_fits(u32 slot);
+void fix_texture_name(LPSTR fn);
+
+namespace
+{
+// The texture a pass's `s_image` reads at a stage, null where the stage has no scene.
+LPCSTR bus_image_name(u32 stage)
+{
+	return (stage == ShaderBus::stage_scene || stage == ShaderBus::stage_post) ? "$user$bus_engine_scene_copy" : nullptr;
+}
+
+// Compiles one script pass from its own pixel shader over the stock screen-space vertex shader.
+class CBlender_bus_pass : public IBlender
+{
+public:
+	const ShaderBus::pass_spec* spec = nullptr;
+	LPCSTR image = nullptr;
+	shared_str reason;
+	bool reads_image = false;
+
+	virtual LPCSTR getComment() { return "INTERNAL: shader bus pass"; }
+	virtual BOOL canBeDetailed() { return FALSE; }
+	virtual BOOL canBeLMAPped() { return FALSE; }
+
+	// Binds the texture when the pass declares the name as a texture in range, else keeps the reason.
+	void bind(CBlender_Compile& C, LPCSTR name, LPCSTR texture)
+	{
+		R_constant* c = C.r_Constant(name);
+		if (!c)
+			return;
+		if (c->type != RC_dx10texture)
+			reason.printf("'%s' is not a texture", name);
+		else if (!bus_slot_fits(c->samp.index))
+			reason.printf("'%s' is bound past the texture slots its shader stage has", name);
+		else
+			C.r_dx10Texture(name, texture);
+	}
+
+	virtual void Compile(CBlender_Compile& C)
+	{
+		IBlender::Compile(C);
+		// element 0 is the output, element 1 a pingpong pass's partner
+		if (C.iElement > (spec->pingpong.size() ? 1 : 0))
+			return;
+
+		const BOOL blend = spec->blend != ShaderBus::blend_none;
+		const D3DBLEND src = spec->blend == ShaderBus::blend_alpha ? D3DBLEND_SRCALPHA : D3DBLEND_ONE;
+		const D3DBLEND dst = spec->blend == ShaderBus::blend_alpha ? D3DBLEND_INVSRCALPHA : D3DBLEND_ONE;
+		C.r_Pass("stub_screen_space", spec->ps.c_str(), FALSE, FALSE, FALSE, blend, src, dst);
+
+		for (u32 i = 0; !spec->pingpong.size() && i < spec->output_count; ++i)
+		{
+			string64 own;
+			xr_sprintf(own, "bus_%s", spec->outputs[i].c_str());
+			if (C.r_Constant(own))
+				reason.printf("it reads its own output '%s'", spec->outputs[i].c_str());
+		}
+		// a pingpong pass reads the run before, the partner in element 0 and the output in element 1
+		if (spec->pingpong.size())
+		{
+			string64 own, texture;
+			xr_sprintf(own, "bus_%s", spec->outputs[0].c_str());
+			bus_alias(texture, sizeof(texture), C.iElement ? spec->outputs[0].c_str() : spec->pingpong.c_str(), false, false);
+			bind(C, own, texture);
+			xr_sprintf(own, "bus_%s", spec->pingpong.c_str());
+			if (C.r_Constant(own))
+				reason.printf("it reads its pingpong target '%s'", spec->pingpong.c_str());
+		}
+
+		bool lists_image = false;
+		for (u32 i = 0; i < spec->inputs.size(); ++i)
+		{
+			bind(C, spec->inputs[i].hlsl.c_str(), spec->inputs[i].texture.c_str());
+			lists_image = lists_image || !xr_strcmp(spec->inputs[i].hlsl.c_str(), "s_image");
+		}
+		reads_image = image && !lists_image && C.r_Constant("s_image");
+		if (reads_image)
+			bind(C, "s_image", image);
+		else if (image && lists_image)
+			reason = "s_image is the image before the pass at this stage";
+		else if (!lists_image && C.r_Constant("s_image"))
+			reason = "s_image has no scene at this stage";
+
+		static LPCSTR samplers[] = {"smp_nofilter", "smp_rtlinear", "smp_linear", "smp_base", "smp_material",
+		                            "smp_smap", "smp_jitter", "smp_linear2", "smp_point"};
+		for (LPCSTR name : samplers)
+		{
+			R_constant* c = C.r_Constant(name);
+			if (c && c->type != RC_sampler)
+				reason.printf("'%s' is not a sampler", name);
+			else if (c)
+				C.r_dx10Sampler(name);
+		}
+		C.r_End();
+	}
+};
+
+// One pass as the runner sees it, with the state that outlives a rebuild.
+struct bus_pass_run
+{
+	ShaderBus::pass_spec spec;
+	ref_shader shader;
+	bool reads_image = false;
+	// outputs with a mip chain, a bit each
+	u8 mips = 0;
+	u32 enables = 0;
+	u32 clears = 0;
+	u32 runs = 0;
+	u32 last_frame = 0;
+	double last_clock = 0.0;
+};
+
+xr_vector<bus_pass_run> g_runs[ShaderBus::stage_count];
+u32 g_runs_serial = u32(-1);
+bool g_runs_any = false;
+double g_clock = 0.0;
+ref_rt g_scene_copy;
+ref_geom g_geom;
+// the failed passes by id and enable count, so each failure logs once
+xr_vector<std::pair<shared_str, u32>> g_failed;
+
+bool bus_pass_less(const bus_pass_run& a, const bus_pass_run& b)
+{
+	if (a.spec.order != b.spec.order)
+		return a.spec.order < b.spec.order;
+	const int owner = xr_strcmp(a.spec.owner, b.spec.owner);
+	if (owner)
+		return owner < 0;
+	return xr_strcmp(a.spec.id, b.spec.id) < 0;
+}
+
+// The live spec of a target id, null for none.
+const ShaderBus::target_spec* bus_target_spec(const xr_vector<ShaderBus::target_spec>& targets, const shared_str& id)
+{
+	for (const ShaderBus::target_spec& t : targets)
+		if (t.id == id && !t.released)
+			return &t;
+	return nullptr;
+}
+
+// Why a pass cannot run before it compiles, empty when it can.
+void bus_pass_check(const bus_pass_run& r, const xr_vector<ShaderBus::target_spec>& targets, shared_str& reason)
+{
+	const ShaderBus::pass_spec& p = r.spec;
+	if (p.cs.size())
+	{
+		reason = "this renderer has no compute passes";
+		return;
+	}
+	if (p.output_count == 1 && (!xr_strcmp(p.outputs[0], "scene") || !xr_strcmp(p.outputs[0], "albedo") ||
+	                            !xr_strcmp(p.outputs[0], "light") || !xr_strcmp(p.outputs[0], "heat")))
+	{
+		reason.printf("this renderer cannot write '%s' yet, a pass writes its own targets here", p.outputs[0].c_str());
+		return;
+	}
+
+	string_path file;
+	strconcat(sizeof(file), file, ::Render->getShaderPath(), p.ps.c_str(), ".ps");
+	if (!FS.exist("$game_shaders$", file))
+	{
+		reason.printf("'%s' is missing", file);
+		return;
+	}
+
+	for (const ShaderBus::pass_input& in : p.inputs)
+	{
+		// the texture manager drops these extensions, so the compare does too
+		string_path name;
+		xr_strcpy(name, in.texture.c_str());
+		fix_texture_name(name);
+		for (u32 o = 0; o < p.output_count; ++o)
+		{
+			LPCSTR id = p.outputs[o].c_str();
+			string64 own, buf, bufu;
+			bus_alias(own, sizeof(own), id, false, false);
+			bus_alias(buf, sizeof(buf), id, true, false);
+			bus_alias(bufu, sizeof(bufu), id, true, true);
+			if (!xr_strcmp(name, own) || !xr_strcmp(name, buf) || !xr_strcmp(name, bufu))
+			{
+				reason.printf("it reads its own output '%s'", id);
+				return;
+			}
+		}
+		if (p.pingpong.size())
+		{
+			string64 pong;
+			bus_alias(pong, sizeof(pong), p.pingpong.c_str(), false, false);
+			if (!xr_strcmp(name, pong))
+			{
+				reason.printf("it reads its pingpong target '%s'", p.pingpong.c_str());
+				return;
+			}
+		}
+	}
+
+	CRT* first = r5_bus_target_rt(p.outputs[0], false);
+	const ShaderBus::target_spec* own = nullptr;
+	for (u32 i = 0; i < p.output_count; ++i)
+	{
+		const ShaderBus::target_spec* t = bus_target_spec(targets, p.outputs[i]);
+		if (i == 0)
+			own = t;
+		CRT* rt = r5_bus_target_rt(p.outputs[i], false);
+		if (!t || !rt || t->owner != p.owner)
+			reason.printf("output '%s' is not a target of '%s'", p.outputs[i].c_str(), p.owner.c_str());
+		else if (rt->dwWidth != first->dwWidth || rt->dwHeight != first->dwHeight)
+			reason = "its outputs differ in size";
+		else if (p.svp && t->history)
+			reason.printf("svp passes cannot write history target '%s'", p.outputs[i].c_str());
+		if (reason.size())
+			return;
+	}
+	if (!p.pingpong.size())
+		return;
+
+	// the partner takes every other run, so it matches the output
+	const ShaderBus::target_spec* t = bus_target_spec(targets, p.pingpong);
+	CRT* rt = r5_bus_target_rt(p.pingpong, false);
+	if (!t || !rt || t->owner != p.owner)
+		reason.printf("pingpong '%s' is not a target of '%s'", p.pingpong.c_str(), p.owner.c_str());
+	else if (rt->dwWidth != first->dwWidth || rt->dwHeight != first->dwHeight || t->format != own->format || t->mips != own->mips)
+		reason.printf("pingpong '%s' differs from its output", p.pingpong.c_str());
+	else if (p.svp && t->history)
+		reason.printf("svp passes cannot write history target '%s'", p.pingpong.c_str());
+}
+
+// Moves the run counters of a pass, gives its pass_time and notes it for get_pass_time when note is set.
+void bus_pass_time(bus_pass_run& r, Fvector4& t, bool note = true)
+{
+	const u32 clears = r5_bus_target_clears(r.spec.outputs[0]);
+	if (clears != r.clears)
+	{
+		r.clears = clears;
+		r.runs = 0;
+	}
+	const bool first = !r.runs || r.enables != r.spec.enables;
+	const float dt = first ? Device.fTimeDelta : float(g_clock - r.last_clock);
+	const float frames = first ? 1.f : float(Device.dwFrame - r.last_frame);
+	const float runs_since = float(r.runs);
+	const float seed = r.runs ? 0.f : 1.f;
+	r.enables = r.spec.enables;
+	r.last_clock = g_clock;
+	r.last_frame = Device.dwFrame;
+	++r.runs;
+	t.set(dt, frames, runs_since, seed);
+	if (note)
+		ShaderBus::set_pass_time(r.spec.id, t, Device.dwFrame);
+}
+
+// The scene the passes of a stage read through `s_image`, null before the frame has one.
+CRT* bus_scene()
+{
+	CRenderTarget* T = RImplementation.Target;
+	return (T && T->Valid() && T->SceneComposited() && T->rt_scene) ? &*T->rt_scene : nullptr;
+}
+
+BOOL bus_geom_ensure()
+{
+	if (g_geom)
+		return TRUE;
+	g_geom.create(FVF::F_TL, RCache.Vertex.Buffer(), RCache.QuadIB);
+	if (!g_geom || g_geom->vb_stride != sizeof(FVF::TL))
+	{
+		g_geom.destroy();
+		return FALSE;
+	}
+	return TRUE;
+}
+} // namespace
+
+void r5_bus_passes_release()
+{
+	g_scene_copy.destroy();
+	g_geom.destroy();
+	for (u32 s = 0; s < ShaderBus::stage_count; ++s)
+		g_runs[s].clear();
+	g_runs_serial = u32(-1);
+	g_runs_any = false;
+}
+
+// Rebuilds the stage lists from the registry.
+static void bus_passes_rebuild(u32 serial)
+{
+	g_runs_serial = serial;
+
+	xr_vector<ShaderBus::target_spec> targets;
+	xr_vector<ShaderBus::pass_spec> passes;
+	ShaderBus::targets_copy(targets, passes);
+
+	xr_vector<bus_pass_run> old[ShaderBus::stage_count];
+	for (u32 s = 0; s < ShaderBus::stage_count; ++s)
+		old[s].swap(g_runs[s]);
+	xr_vector<std::pair<shared_str, u32>> failed;
+	failed.swap(g_failed);
+
+	g_runs_any = false;
+	for (const ShaderBus::pass_spec& p : passes)
+	{
+		if (p.released)
+			continue;
+
+		bus_pass_run r;
+		r.spec = p;
+		for (const bus_pass_run& was : old[p.stage])
+			if (was.spec.id == p.id)
+			{
+				r.enables = was.enables;
+				r.clears = was.clears;
+				r.runs = was.runs;
+				r.last_frame = was.last_frame;
+				r.last_clock = was.last_clock;
+			}
+
+		shared_str reason;
+		bus_pass_check(r, targets, reason);
+		if (!reason.size())
+		{
+			CBlender_bus_pass blender;
+			blender.spec = &r.spec;
+			blender.image = bus_image_name(p.stage);
+			r.shader.create(&blender, p.ps.c_str());
+			reason = blender.reason;
+			ShaderElement* e = r.shader ? r.shader->E[0]._get() : nullptr;
+			if (!reason.size() && (!e || 0 == e->passes.size() || !e->passes[0]->ps || e->passes[0]->ps->vk_compile_failed))
+				reason = "its pixel shader could not be created";
+			r.reads_image = blender.reads_image;
+			for (u32 o = 0; o < p.output_count && !reason.size(); ++o)
+			{
+				const ShaderBus::target_spec* t = bus_target_spec(targets, p.outputs[o]);
+				if (t && t->mips)
+					r.mips |= u8(1 << o);
+			}
+		}
+
+		ShaderBus::gpu_status status = {};
+		if (reason.size())
+		{
+			const std::pair<shared_str, u32> key(p.id, p.enables);
+			if (std::find(failed.begin(), failed.end(), key) == failed.end())
+				Msg("! [SHADER-BUS] pass '%s' failed, %s", p.id.c_str(), reason.c_str());
+			g_failed.push_back(key);
+			status.state = ShaderBus::gpu_failed;
+			status.reason = reason;
+			ShaderBus::set_gpu_status(p.id, status);
+			continue;
+		}
+		status.state = p.enabled ? ShaderBus::gpu_ready : ShaderBus::gpu_off;
+		ShaderBus::set_gpu_status(p.id, status);
+		g_runs[p.stage].push_back(r);
+		g_runs_any = true;
+	}
+
+	for (u32 s = 0; s < ShaderBus::stage_count; ++s)
+		std::sort(g_runs[s].begin(), g_runs[s].end(), bus_pass_less);
+}
+
+void r5_bus_passes_update()
+{
+	const u32 serial = ShaderBus::targets_serial();
+	if (serial != g_runs_serial)
+		bus_passes_rebuild(serial);
+
+	// The scene scratch lives while a scene or post pass reads s_image, in the scene's format and
+	// size. Checked every frame, not only on a rebuild: the scene may not exist yet when a pass
+	// registers (the menu) and changes size on a reset.
+	bool scene_copy = false;
+	for (u32 s = ShaderBus::stage_scene; s <= ShaderBus::stage_post; ++s)
+		for (const bus_pass_run& r : g_runs[s])
+			scene_copy = scene_copy || r.reads_image;
+	CRT* scene = bus_scene();
+	if (scene_copy && scene && (!g_scene_copy || g_scene_copy->dwWidth != scene->dwWidth ||
+	                            g_scene_copy->dwHeight != scene->dwHeight || g_scene_copy->fmt != scene->fmt))
+	{
+		g_scene_copy.destroy();
+		g_scene_copy.create("$user$bus_engine_scene_copy", scene->dwWidth, scene->dwHeight, scene->fmt);
+	}
+	else if (!scene_copy && g_scene_copy)
+		g_scene_copy.destroy();
+}
+
+void r5_bus_phase(u32 stage)
+{
+	if (stage == ShaderBus::stage_frame && g_runs_any)
+		g_clock += Device.fTimeDelta;
+
+	xr_vector<bus_pass_run>& runs = g_runs[stage];
+	if (runs.empty() || !FrameLoopVK.m_frame_valid || !bus_geom_ensure())
+		return;
+
+	const bool svp = Device.m_SecondViewport.IsSVPFrame();
+	CRT* const scene = bus_scene();
+
+	// what the phases around this one staged, put back at the end
+	ID3DRenderTargetView* saved_rt[4];
+	for (u32 i = 0; i < 4; ++i)
+		saved_rt[i] = RCache.get_RT(i);
+	ID3DDepthStencilView* saved_zb = RCache.get_ZB();
+	const Fvector2 saved_vp_override = RCache.get_ViewportSizeOverride();
+	RCache.reset_ViewportSizeOverride();
+
+	for (bus_pass_run& r : runs)
+	{
+		if (!r.spec.enabled || (svp && !r.spec.svp))
+			continue;
+
+		if (r.reads_image)
+		{
+			// a scene that has not been drawn yet, or no scratch, skips the run
+			if (!scene || !g_scene_copy || !g_scene_copy->pRT || !r5_bus_close_scope() ||
+			    !RenderTargetsVK.CopyColor(FrameLoopVK.current().cmd, (VkImageView)scene->pRT, (VkImageView)g_scene_copy->pRT))
+				continue;
+		}
+
+		CRT* out[4] = {nullptr, nullptr, nullptr, nullptr};
+		for (u32 o = 0; o < r.spec.output_count; ++o)
+		{
+			r5_bus_target_rotate(r.spec.outputs[o]);
+			out[o] = r5_bus_target_rt(r.spec.outputs[o], false);
+		}
+
+		// a pingpong pass alternates its output with the partner, an odd count starts the partner as a copy of the output
+		CRT* const own = out[0];
+		CRT* pong = nullptr;
+		if (r.spec.pingpong.size())
+		{
+			r5_bus_target_rotate(r.spec.pingpong);
+			pong = r5_bus_target_rt(r.spec.pingpong, false);
+			if (!pong)
+				continue;
+			if ((r.spec.runs & 1) &&
+			    (!r5_bus_close_scope() ||
+			     !RenderTargetsVK.CopyColor(FrameLoopVK.current().cmd, (VkImageView)own->pRT, (VkImageView)pong->pRT)))
+				continue;
+		}
+		if (!own || !own->pRT)
+			continue;
+
+		Fvector4 t;
+		bus_pass_time(r, t);
+
+		// the quad covers the pass's rectangle in screen pixels, the viewport scales it to the target
+		u32 offset = 0;
+		const float sw = float(Device.dwWidth);
+		const float sh = float(Device.dwHeight);
+		const float u0 = r.spec.rect.x;
+		const float v0 = r.spec.rect.y;
+		const float u1 = _min(u0 + r.spec.rect.z, 1.f);
+		const float v1 = _min(v0 + r.spec.rect.w, 1.f);
+		FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, g_geom->vb_stride, offset);
+		pv->set(u0 * sw, v1 * sh, EPS_S, 1.0f, 0, u0, v1); pv++;
+		pv->set(u0 * sw, v0 * sh, EPS_S, 1.0f, 0, u0, v0); pv++;
+		pv->set(u1 * sw, v1 * sh, EPS_S, 1.0f, 0, u1, v1); pv++;
+		pv->set(u1 * sw, v0 * sh, EPS_S, 1.0f, 0, u1, v0); pv++;
+		RCache.Vertex.Unlock(4, g_geom->vb_stride);
+
+		// the last run is element 0 into the output
+		for (u32 k = 0; k < r.spec.runs; ++k)
+		{
+			const u32 e = pong ? (r.spec.runs - 1 - k) & 1 : 0;
+			if (pong)
+				out[0] = e ? pong : own;
+			for (u32 o = 0; o < 4; ++o)
+				RCache.set_RT(out[o] ? out[o]->pRT : nullptr, o);
+			RCache.set_ZB(nullptr);
+			if (k)
+				bus_pass_time(r, t, false);
+			RCache.set_Element(r.shader->E[e]);
+			RCache.set_CullMode(CULL_NONE);
+			RCache.set_c("pass_time", t.x, t.y, t.z, t.w);
+			RCache.set_Geometry(g_geom);
+			RCache.Render(D3DPT_TRIANGLELIST, offset, 0, 4, 0, 2);
+			for (u32 o = 0; o < r.spec.output_count; ++o)
+				if (r.mips & (1 << o))
+					r5_bus_target_mips(out[o]);
+		}
+	}
+
+	for (u32 i = 0; i < 4; ++i)
+		RCache.set_RT(saved_rt[i], i);
+	RCache.set_ZB(saved_zb);
+	if (saved_vp_override.x > 0.f && saved_vp_override.y > 0.f)
+		RCache.set_ViewportSizeOverride(saved_vp_override.x, saved_vp_override.y);
+}

@@ -42,6 +42,8 @@
 #include "r5_corpus_shader.h"
 #include "r5_rendertarget.h"
 #include "r5_bus_textures.h"
+#include "r5_bus_targets.h"
+#include "r5_bus_passes.h"
 #include "../xrRenderVK/vkShaderCache.h"
 #include "../xrRenderVK/vkLog.h"
 #include "../xrRenderVK/vkConstantTable.h"
@@ -4222,7 +4224,12 @@ class CRenderDeviceRenderR5 : public IRenderDeviceRender
 		//	Shader bus texture aliases hold surfaces that are about to be
 		//	destroyed or replaced (render targets are not refcounted, so an alias
 		//	would keep a dead handle); the next Begin() re-applies the new ones.
+		//	The bus passes and targets are dropped too and rebuilt, cleared, at the next
+		//	Begin(): the target CRTs are registered with the resource manager, whose
+		//	reset_begin/reset_end below would otherwise recreate them with undefined contents.
 		r5_bus_textures_release();
+		r5_bus_passes_release();
+		r5_bus_targets_release();
 
 		// Both caches are about to go stale the moment reset_begin below
 		// deletes Target: RCache's raw RT/ZB/texture identity table, and
@@ -4344,6 +4351,8 @@ public:
 		//	Shader bus texture aliases and their lane-texture references, before
 		//	the resource manager they are registered in goes away.
 		r5_bus_textures_destroy();
+		r5_bus_passes_release();
+		r5_bus_targets_release();
 
 		//	Releases the scratch render target and compiled shader/pipeline
 		//	state r5_output_grade_apply() (called from End() below) lazily
@@ -4505,6 +4514,12 @@ public:
 		g_ResourcesR5->OnDeviceCreate(shName);
 		::Render->create();
 		Device.Statistic->OnDeviceCreate();
+		//	Shader bus: script render targets and pixel passes run on R5 (r5_bus_targets.h,
+		//	r5_bus_passes.h). Compute passes, readbacks, buffer lanes and masks do not, so
+		//	enable_gpu_lanes/enable_buffers/enable_mask stay uncalled and scripts that ask
+		//	(gpu_lanes(), masks()) are told no.
+		ShaderBus::set_enable_targets(true);
+		ShaderBus::set_pass_slots(CBackend::mtMaxPixelShaderTextures);
 	}
 
 	static void SelectResolution(HWND hWnd, u32& dwWidth, u32& dwHeight)
@@ -4851,6 +4866,8 @@ public:
 		//	residency tick (a published candidate may have replaced a surface) and
 		//	after any reset bracket above (render targets may be new).
 		r5_bus_textures_update();
+		r5_bus_targets_update();
+		r5_bus_passes_update();
 
 		//	Marks Begin()'s tail - only reached on the path that actually
 		//	completes Begin(). End()'s seqrender_span is measured against

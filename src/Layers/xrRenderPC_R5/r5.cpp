@@ -28,6 +28,7 @@
 #include "../xrRender/DetailModel.h"
 #include "r5_rendertarget.h"
 #include "r5_fluid.h" // r5_fluid_update/r5_fluid_volumes - CRender::Render() below
+#include "r5_bus_passes.h" // r5_bus_phase - the shader bus pass slots in CRender::Render() below
 #include "../xrRenderPC_R4/r2_types.h"
 #include "../../xrEngine/environment.h"
 #include "r5_create_shader.h"
@@ -12096,6 +12097,8 @@ void CRender::Render()
 		//	the combine's own destination; the velocity-only sky pass below is a
 		//	separate draw of the same dome into the motion-vector buffer.
 		Target->phase_frame_begin();
+		//	Shader bus stage 'frame': before the frame's first draw (R4: top of Render()).
+		r5_bus_phase(ShaderBus::stage_frame);
 
 		//	R4's sky-velocity producer, same position in the frame - after the
 		//	frame-start plumbing, before the G-buffer bind (CRender::Render,
@@ -12319,6 +12322,8 @@ void CRender::Render()
 			render_rain_smap();
 			Target->phase_rain();
 		}
+		//	Shader bus stage 'gbuffer': after the G-buffer and the rain (R4: after DEFER_RAIN).
+		r5_bus_phase(ShaderBus::stage_gbuffer);
 
 		//	R4's SSFX SSS arm (CRenderTarget::phase_ssfx_sss,
 		//	rendertarget_phase_blur.cpp), R4's own position and gate: right
@@ -12603,6 +12608,10 @@ void CRender::Render()
 			//	frame's position instead of last frame's.
 		}
 
+		//	Shader bus stage 'lighting': the start of the combine, after the lights, AO/IL and
+		//	volumetrics (R4: first thing in phase_combine).
+		r5_bus_phase(ShaderBus::stage_lighting);
+
 		//	The sky and the clouds, once, straight into the combine destination
 		//	the staging below clears - R4's own order. The combine blends the lit
 		//	scene over them by source alpha, so a fully fogged pixel converges
@@ -12864,6 +12873,10 @@ void CRender::Render()
 			Target->phase_sunshafts();
 		}
 
+		//	Shader bus stage 'scene': the combined scene before the bloom (R4: after the MSAA
+		//	resolve, before phase_bloom). rt_scene is that scene here.
+		r5_bus_phase(ShaderBus::stage_scene);
+
 		//	R4's tail after its forward block
 		//	(r4_rendertarget_phase_combine.cpp onward): phase_bloom builds the
 		//	256x256 chain off the high image the composite wrote alongside the
@@ -12930,6 +12943,9 @@ void CRender::Render()
 			if (scope_3D_fake_enabled)
 				Target->phase_3DSSReticle();
 		}
+		//	Shader bus stage 'post': before post processing (R4: after the flares, before phase_pp).
+		r5_bus_phase(ShaderBus::stage_post);
+
 		//	Foundation task: R4 runs seven separate phase functions in this
 		//	slot; collapsing them into ONE call site here is what lets..07 each
 		//	add their own stage inside phase_pp_chain() without ever touching
