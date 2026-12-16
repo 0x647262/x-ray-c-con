@@ -696,6 +696,10 @@ void CBackend::clear_cs_resources()
 }
 #endif
 
+#if defined(USE_VK)
+void r5_blend_constants_reset(); // vkDraw.h
+#endif
+
 void CBackend::Invalidate()
 {
 	pRT[0] = NULL;
@@ -713,6 +717,8 @@ void CBackend::Invalidate()
 	ps = NULL;
 #if defined(USE_VK)
 	ps_compile_failed = false;
+	//	A blend factor a mask redraw set must not outlive the state it was set under (vkDraw.h)
+	r5_blend_constants_reset();
 #endif
 	vs = NULL;
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)

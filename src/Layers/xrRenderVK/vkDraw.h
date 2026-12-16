@@ -176,6 +176,12 @@ void r5_set_blend_constants(const float rgba[4]);
 // Back to {0,0,0,0}. Call at the end of a replay and from RCache.Invalidate-style resets.
 void r5_blend_constants_reset();
 
+// Re-resolves every live vkState's samplers if the console aniso/bias changed since the last draw
+// (the sweep PrepareDrawVK runs first). For a caller that copies another state's sampler handles
+// before its draw (the shader bus object masks' derived states), so it never copies handles the
+// sweep is about to retire. Render thread only.
+void vk_sync_sampler_generation();
+
 // Names each of the 14 dynamic states VK_PipelineManager::Build declares, in
 // that exact order, so VK_DrawStats::dynstate_issued/_elided below can report
 // per state rather than as one aggregate rate - which cannot distinguish

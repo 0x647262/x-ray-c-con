@@ -40,6 +40,7 @@
 // Declared by vkDraw.h (S2.5a): the blend factor the next draws use, and back to zero.
 void r5_set_blend_constants(const float rgba[4]);
 void r5_blend_constants_reset();
+void vk_sync_sampler_generation();
 
 int r__vk_bus_mask_dev = 0;
 bool g_r5_bus_mask_on = false;
@@ -120,9 +121,19 @@ struct merged_entry
 	ref_hs hs;
 	ref_ds ds;
 	ref_ps ps;
+	// the pass's own table, whose handlers the merged table overlays
+	ref_ctable pass_table;
 	ref_ctable table;
 };
-typedef std::tuple<const void*, const void*, const void*, const void*, const void*> merged_key;
+typedef std::tuple<const void*, const void*, const void*, const void*, const void*, const void*> merged_key;
+
+// A derived state with the pass pixel shader its key names held, so that pointer cannot be reused
+// by another shader while the entry lives.
+struct derived_entry
+{
+	UniqueVkState state;
+	ref_ps via;
+};
 
 // The pass's texture list with the mask pixel shader's textures at the slots it declares them:
 // each is the texture the pass's own pixel shader binds under the same name (slot for slot when
@@ -207,7 +218,7 @@ struct mask_state
 	bool msaa_logged = false;
 	u32 log_signature = 0;
 
-	xr_map<derived_key, UniqueVkState> derived;
+	xr_map<derived_key, derived_entry> derived;
 	xr_map<merged_key, merged_entry> merged;
 	xr_map<textures_key, textures_entry> textures;
 	xr_vector<R5BusMaskDraw> world;
@@ -307,10 +318,16 @@ vkState* derived_state(const SPass& P, mask_kind kind, depth_mode mode)
 	auto it = g.derived.find(key);
 	if (it == g.derived.end())
 	{
-		it = g.derived.emplace(key, UniqueVkState(derive_state(src, mode))).first;
+		derived_entry entry;
+		entry.state = UniqueVkState(derive_state(src, mode));
+		entry.via = kind == mk_plain ? ref_ps() : P.ps;
+		it = g.derived.emplace(key, std::move(entry)).first;
 		++g.stat_derived_new;
 	}
-	vkState* d = it->second.get();
+	vkState* d = it->second.state.get();
+	// a console aniso/bias change re-resolves the pass states' samplers at the next draw; do it now
+	// so the copy below is not of handles the sweep is about to retire
+	vk_sync_sampler_generation();
 	CopyMemory(d->samplers, src->samplers, sizeof(d->samplers));
 	if (kind != mk_plain)
 		for (const ref_constant& m : g.ps[kind]->constants.table)
@@ -328,7 +345,7 @@ vkState* derived_state(const SPass& P, mask_kind kind, depth_mode mode)
 // The constant table for drawing a pass with a mask pixel shader.
 R_constant_table* merged_table(const SPass& P, ref_ps& mask)
 {
-	const merged_key key(P.vs._get(), P.gs._get(), P.hs._get(), P.ds._get(), mask._get());
+	const merged_key key(P.vs._get(), P.gs._get(), P.hs._get(), P.ds._get(), mask._get(), P.constants._get());
 	auto it = g.merged.find(key);
 	if (it != g.merged.end())
 		return it->second.table._get();
@@ -342,14 +359,20 @@ R_constant_table* merged_table(const SPass& P, ref_ps& mask)
 		t.merge(&P.hs->constants);
 	if (P.ds)
 		t.merge(&P.ds->constants);
-	// merge copies a constant's slots but not its handler, which the blender recorder assigns
-	// after the merge; the pass's table has the handlers its own draw ran
+	// merge copies a constant's slots but not its handler, which the blender recorder assigns after
+	// the merge (CBlender_Compile::SetMapping, which _CreateConstantTable does not run). The standard
+	// mapping goes on first, so constants only the mask pixel shader declares (the particle shaders'
+	// fog, screen and bus_ object lanes) are bound too; then the handlers the pass's own table has
+	// overlay it, the per-blender binders the standard mapping does not know.
+	CBlender_Compile::ApplyStandardMapping(t);
 	if (P.constants)
 		for (ref_constant& c : t.table)
 			if (R_constant* own = P.constants->get(c->name))
-				c->handler = own->handler;
+				if (own->handler)
+					c->handler = own->handler;
 
 	merged_entry e;
+	e.pass_table = P.constants;
 	e.vs = P.vs;
 	e.gs = P.gs;
 	e.hs = P.hs;
@@ -739,6 +762,10 @@ bool hidden_resolve()
 	RCache.Vertex.Unlock(quads * 4, g.quad->vb_stride);
 
 	// depth only: the hidden depth opens cleared to 0, forced open so the clear is not skipped
+	// The scope is closed first: Set() returns without consuming the clear when the open scope is
+	// already (no colour, hidden depth), and the armed latch would then wipe the scene depth at the
+	// next unrelated open.
+	r5_rt_close_scope();
 	RenderScopeVK.ClearDepthNextOpen("shader bus hidden depth", 0.f);
 	stage_target(nullptr, g.hidden_depth->pZRT);
 	RCache.set_RT_apply();
@@ -856,6 +883,8 @@ void replay_forward(xr_vector<R5BusMaskDraw>& list, bool with_hidden)
 		// hidden leaves on the layer cover through walls, so their depth starts empty
 		if (resolved)
 		{
+			// closed first for the same reason as in hidden_resolve
+			r5_rt_close_scope();
 			RenderScopeVK.ClearDepthNextOpen("shader bus hidden depth", 1.f);
 			stage_target(nullptr, g.hidden_depth->pZRT);
 			RCache.set_RT_apply();

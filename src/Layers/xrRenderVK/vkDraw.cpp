@@ -3284,6 +3284,11 @@ static void r5_sync_sampler_generation()
 	}
 }
 
+void vk_sync_sampler_generation()
+{
+	r5_sync_sampler_generation();
+}
+
 //	-dxdebug audit of the canonical samplers (3B-3; smp_nofilter / smp_rtlinear,
 //	set 0). A shader's canonical sampler is supplied by the canonical set,
 //	whatever its blender or R5 pass programmed into the state; this prints, once
