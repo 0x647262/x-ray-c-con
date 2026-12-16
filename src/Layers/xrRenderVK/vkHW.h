@@ -971,6 +971,12 @@ public:
 	// also recreates the render targets that read it); FALSE keeps the request
 	// the live swapchain was created with (in-place rebuild, targets kept).
 	[[nodiscard]] BOOL CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request = TRUE);
+	// Cheap preflight for CreateSwapchain's surface-capability refusals (image
+	// usage, composite alpha): FALSE when the existing surface cannot back the
+	// swapchain, so a caller can decline before destroying anything. TRUE when
+	// supported or when the surface is lost/unqueryable (the rebuild decides).
+	// log_reason logs the refusal at Error severity.
+	[[nodiscard]] BOOL SwapchainRequestSupported(BOOL log_reason = FALSE) const;
 	// Swapchain-only rebuild: TRUE iff the replacement swapchain has the same
 	// extent/format/colour space/image count as the one it replaced (see the
 	// definition for the preconditions and the FALSE contract).

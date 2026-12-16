@@ -1099,22 +1099,27 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 				has_bus_texel_atomic ? "yes" : "no");
 	}
 
-	//	D3DDECLTYPE_UDEC3 / DEC3N elements are fetched as A2B10G10R10 UINT, SINT
-	//	(the signedness coercion) and SNORM, so all three must be vertex-buffer
-	//	capable (VUID-00623). Off, those elements fail as unmapped instead of
-	//	creating an invalid pipeline.
+	//	D3DDECLTYPE_UDEC3 / DEC3N elements are fetched as A2B10G10R10 UINT and
+	//	SNORM, which must be vertex-buffer capable (VUID-00623); off, those
+	//	elements fail as unmapped instead of creating an invalid pipeline. The
+	//	SINT format (the signedness coercion) is probed separately so its absence
+	//	does not disable those two types.
 	{
 		VkFormatProperties uf{}, sf{}, nf{};
 		vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_A2B10G10R10_UINT_PACK32, &uf);
 		vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_A2B10G10R10_SINT_PACK32, &sf);
 		vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_A2B10G10R10_SNORM_PACK32, &nf);
 		const bool fetch_ok = (uf.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) &&
-			(sf.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) &&
 			(nf.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT);
+		const bool fetch_sint_ok = (sf.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) != 0;
 		has_vertex_fetch_a2b10g10r10 = fetch_ok ? TRUE : FALSE;
+		has_vertex_fetch_a2b10g10r10_sint = fetch_sint_ok ? TRUE : FALSE;
 		if (!fetch_ok)
 			VkLog(ELogCategory::Device, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
-				"VK: A2B10G10R10 vertex fetch unsupported - UDEC3/DEC3N declarations are refused");
+				"VK: A2B10G10R10 UINT/SNORM vertex fetch unsupported - UDEC3/DEC3N declarations are refused");
+		if (!fetch_sint_ok)
+			VkLog(ELogCategory::Device, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+				"VK: A2B10G10R10 SINT vertex fetch unsupported - signed-coerced 10-bit declarations are refused");
 	}
 
 	//	Unknown-format storage images. The shader compiler asks DXC for an
@@ -2658,6 +2663,55 @@ static VkCompositeAlphaFlagBitsKHR r5_pick_composite_alpha(VkCompositeAlphaFlags
 	return VkCompositeAlphaFlagBitsKHR(0);
 }
 
+//	Swapchain image usage: COLOR_ATTACHMENT for the frame, TRANSFER_DST for the
+//	clear/blit paths, and TRANSFER_SRC as well because CRender::RenderToTarget
+//	captures the finished backbuffer into a $user$ target (the 3D PDA screen),
+//	which is R4's CopyResource-from-GetBuffer(0) - a transfer read of this image.
+static constexpr VkImageUsageFlags k_swapchain_image_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+	VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+
+//	Why a surface cannot back the swapchain this renderer needs. Shared by
+//	CreateSwapchain and SwapchainRequestSupported so both refuse the same set.
+enum class R5SwapchainRefusal { None, Usage, CompositeAlpha };
+
+static R5SwapchainRefusal r5_swapchain_refusal(const VkSurfaceCapabilitiesKHR& caps)
+{
+	if (k_swapchain_image_usage & ~caps.supportedUsageFlags)
+		return R5SwapchainRefusal::Usage;
+	if (0 == r5_pick_composite_alpha(caps.supportedCompositeAlpha))
+		return R5SwapchainRefusal::CompositeAlpha;
+	return R5SwapchainRefusal::None;
+}
+
+static void r5_log_swapchain_refusal(R5SwapchainRefusal why, const VkSurfaceCapabilitiesKHR& caps)
+{
+	if (R5SwapchainRefusal::Usage == why)
+		VkLog(ELogCategory::Presentation, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+			"VK: surface image usage 0x%X lacks swapchain usage 0x%X - swapchain not created",
+			u32(caps.supportedUsageFlags), u32(k_swapchain_image_usage));
+	else if (R5SwapchainRefusal::CompositeAlpha == why)
+		VkLog(ELogCategory::Presentation, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+			"VK: surface offers no composite alpha mode - swapchain not created");
+}
+
+BOOL VK_HW::SwapchainRequestSupported(BOOL log_reason) const
+{
+	//	A lost surface's handle is dead and a failed query is transient: neither
+	//	says anything about support, so leave the verdict to the full rebuild,
+	//	which recreates the surface and classifies WSI errors.
+	if (VK_NULL_HANDLE == surface || surface_recreate_pending)
+		return TRUE;
+	VkSurfaceCapabilitiesKHR caps;
+	if (VK_SUCCESS != vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device, surface, &caps))
+		return TRUE;
+	const R5SwapchainRefusal why = r5_swapchain_refusal(caps);
+	if (R5SwapchainRefusal::None == why)
+		return TRUE;
+	if (log_reason)
+		r5_log_swapchain_refusal(why, caps);
+	return FALSE;
+}
+
 BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 {
 	VkSurfaceCapabilitiesKHR caps;
@@ -2775,30 +2829,21 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 	ci.imageColorSpace = chosen.colorSpace;
 	ci.imageExtent = extent;
 	ci.imageArrayLayers = 1;
-	//	TRANSFER_SRC as well as DST: CRender::RenderToTarget captures the finished
-	//	backbuffer into a $user$ target (the 3D PDA screen), which is
-	//	R4's CopyResource-from-GetBuffer(0) - a transfer read of this image.
-	ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-		VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+	ci.imageUsage = k_swapchain_image_usage;
 	//	A usage the surface does not support fails vkCreateSwapchainKHR
-	//	(VUID-01427), and only after the old chain has been retired. Refused
-	//	here instead, with the current swapchain still live.
-	if (ci.imageUsage & ~caps.supportedUsageFlags)
+	//	(VUID-VkSwapchainCreateInfoKHR-imageUsage-01274), and so does a missing
+	//	composite alpha mode, only after the old chain has been retired. Refused
+	//	here instead, before anything is retired. The caller's teardown has
+	//	usually already run by now; SwapchainRequestSupported lets it ask first.
+	const R5SwapchainRefusal refusal = r5_swapchain_refusal(caps);
+	if (R5SwapchainRefusal::None != refusal)
 	{
-		VkLog(ELogCategory::Presentation, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
-			"VK: surface image usage 0x%X lacks swapchain usage 0x%X - swapchain not created",
-			u32(caps.supportedUsageFlags), u32(ci.imageUsage));
+		r5_log_swapchain_refusal(refusal, caps);
 		return FALSE;
 	}
 	ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
 	ci.preTransform = caps.currentTransform;
 	ci.compositeAlpha = r5_pick_composite_alpha(caps.supportedCompositeAlpha);
-	if (0 == ci.compositeAlpha)
-	{
-		VkLog(ELogCategory::Presentation, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
-			"VK: surface offers no composite alpha mode - swapchain not created");
-		return FALSE;
-	}
 	//	Honour rs_v_sync, the way the D3D path does (it picks IMMEDIATE when the
 	//	flag is clear). FIFO is the only mode guaranteed to exist, so it stays
 	//	the fallback, but it caps the frame rate at the refresh interval
@@ -2961,12 +3006,14 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 		vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
 		vci.format = swapchain_format;
 		vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-		if (VK_SUCCESS != vkCreateImageView(device, &vci, nullptr, &swapchain_views[i]))
+		VkImageView view = VK_NULL_HANDLE;
+		if (VK_SUCCESS != vkCreateImageView(device, &vci, nullptr, &view))
 		{
 			VkLog(ELogCategory::Presentation, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
 				"VK: swapchain image view %u creation failed", i);
 			return discard_chain();
 		}
+		swapchain_views[i] = view;
 		if (ext_debug_utils && RenderDebug::MarkersEnabled())
 		{
 			string64 sc_name;

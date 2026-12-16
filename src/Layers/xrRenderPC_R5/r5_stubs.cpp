@@ -4200,6 +4200,26 @@ class CRenderDeviceRenderR5 : public IRenderDeviceRender
 {
 	HWND m_hwnd = nullptr;
 
+	// Begin()'s retry gate for a failed RecreateSwapchainBracket on a surface
+	// that has pixels: without it a refused or failed recreate repeats the whole
+	// idle-wait / pipeline-purge / target-rebuild cycle every frame. First retry
+	// after 250 ms, doubling to 2 s; cleared by any successful recreate.
+	// m_recreate_had_pixels tells Begin() whether the last bracket call got past
+	// the minimized check (a minimized window is never gated).
+	bool m_recreate_had_pixels = false;
+	u32 m_recreate_backoff_ms = 0;
+	u64 m_recreate_retry_at = 0;
+	void RecreateGateClear()
+	{
+		m_recreate_backoff_ms = 0;
+		m_recreate_retry_at = 0;
+	}
+	void RecreateGateArm()
+	{
+		m_recreate_backoff_ms = m_recreate_backoff_ms ? (m_recreate_backoff_ms * 2 > 2000 ? 2000 : m_recreate_backoff_ms * 2) : 250;
+		m_recreate_retry_at = CPU::QPC() + u64(m_recreate_backoff_ms) * CPU::qpc_freq / 1000;
+	}
+
 	// FALSE = surface has no pixels right now (minimized) or the recreate
 	// failed. Either way there is no frame loop and Begin/End must no-op:
 	// building one on a dead swapchain acquires on VK_NULL_HANDLE.
@@ -4258,11 +4278,25 @@ class CRenderDeviceRenderR5 : public IRenderDeviceRender
 	// asks for it.
 	BOOL RecreateSwapchainBracket(u32& w, u32& h, bool allow_swapchain_only = false)
 	{
+		m_recreate_had_pixels = false;
 		if (IsIconic(m_hwnd))
 			return FALSE;
 		RECT rc;
 		if (!GetClientRect(m_hwnd, &rc) || rc.right <= rc.left || rc.bottom <= rc.top)
 			return FALSE;
+		m_recreate_had_pixels = true;
+
+		// A surface that cannot back the swapchain would make CreateSwapchain
+		// refuse only after the teardown below has destroyed the live chain,
+		// Target and frame loop. Decline up front with nothing touched; the
+		// caller's retry gate keeps this from running every frame.
+		static bool s_unsupported_logged = false;
+		if (!HWVK.SwapchainRequestSupported(!s_unsupported_logged))
+		{
+			s_unsupported_logged = true;
+			return FALSE;
+		}
+		s_unsupported_logged = false;
 
 		// One reset episode per call that reaches here - the two early
 		// returns above are the "not a started reset" preflight and stay
@@ -4338,6 +4372,7 @@ class CRenderDeviceRenderR5 : public IRenderDeviceRender
 				r5_reset_episode_emit(ER5ResetPhase::Resumed, episode_ordinal, episode_entry_tick,
 				    episode_last_phase_tick, ER5ResetOutcome::Success, did_wait_idle, wait_idle_result,
 				    requested_w, requested_h);
+				RecreateGateClear();
 				return TRUE;
 			}
 			VkLog(ELogCategory::Presentation, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
@@ -4443,6 +4478,8 @@ class CRenderDeviceRenderR5 : public IRenderDeviceRender
 		    recreated ? ER5ResetOutcome::Success : ER5ResetOutcome::Failure, did_wait_idle, wait_idle_result,
 		    requested_w, requested_h);
 
+		if (recreated)
+			RecreateGateClear();
 		return recreated;
 	}
 
@@ -4917,8 +4954,20 @@ public:
 			const u64 t1 = r5_diag_qpc(dbg);
 			u32 w = 0, h = 0;
 			SelectResolution(m_hwnd, w, h);
+			//	Backed off after a failed recreate on a surface with pixels: skip
+			//	the frame without touching anything. A minimized window falls
+			//	through to the bracket's own cheap refusal, as before.
+			if (m_recreate_retry_at && CPU::QPC() < m_recreate_retry_at && !IsIconic(m_hwnd))
+			{
+				s_rfb_ticks[RFB_Recreate] += r5_diag_qpc(dbg) - t1;
+				return;
+			}
 			if (!RecreateSwapchainBracket(w, h, !!FrameLoopVK.m_recreate_swapchain_only))
 			{
+				if (m_recreate_had_pixels)
+					RecreateGateArm();
+				else
+					RecreateGateClear();
 				s_rfb_ticks[RFB_Recreate] += r5_diag_qpc(dbg) - t1;
 				return;
 			}
@@ -5118,12 +5167,19 @@ public:
 		//	r5_vk_stats_end_frame below - the LAST call in End() - can see
 		//	whether this frame actually reached the GPU.
 		t0 = r5_diag_qpc(dbg);
+		//	EndFrame clears m_offscreen_active; latch it first. A suppressed (SVP)
+		//	frame submits but never refreshes the screenshot mirror, so it must
+		//	neither invalidate the last presented mirror nor count against the
+		//	pending-shot timeout. The bus readback needs no such mask: its capture
+		//	already skips offscreen frames, so there is nothing for its commit to stamp.
+		const BOOL was_offscreen = FrameLoopVK.m_offscreen_active;
 		const BOOL submitted = FrameLoopVK.EndFrame();
 		s_rfe_ticks[RFE_EndFrame] += r5_diag_qpc(dbg) - t0;
-	r5_screenshot_mirror_commit(submitted);
+		const BOOL mirror_submitted = submitted && !was_offscreen;
+		r5_screenshot_mirror_commit(mirror_submitted);
 		r5_bus_readback_commit(submitted);
 		r5_screenshot_mirror_collect_retired(false);
-		r5_screenshot_service_pending(submitted);
+		r5_screenshot_service_pending(mirror_submitted);
 
 		// Heartbeat: a pulse of what actually reached the GPU, so "nothing on
 		// screen" can be told apart from "nothing submitted" without a debugger
