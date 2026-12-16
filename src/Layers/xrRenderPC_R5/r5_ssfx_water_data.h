@@ -53,6 +53,11 @@ void r5_ssfx_rain_ripples();
 // A no-op unless r5_ssfx_water_waves_owned(). Same state contract as r5_ssfx_rain_ripples.
 void r5_ssfx_water_waves();
 
+// The `$user$ssfx_rain_ripples` texture when this module owns the ripple target (ripples on),
+// else nullptr. For consumers that sample it by name-independent binding (the mounted rain patch's s_water).
+class CTexture;
+CTexture* r5_ssfx_rain_ripples_texture();
+
 // True when the module's two-pass waves path is active, so CRenderTarget must skip its own
 // single-pass path and target. False (nothing created) when the waves build shader is absent.
 bool r5_ssfx_water_waves_owned();

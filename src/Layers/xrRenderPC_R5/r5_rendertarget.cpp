@@ -20389,6 +20389,8 @@ static ref_geom g_rain_geom;
 //	repointed. Their presence steers nothing.
 static ref_texture g_waterfall;
 static ref_texture g_watervol;
+//	The 2D stand-in for s_water on packs whose rain patch declares it Texture2D without the ripple target.
+static ref_texture g_waterbump2d;
 
 
 //	Retires everything the composite family and the post chain own: shader
@@ -20585,6 +20587,7 @@ static void r5_composite_shutdown()
 	r5_release_state(g_rain_applyg_state);
 	g_waterfall = 0;
 	g_watervol = 0;
+	g_waterbump2d = 0;
 	g_rain_patch_vs = nullptr;
 	g_rain_applyn_vs = nullptr;
 	g_rain_applyg_vs = nullptr;
@@ -20676,6 +20679,8 @@ BOOL CRenderTarget::rain_init()
 		g_waterfall.create("water\\water_flowing_nmap");
 	if (!g_watervol)
 		g_watervol.create("water\\water_SBumpVolume");
+	if (!g_waterbump2d)
+		g_waterbump2d.create("fx\\water_sbumpvolume");
 
 	//	Depth, stencil and cull are identical for all three elements: depth
 	//	TESTED with an inverted compare and NOT written, stencil comparing bit
@@ -20784,10 +20789,23 @@ BOOL CRenderTarget::rain_init()
 		{"s_material", g_material_lut._get()},
 		{"s_lmap", g_sunmask._get()},
 		{"s_smap", rt_rain_smap ? rt_rain_smap->pTexture._get() : nullptr},
-		{"s_water", g_watervol._get()},
+		{"s_water", nullptr}, // per table: see water_for()
 		{"s_waterFall", g_waterfall._get()},
 		{"s_hud_mask", rt_MotionVectors ? rt_MotionVectors->pTexture._get() : nullptr},
 		{"jitterMipped", g_ssao_jitter_mipped._get()},
+	};
+	//	s_water is a different resource per shader family, told apart by the
+	//	dimension the body declared (R4, dx10RainBlender.cpp, binds
+	//	$user$ssfx_rain_ripples for it on SSS24): a 2D slot takes the ripple
+	//	target when the water-data module owns it, else the 2D bump map; any
+	//	other dimension takes the bump volume.
+	auto water_for = [](const R_constant& C) -> CTexture*
+	{
+		if (C.vk_dim != R_constant::VK_DIM_2D)
+			return g_watervol._get();
+		if (CTexture* ripples = r5_ssfx_rain_ripples_texture())
+			return ripples;
+		return g_waterbump2d._get();
 	};
 	//	`skip_alias` names one alias this element must NOT receive even though
 	//	it declares it. Exactly one element needs it: apply-normal WRITES
@@ -20802,8 +20820,8 @@ BOOL CRenderTarget::rain_init()
 	//	layout. The other two elements read a real position: patch-normal
 	//	writes rt_rain_patch and apply-gloss writes rt_Color, so neither
 	//	conflicts.
-	auto bind_table = [&aliases](R_constant_table& table, STextureList*& list,
-	                             LPCSTR skip_alias = nullptr) -> BOOL
+	auto bind_table = [&aliases, &water_for](R_constant_table& table, STextureList*& list,
+	                                        LPCSTR skip_alias = nullptr) -> BOOL
 	{
 		xr_delete(list);
 		list = xr_new<STextureList>();
@@ -20814,13 +20832,14 @@ BOOL CRenderTarget::rain_init()
 				continue;
 			if (skip_alias && 0 == xr_strcmp(a.name, skip_alias))
 				continue;
-			if (!a.tex)
+			CTexture* const tex = 0 == xr_strcmp(a.name, "s_water") ? water_for(*C) : a.tex;
+			if (!tex)
 			{
 				VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
 				    "VK rain: '%s' is declared but its source is unavailable", a.name);
 				return FALSE;
 			}
-			list->push_back(std::make_pair(u32(C->samp.index), ref_texture(a.tex)));
+			list->push_back(std::make_pair(u32(C->samp.index), ref_texture(tex)));
 		}
 		//	The numbered noise slots, same rule: only what is declared.
 		for (u32 j = 0; j < TEX_jitter_count; ++j)

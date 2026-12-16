@@ -409,3 +409,9 @@ bool r5_ssfx_water_waves_owned()
 {
 	return g_waves_on;
 }
+
+CTexture* r5_ssfx_rain_ripples_texture()
+{
+	return g_ripples_on && rt_ripples ? rt_ripples->pTexture._get() : nullptr;
+}
+
