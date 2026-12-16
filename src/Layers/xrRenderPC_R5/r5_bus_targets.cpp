@@ -11,6 +11,7 @@
 
 #include "stdafx.h"
 #include "r5_bus_targets.h"
+#include "r5_bus_buffers.h"
 #include "r5_rt_ops.h"
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/SH_RT.h"
@@ -220,5 +221,6 @@ void r5_bus_target_rotate(const shared_str& id)
 u32 r5_bus_target_clears(const shared_str& id)
 {
 	const bus_target_slot* s = find_slot(id);
-	return s ? s->clears : 0;
+	// a buffer lane id has no target slot, its create count restarts a pass' counters the same way
+	return s ? s->clears : r5_bus_buffer_creates(id);
 }

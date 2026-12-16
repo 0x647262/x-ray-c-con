@@ -84,6 +84,7 @@
     <ClInclude Include="r5_stubs.h" />
     <ClInclude Include="r5_debug_render.h" />
     <ClInclude Include="r5_output_grade.h" />
+    <ClInclude Include="r5_bus_buffers.h" />
     <ClInclude Include="r5_bus_textures.h" />
     <ClInclude Include="r5_bus_targets.h" />
     <ClInclude Include="r5_bus_passes.h" />
@@ -235,6 +236,7 @@
     <ClCompile Include="r5_rendertarget.cpp" />
     <ClCompile Include="r5_debug_render.cpp" />
     <ClCompile Include="r5_output_grade.cpp" />
+    <ClCompile Include="r5_bus_buffers.cpp" />
     <ClCompile Include="r5_bus_textures.cpp" />
     <ClCompile Include="r5_bus_targets.cpp" />
     <ClCompile Include="r5_bus_passes.cpp" />
