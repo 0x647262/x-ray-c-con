@@ -139,8 +139,9 @@ public:
     // carries, rather than re-reading ps_r__tf_Anisotropic/ps_r__tf_Mipbias
     // and inferring that the cache agrees. R4's dx10SamplerStateCache
     // exposes the identical pair.
-    u32 GetMaxAnisotropy() const { return m_maxAnisotropy; }
-    float GetMipLodBias() const { return m_mipLodBias; }
+    //	Under m_guard, like the setters that write them.
+    u32 GetMaxAnisotropy() const;
+    float GetMipLodBias() const;
 
     void Destroy();
 

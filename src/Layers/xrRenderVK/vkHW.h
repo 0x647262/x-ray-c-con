@@ -485,6 +485,15 @@ public:
 	BOOL has_bus_texel_uav = FALSE;
 	BOOL has_bus_texel_atomic = FALSE;
 
+	//	VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT on A2B10G10R10 UINT, SINT and SNORM,
+	//	the family D3DDECLTYPE_UDEC3 / DEC3N elements fetch (VUID-00623). Off
+	//	means those elements are refused as unmapped (vkVertexLayout.cpp).
+	BOOL has_vertex_fetch_a2b10g10r10 = FALSE;
+	//	VK_EXT_vertex_attribute_robustness with vertexAttributeRobustness
+	//	enabled: a VS input with no attribute description reads (0,0,0,1), so
+	//	VK_VertexLayout adds no placeholder attribute (vkVertexLayout.h).
+	BOOL has_vertex_attribute_robustness = FALSE;
+
 	// shaderStorageImageReadWithoutFormat / shaderStorageImageWriteWithoutFormat,
 	// probed and enabled alongside the two above. A mounted compute kernel that
 	// declares RWTexture2D<...> without a [[vk::image_format]] attribute
@@ -1044,20 +1053,19 @@ public:
 	// record and purges then, and a stale record's uid can never match the new
 	// module's) but leaves its record and PSOs until that happens.
 	//
-	// The actual vkDestroyShaderModule is DEFERRED to a retire list while any
-	// pipeline-manager create call is in flight (PipelineManagerVK.
-	// BuildsInFlight() != 0): the manager drops its lock around
-	// vkCreateGraphicsPipelines/vkCreateComputePipelines, and the module a
-	// concurrent build is reading must stay alive until that call returns
-	// (VUID-vkDestroyShaderModule-module-00697 is a host-synchronization rule
-	// on the module). The list is flushed at the next DestroyShaderModule, at
-	// VK_FrameLoop::BeginFrame (FlushRetiredShaderModules) and, forced, in
-	// DestroyDevice.
+	// The actual vkDestroyShaderModule is DEFERRED to a retire list: a pipeline
+	// create reading this module runs without the manager's lock, and the module
+	// must stay alive until that call returns (VUID-vkDestroyShaderModule-
+	// module-00697). The destroy never waits: it queues the module and tries to
+	// flush. A flush that finds a create in flight leaves the list for the next
+	// one, at VK_FrameLoop::BeginFrame or the next DestroyShaderModule; forced
+	// only in DestroyDevice, where the device is idle.
 	void DestroyShaderModule(VkShaderModule m);
-	// Destroys the deferred modules when no pipeline build is in flight
-	// (force = TRUE ignores the counter: device idle / teardown only). Cheap
-	// (one atomic load) when nothing is retired. Render thread or any thread
-	// that holds no pipeline-manager lock.
+	// Destroys the deferred modules while no pipeline create is in flight. Not
+	// forced: a create running now leaves them queued (try-lock, never waits).
+	// force = TRUE waits for in-flight creates and is for device teardown only.
+	// Cheap (one atomic load) when nothing is retired. Must not be called from
+	// inside a pipeline create (PipelineManagerVK build gate held).
 	void FlushRetiredShaderModules(BOOL force = FALSE);
 
 	// The bookkeeping half of DestroyShaderModule, for a caller that destroys
@@ -1589,9 +1597,11 @@ private:
 		// the recyclable handle. Never 0 for a record that exists.
 		u64 uid = 0;
 	};
-	// Modules whose vkDestroyShaderModule was deferred past an in-flight
-	// pipeline build (see DestroyShaderModule). m_retired_module_count mirrors
-	// the list size so FlushRetiredShaderModules can early-out lock-free.
+	// Modules awaiting vkDestroyShaderModule: every DestroyShaderModule queues
+	// here and FlushRetiredShaderModules destroys them once no pipeline create
+	// holds the build gate (see VK_PipelineManager::LockBuildGate).
+	// m_retired_module_count mirrors the list size so the flush can early-out
+	// lock-free.
 	xr_vector<VkShaderModule> m_retired_shader_modules;
 	xrCriticalSection m_retired_modules_guard;
 	std::atomic<u32> m_retired_module_count{0};
@@ -1829,7 +1839,7 @@ public:
 
 	VkSemaphore timeline = VK_NULL_HANDLE;
 	std::atomic<u64> timeline_next{0}; // render thread stores; workers stamp retirements via load
-	u64 timeline_epoch = 0; // identity of the current timeline semaphore epoch
+	std::atomic<u64> timeline_epoch{0}; // identity of the current timeline semaphore epoch
 	Frame frames[R5_FRAMES_IN_FLIGHT];
 	u32 frame_index = 0; // cycles 0..R5_FRAMES_IN_FLIGHT-1
 	// Bumped by every BeginFrame that starts a recording (vkBeginCommandBuffer). A command
