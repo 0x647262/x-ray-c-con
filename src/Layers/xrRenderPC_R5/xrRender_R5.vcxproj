@@ -84,6 +84,7 @@
     <ClInclude Include="r5_stubs.h" />
     <ClInclude Include="r5_debug_render.h" />
     <ClInclude Include="r5_output_grade.h" />
+    <ClInclude Include="r5_bus_textures.h" />
     <ClInclude Include="r5_vk_demand.h" />
     <ClInclude Include="..\xrRender\LightTrack.h" />
     <ClInclude Include="..\xrRender\du_box.h" />
@@ -227,6 +228,7 @@
     <ClCompile Include="r5_rendertarget.cpp" />
     <ClCompile Include="r5_debug_render.cpp" />
     <ClCompile Include="r5_output_grade.cpp" />
+    <ClCompile Include="r5_bus_textures.cpp" />
     <ClCompile Include="r5_vk_demand.cpp" />
     <ClCompile Include="..\xrRender\du_box.cpp" />
     <ClCompile Include="..\xrRender\du_cone.cpp" />

@@ -98,6 +98,14 @@ bool r5_texture_ram_first_enabled();
 // lock, no branch beyond the caller's own null check - safe on every draw.
 inline void MarkUsedThisFrame(CTexture* t) { t->dwLastUsedFrame = Device.dwFrame; }
 
+// Shader bus texture lane lookup (r5_bus_textures.h owns the aliases): the
+// registered `$user$<name>` texture for a shader resource declared `bus_<id>`,
+// nullptr for any other name or when no alias exists. Find-only - never creates
+// or loads. The draw paths' name-driven fallback calls it for a slot a hand-built
+// pipeline (one no CBlender_Compile bound, so SetMapping never added the alias to
+// a texture list) declares as a bus lane.
+CTexture* r5_bus_alias_texture(LPCSTR hlsl_name);
+
 // RES-01 promotion (vkResidency.cpp): reopens the ORIGINAL content payload at
 // an explicit operator-chosen skip, bypassing r5_texture_load_lod entirely -
 // no reduce_lod_texture_list term, no HeapPressureSkip() term; one-mip PNG

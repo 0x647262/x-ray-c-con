@@ -33,32 +33,10 @@ u16 VK_ConstantTable::MapSpvType(const SpvReflectTypeDescription& type, const ch
 }
 
 // ---------------------------------------------------------------------------
-// D3D_SRV_DIMENSION / D3D_RETURN_TYPE numbering, which R_constant::dimension and
-// return_type carry on every backend (dx10r_constants.cpp stores ResDesc
-// verbatim). The D3D enum names are not declared for USE_VK (vkCommonTypes.h),
-// so the numeric values are spelled here; they are the public d3dcommon.h ones.
+// R_constant::dimension / return_type carry the d3dcommon.h numbering on every
+// backend (dx10r_constants.cpp stores ResDesc verbatim). The D3D_SRV_DIMENSION_* and
+// D3D_RETURN_TYPE_* names come from vkCommonTypes.h; a return type of 0 means none.
 // ---------------------------------------------------------------------------
-enum : u8
-{
-    R5_D3D_SRV_DIMENSION_UNKNOWN = 0,
-    R5_D3D_SRV_DIMENSION_BUFFER = 1,
-    R5_D3D_SRV_DIMENSION_TEXTURE1D = 2,
-    R5_D3D_SRV_DIMENSION_TEXTURE1DARRAY = 3,
-    R5_D3D_SRV_DIMENSION_TEXTURE2D = 4,
-    R5_D3D_SRV_DIMENSION_TEXTURE2DARRAY = 5,
-    R5_D3D_SRV_DIMENSION_TEXTURE2DMS = 6,
-    R5_D3D_SRV_DIMENSION_TEXTURE2DMSARRAY = 7,
-    R5_D3D_SRV_DIMENSION_TEXTURE3D = 8,
-    R5_D3D_SRV_DIMENSION_TEXTURECUBE = 9,
-    R5_D3D_SRV_DIMENSION_TEXTURECUBEARRAY = 10,
-};
-enum : u8
-{
-    R5_D3D_RETURN_TYPE_NONE = 0,
-    R5_D3D_RETURN_TYPE_SINT = 3,
-    R5_D3D_RETURN_TYPE_UINT = 4,
-    R5_D3D_RETURN_TYPE_FLOAT = 5,
-};
 
 // What dx10r_constants.cpp stores from ResDesc for a resource entry, derived from
 // the SPIR-V binding: dimension (buffers of every kind are BUFFER, an image is its
@@ -72,8 +50,8 @@ enum : u8
 // channel count, so a RWBuffer<uint> or RWTexture2D<float2> reports what it declared.
 struct R5_ResourceTraits
 {
-    u8 dimension = R5_D3D_SRV_DIMENSION_UNKNOWN;
-    u8 return_type = R5_D3D_RETURN_TYPE_NONE;
+    u8 dimension = D3D_SRV_DIMENSION_UNKNOWN;
+    u8 return_type = 0;
     u8 components = 0;
 };
 
@@ -128,9 +106,9 @@ static R5_ResourceTraits r5_resource_traits(const SpvReflectDescriptorBinding& b
     const auto element_class = [&b]() -> u8
     {
         if (b.type_description && (b.type_description->type_flags & SPV_REFLECT_TYPE_FLAG_INT))
-            return b.type_description->traits.numeric.scalar.signedness ? R5_D3D_RETURN_TYPE_SINT
-                                                                         : R5_D3D_RETURN_TYPE_UINT;
-        return R5_D3D_RETURN_TYPE_FLOAT;
+            return b.type_description->traits.numeric.scalar.signedness ? D3D_RETURN_TYPE_SINT
+                                                                         : D3D_RETURN_TYPE_UINT;
+        return D3D_RETURN_TYPE_FLOAT;
     };
 
     const bool arrayed = 0 != b.image.arrayed;
@@ -139,17 +117,17 @@ static R5_ResourceTraits r5_resource_traits(const SpvReflectDescriptorBinding& b
     case SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLER:
         break;
     case SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
-        dimension = R5_D3D_SRV_DIMENSION_BUFFER;
+        dimension = D3D_SRV_DIMENSION_BUFFER;
         return_type = element_class();
         components = 4;
         break;
     case SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
-        dimension = R5_D3D_SRV_DIMENSION_BUFFER;
+        dimension = D3D_SRV_DIMENSION_BUFFER;
         return_type = element_class();
         components = r5_storage_format_components(b.image.image_format);
         break;
     case SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_BUFFER:
-        dimension = R5_D3D_SRV_DIMENSION_BUFFER;
+        dimension = D3D_SRV_DIMENSION_BUFFER;
         components = 1;
         break;
     case SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
@@ -158,22 +136,22 @@ static R5_ResourceTraits r5_resource_traits(const SpvReflectDescriptorBinding& b
         switch (b.image.dim)
         {
         case SpvDim1D:
-            dimension = arrayed ? R5_D3D_SRV_DIMENSION_TEXTURE1DARRAY : R5_D3D_SRV_DIMENSION_TEXTURE1D;
+            dimension = arrayed ? D3D_SRV_DIMENSION_TEXTURE1DARRAY : D3D_SRV_DIMENSION_TEXTURE1D;
             break;
         case SpvDim3D:
-            dimension = R5_D3D_SRV_DIMENSION_TEXTURE3D;
+            dimension = D3D_SRV_DIMENSION_TEXTURE3D;
             break;
         case SpvDimCube:
-            dimension = arrayed ? R5_D3D_SRV_DIMENSION_TEXTURECUBEARRAY : R5_D3D_SRV_DIMENSION_TEXTURECUBE;
+            dimension = arrayed ? D3D_SRV_DIMENSION_TEXTURECUBEARRAY : D3D_SRV_DIMENSION_TEXTURECUBE;
             break;
         case SpvDimBuffer:
-            dimension = R5_D3D_SRV_DIMENSION_BUFFER;
+            dimension = D3D_SRV_DIMENSION_BUFFER;
             break;
         default: // 2D, and Rect/SubpassData which HLSL cannot declare
             if (b.image.ms)
-                dimension = arrayed ? R5_D3D_SRV_DIMENSION_TEXTURE2DMSARRAY : R5_D3D_SRV_DIMENSION_TEXTURE2DMS;
+                dimension = arrayed ? D3D_SRV_DIMENSION_TEXTURE2DMSARRAY : D3D_SRV_DIMENSION_TEXTURE2DMS;
             else
-                dimension = arrayed ? R5_D3D_SRV_DIMENSION_TEXTURE2DARRAY : R5_D3D_SRV_DIMENSION_TEXTURE2D;
+                dimension = arrayed ? D3D_SRV_DIMENSION_TEXTURE2DARRAY : D3D_SRV_DIMENSION_TEXTURE2D;
             break;
         }
         return_type = element_class();

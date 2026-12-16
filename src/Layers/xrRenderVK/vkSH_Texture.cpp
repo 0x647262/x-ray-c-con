@@ -470,6 +470,15 @@ ID3DBaseTexture* CTexture::surface_get_for_bind_impl(VK_TexturePayload* payload)
 	return pSurface;
 }
 
+CTexture* r5_bus_alias_texture(LPCSTR hlsl_name)
+{
+	if (!hlsl_name || 0 != strncmp(hlsl_name, "bus_", 4))
+		return nullptr;
+	string256 alias;
+	xr_sprintf(alias, "$user$%s", hlsl_name); // the name CBlender_Compile::SetMapping binds
+	return DEV->FindTexture(alias);
+}
+
 void CTexture::vk_wait_for_load_to_settle()
 {
 	PROF_WAIT_LOADING()
