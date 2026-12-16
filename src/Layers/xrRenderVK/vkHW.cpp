@@ -1075,6 +1075,29 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 		VkLog(ELogCategory::Device, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
 			"VK: shaderStorageImageExtendedFormats not supported - HDAO-ultra cannot run, falls back to the pixel-shader HDAO path");
 
+	//	Texel-buffer features the shader bus buffer lanes need (vkHW.h
+	//	has_bus_texel_*). Format-property queries only; no device feature is
+	//	involved. A missing feature leaves the matching flag FALSE and the bus
+	//	refuses its buffer lanes / compute buffer passes cleanly.
+	{
+		VkFormatProperties f4{}, u4{}, u1{};
+		vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_R32G32B32A32_SFLOAT, &f4);
+		vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_R32G32B32A32_UINT, &u4);
+		vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_R32_UINT, &u1);
+		has_bus_texel_srv = ((f4.bufferFeatures & VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT) &&
+			(u4.bufferFeatures & VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT)) ? TRUE : FALSE;
+		has_bus_texel_uav = ((f4.bufferFeatures & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT) &&
+			(u4.bufferFeatures & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT) &&
+			(u1.bufferFeatures & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT)) ? TRUE : FALSE;
+		has_bus_texel_atomic = (u1.bufferFeatures & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT) ? TRUE : FALSE;
+		if (!has_bus_texel_srv || !has_bus_texel_uav || !has_bus_texel_atomic)
+			VkLog(ELogCategory::Device, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+				"VK: texel buffer features incomplete (uniform %s, storage %s, R32_UINT atomic %s) - shader bus "
+				"buffer lanes and compute buffer passes are refused",
+				has_bus_texel_srv ? "yes" : "no", has_bus_texel_uav ? "yes" : "no",
+				has_bus_texel_atomic ? "yes" : "no");
+	}
+
 	//	Unknown-format storage images. The shader compiler asks DXC for an
 	//	Unknown OpTypeImage format on every storage image the source leaves
 	//	unannotated, so a mounted RWTexture2D<float> with no
@@ -4223,6 +4246,40 @@ u64 VK_HW::StagingPeakBytes() const
 {
 	xrCriticalSectionGuard guard(m_staging_guard);
 	return m_staging_bytes_peak;
+}
+
+BOOL VK_HW::FormatSupportsStorageImage(VkFormat format) const
+{
+	if (VK_NULL_HANDLE == physical_device || VK_FORMAT_UNDEFINED == format)
+		return FALSE;
+	VkFormatProperties fp{};
+	vkGetPhysicalDeviceFormatProperties(physical_device, format, &fp);
+	if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))
+		return FALSE;
+	switch (format)
+	{
+	//	The core storage-image set (Vulkan spec, "Required Format Support"):
+	//	usable without shaderStorageImageExtendedFormats.
+	case VK_FORMAT_R8G8B8A8_UNORM:
+	case VK_FORMAT_R8G8B8A8_SNORM:
+	case VK_FORMAT_R8G8B8A8_UINT:
+	case VK_FORMAT_R8G8B8A8_SINT:
+	case VK_FORMAT_R16G16B16A16_UINT:
+	case VK_FORMAT_R16G16B16A16_SINT:
+	case VK_FORMAT_R16G16B16A16_SFLOAT:
+	case VK_FORMAT_R32_UINT:
+	case VK_FORMAT_R32_SINT:
+	case VK_FORMAT_R32_SFLOAT:
+	case VK_FORMAT_R32G32_UINT:
+	case VK_FORMAT_R32G32_SINT:
+	case VK_FORMAT_R32G32_SFLOAT:
+	case VK_FORMAT_R32G32B32A32_UINT:
+	case VK_FORMAT_R32G32B32A32_SINT:
+	case VK_FORMAT_R32G32B32A32_SFLOAT:
+		return TRUE;
+	default:
+		return has_storage_ext_formats;
+	}
 }
 
 u64 VK_HW::StagingCurrentBytes() const
