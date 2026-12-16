@@ -330,6 +330,9 @@ namespace ShaderBus
 	ENGINE_API void enable_gpu_lanes();
 	// true after enable_gpu_lanes, for scripts that ask before they register
 	ENGINE_API bool gpu_lanes_enabled();
+	// the renderer calls this at device create when it runs compute passes but has no readbacks yet:
+	// register_pass takes a cs pass, gpu_lanes_enabled and set_readback stay as they were
+	ENGINE_API void enable_compute_passes();
 	// the renderer calls this at device create with the texture slots its pass shader stages have
 	ENGINE_API void set_pass_slots(u32 slots);
 	// the most inputs a pass takes, 0 on a renderer without passes
