@@ -8189,7 +8189,7 @@ void CRender::render_scene_forward()
 			//	Shader bus object mask: the opaque cam-attached draws (priority 0, R4's mapCamAttached)
 			//	redraw into the mask target under this projection, first pass only like the colour
 			//	draw above (R4's r_dsgraph_render_hud_mask over mapCamAttached).
-			if (g_r5_bus_hud)
+			if (g_r5_bus_hud || g_r5_bus_mask_on)
 			{
 				for (const ForwardEntry* f : s_cam_plain)
 					if (f->bus_tag && f->e->flags.iPriority / 2 == 0)

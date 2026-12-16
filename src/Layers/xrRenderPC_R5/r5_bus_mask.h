@@ -67,11 +67,12 @@ struct R5BusMaskDraw
 	u32 tag;
 };
 
-// True when a draw with this tag is to be recorded: a tagged HUD draw while the HUD mask runs, a
-// tagged world draw while the world mask runs.
+// True when a draw with this tag is to be recorded: a tagged HUD draw while the HUD lane is declared
+// or, for the mod bits it carries, while the world mask runs (an item in the hand holds the live bits
+// of its object); a tagged world draw while the world mask runs.
 inline bool r5_bus_mask_wants(bool hud, u32 tag)
 {
-	return tag && (hud ? g_r5_bus_hud : g_r5_bus_mask_on);
+	return tag && (hud ? (g_r5_bus_hud || (g_r5_bus_mask_on && (tag & g_r5_bus_live))) : g_r5_bus_mask_on);
 }
 
 // True when a forward or sorted mesh with this tag is to be recorded: it holds a bit that reaches
@@ -120,7 +121,8 @@ inline bool r5_bus_mask_layer_bypass(const IRenderable* object)
 }
 
 // Records one tagged draw in a list; the caller tested r5_bus_mask_wants / _wants_forward (or the
-// HUD lane for R5_BUSMASK_CAM). A cam-attached draw keeps its first pass alone, as R4's does.
+// HUD lane or the world mask for R5_BUSMASK_CAM). A cam-attached draw keeps its first pass alone, as
+// R4's does. HUD and cam-attached draws keep only the live mod bits while the HUD lane is undeclared.
 void r5_bus_mask_capture(R5BusMaskList list, dxRender_Visual* v, ShaderElement* e, const Fmatrix& xform,
                          IRenderable* obj, float lod, float fov, u32 tag);
 

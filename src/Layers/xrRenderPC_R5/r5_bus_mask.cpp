@@ -1173,6 +1173,11 @@ void r5_bus_mask_capture(R5BusMaskList list, dxRender_Visual* v, ShaderElement* 
 	d.lod = lod;
 	d.fov = fov;
 	d.tag = tag;
+	// without the HUD lane only the mod bits reach the mask (R4 draws no HUD at all then)
+	if ((list == R5_BUSMASK_HUD || list == R5_BUSMASK_CAM) && !g_r5_bus_hud)
+		d.tag &= g_r5_bus_live;
+	if (!d.tag)
+		return;
 	xr_vector<R5BusMaskDraw>* lists[] = {&g.world, &g.hud_list, &g.forward_list, &g.forward_hud, &g.cam_list, &g.particles};
 	lists[list]->push_back(d);
 }
