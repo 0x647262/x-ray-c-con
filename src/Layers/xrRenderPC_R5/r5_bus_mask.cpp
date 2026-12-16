@@ -931,11 +931,12 @@ void replay_particles()
 	g.particles.clear();
 }
 
-// Which engine mask targets a compiled shader samples, as bits.
+// Which engine mask targets a compiled shader samples, as bits (bit 5: a shader declared the HUD lane,
+// which r5_bus_mask_update reads as `hud`; without it the first declarer waited a frame for the refresh).
 u32 sample_signature()
 {
 	return (ShaderBus::samples_object_ids() ? 1u : 0u) | (ShaderBus::samples_particles() ? 2u : 0u) |
-	    (ShaderBus::samples_cover() << 2);
+	    (ShaderBus::samples_cover() << 2) | (ShaderBus::declared(g.lane_hud) ? 0x20u : 0u);
 }
 
 // Drops everything the mask owns; `lanes_off` also tells the shader bus no target holds this
