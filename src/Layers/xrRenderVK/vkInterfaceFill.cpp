@@ -130,7 +130,10 @@ bool ScanModule(const u32* words, size_t count, Scan& s)
 // TRUE for an opcode none of whose operands is a pointer id, so an id equal to
 // an Input variable's can only be a coincidence of a literal (a shuffle index,
 // an image-operand mask, an extended-instruction number...) and is not a use.
-// Taken from the SPIR-V instruction list; the pointer-taking ops are
+// Taken from the SPIR-V instruction list (spirv.core.grammar.json); the ranges
+// skip the opcode numbers the grammar leaves unassigned (153, 192, 193, 206),
+// so a SPIR-V revision that assigns one cannot silently join the list. The
+// pointer-taking ops are
 // deliberately absent: OpExtInst (InterpolateAt*), OpCopyMemory*, OpAccessChain
 // and the other pointer derivations (65-70, 83), OpFunctionCall, OpSelect,
 // OpPhi, OpStore, OpImageTexelPointer, the pointer conversions (117, 120-124),
@@ -142,7 +145,8 @@ bool IsPointerFreeOp(u32 op)
     return op <= 8 || op == 10 || op == 11 || (op >= 14 && op <= 17) || (op >= 19 && op <= 39) ||
         (op >= 41 && op <= 46) || (op >= 48 && op <= 51) || (op >= 54 && op <= 56) || op == 71 || op == 72 ||
         (op >= 77 && op <= 82) || op == 84 || (op >= 86 && op <= 107) || (op >= 109 && op <= 116) || op == 118 ||
-        op == 119 || (op >= 126 && op <= 168) || (op >= 170 && op <= 215) || op == 224 || op == 225 ||
+        op == 119 || (op >= 126 && op <= 152) || (op >= 154 && op <= 168) || (op >= 170 && op <= 191) ||
+        (op >= 194 && op <= 205) || (op >= 207 && op <= 215) || op == 224 || op == 225 ||
         (op >= 246 && op <= 253) || op == 255 || op == 317 || op == 5632 || op == 5633;
 }
 
