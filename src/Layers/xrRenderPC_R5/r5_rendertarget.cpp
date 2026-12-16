@@ -3561,6 +3561,7 @@ static void r5_scene_combine_shutdown()
 static VkShaderModule r5_pp_corpus_compile(LPCSTR ps_name, R_constant_table& table, LPCSTR debug_name);
 static BOOL r5_pp_fixed_function_state(R_constant_table& table, LPCSTR sampler_req, vkState*& out);
 static BOOL r5_pp_prog_samplers(R_constant_table& table, SimulatorStates& code, LPCSTR required);
+static BOOL r5_table_declares_sampler(const R_constant_table& table);
 
 //	SVS storage pool for every MOUNTED vertex module this file compiles.
 //	An SVS is normally owned by CResourceManager and destroying one routes
@@ -7808,7 +7809,7 @@ BOOL CRenderTarget::ssao_init()
 		//	helper: this loop sets U and V only, so leaving the name in the
 		//	bank above would silently drop the wrap R4's recorder sets.
 		r5_prog_smp_material(g_ssao_table, code);
-		if (!programmed)
+		if (!programmed && r5_table_declares_sampler(g_ssao_table))
 		{
 			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
 			    "VK AO: mounted ssao body reflected no known sampler");
@@ -10864,7 +10865,7 @@ BOOL CRenderTarget::halfdepth_init()
 		//	Smp_material wraps its W and is programmed by its own helper, which
 		//	is why it is not in the bank above: that loop sets U and V only.
 		r5_prog_smp_material(g_halfdepth_table, code);
-		if (!programmed)
+		if (!programmed && r5_table_declares_sampler(g_halfdepth_table))
 		{
 			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
 			    "VK half-depth: mounted depth_downs body reflected no known sampler");
@@ -12538,15 +12539,13 @@ static BOOL r5_vol_sun_variant(R5VolSunPass& pass, LPCSTR ps_name, LPCSTR dbg,
 		return !required;
 	if (const R_constant* J = pass.table.get("smp_jitter"))
 		r5_set_sampler(code, u32(J->samp.index), D3DTEXF_POINT, D3DTADDRESS_WRAP);
-	//	The shadow comparison sampler. Required for every variant: a shafts
-	//	body with no depth compare has nothing to march against.
-	const R_constant* smp_smap = pass.table.get("smp_smap");
-	if (!smp_smap)
-	{
-		VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
-		    "VK volumetric shafts: 'smp_smap' missing from %s reflection", dbg);
-		return !required;
-	}
+	//	The shadow comparison sampler, programmed when the body kept it. A body
+	//	that resolves its own depth compare (the mounted atmospherics march
+	//	Gathers s_smap through smp_nofilter and only reaches SampleCmp in an
+	//	edge-tap branch its defines compile out) never reflects smp_smap, and
+	//	DXC drops the name with it: absent is a legitimate body, not a broken
+	//	install. The s_smap check below is the real gate on a depth source.
+	if (const R_constant* smp_smap = pass.table.get("smp_smap"))
 	{
 		const u32 slot = u32(smp_smap->samp.index);
 		code.set_SAMP(slot, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
@@ -13861,6 +13860,18 @@ static void r5_ppchain_shutdown()
 	r5_release_state(g_fakescope_state);
 }
 
+//	True when the reflected body declares at least one sampler of any name.
+//	ParseResources files every reflected standalone sampler as an RC_sampler
+//	constant, so this is what separates a texel-fetch-only body (nothing to
+//	program) from one whose samplers the bank does not know (a real failure).
+static BOOL r5_table_declares_sampler(const R_constant_table& table)
+{
+	for (const ref_constant& c : table.table)
+		if (RC_sampler == c->type)
+			return TRUE;
+	return FALSE;
+}
+
 //	Programs every sampler common_samplers.h declares that a corpus stage in
 //	this file is known to need, each by its reflected slot and only when the
 //	compiled module's reflection actually carries it (an unused declaration
@@ -13872,13 +13883,11 @@ static void r5_ppchain_shutdown()
 //	CLAMP, POINT/NONE/POINT smp_rtlinear: CLAMP, LINEAR/NONE/LINEAR smp_linear:
 //	WRAP, LINEAR/LINEAR/LINEAR (gasmask_drops needs this one -
 //	blender_gasmask_drops.cpp) smp_base: WRAP, ANISOTROPIC/LINEAR/ANISOTROPIC
-//	'required' names a sampler that MUST reflect or the stage fails to init
-//	(both of THIS task's deployed .ps files sample exclusively through
-//	smp_nofilter - verified against.../r3/pp_blur.ps and pp_bloom.ps, amending
-//	the contract "smp_rtlinear-equivalent" text); every other name is bound
-//	only if present. Sets every SAMP state directly rather than through
-//	r5_set_sampler: that helper hardcodes MIPFILTER=NONE, which
-//	smp_linear/smp_base's R4 semantics both contradict (MIPFILTER=LINEAR).
+//	'required' is the caller's EXPECTED sampler (a diagnostic, not a contract -
+//	see the note below); every name is bound only if present. Sets every SAMP
+//	state directly rather than through r5_set_sampler: that helper hardcodes
+//	MIPFILTER=NONE, which smp_linear/smp_base's R4 semantics both contradict
+//	(MIPFILTER=LINEAR).
 static BOOL r5_pp_prog_samplers(R_constant_table& table, SimulatorStates& code, LPCSTR required)
 {
 	struct SampSpec { LPCSTR name; u32 min_mag; u32 mip; u32 addr; };
@@ -13921,11 +13930,23 @@ static BOOL r5_pp_prog_samplers(R_constant_table& table, SimulatorStates& code, 
 	//	hard-failed five whole features over a filtering-neutral corpus
 	//	difference. Every reflected bank sampler above is programmed with
 	//	its correct per-name state regardless; the only genuine failure is
-	//	a body reflecting NO bank sampler at all (it would draw through
-	//	whatever the pipeline defaults to - that stays a hard error).
+	//	a body reflecting samplers of which NONE is in the bank (it would
+	//	draw through whatever the pipeline defaults to - that stays a hard
+	//	error).
 	if (required && !found_required && found_any)
 		VkLog(ELogCategory::Pipeline, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
 		    "VK pp_chain: '%s' not reflected (corpus samples through another bank sampler) - continuing", required);
+	//	A body that fetches only by texel (Load / operator[]) declares no
+	//	sampler at all, because DXC drops every unused one: the mounted SSFX
+	//	SSS/IL blur and wave bodies are of this kind. There is no sampler state
+	//	to get wrong, so it is a success, not the "draws through defaults"
+	//	failure below.
+	if (!found_any && !r5_table_declares_sampler(table))
+	{
+		VkLog(ELogCategory::Pipeline, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
+		    "VK pp_chain: body declares no sampler ('%s' expected) - nothing to program", required ? required : "none");
+		return TRUE;
+	}
 	if (!found_any)
 	{
 		VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK pp_chain: no known sampler ('%s' expected) in reflection", required ? required : "none");
@@ -17490,18 +17511,22 @@ BOOL CRenderTarget::ssfxwater_init()
 	g_ssfxwater_noblur_tex = xr_new<STextureList>();
 	g_ssfxwater_noblur_tex->push_back(std::make_pair(u32(c_noblur->samp.index), rt_ssfx_temp2->pTexture));
 
-	if (g_ssfxwater_height)
+	//	The waves list is what phase_ssfx_water_waves gates its draw on. A body
+	//	that generates the waves procedurally (SSS24's Voronoi ssfx_water_waves.ps
+	//	reflects no resource at all) has nothing to bind, so its list is empty
+	//	but present; a body that reads 'water_waves' needs the height texture
+	//	and is not drawn without it.
+	xr_delete(g_ssfxwater_waves_tex);
+	if (const R_constant* c_waves = g_ssfxwater_waves_table.get("water_waves"))
 	{
-		R_constant* c_waves = g_ssfxwater_waves_table.get("water_waves");
-		if (!c_waves)
+		if (g_ssfxwater_height)
 		{
-			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK ssfx_water: 'water_waves' missing from ssfx_water_waves reflection");
-			return FALSE;
+			g_ssfxwater_waves_tex = xr_new<STextureList>();
+			g_ssfxwater_waves_tex->push_back(std::make_pair(u32(c_waves->samp.index), g_ssfxwater_height));
 		}
-		xr_delete(g_ssfxwater_waves_tex);
-		g_ssfxwater_waves_tex = xr_new<STextureList>();
-		g_ssfxwater_waves_tex->push_back(std::make_pair(u32(c_waves->samp.index), g_ssfxwater_height));
 	}
+	else
+		g_ssfxwater_waves_tex = xr_new<STextureList>();
 
 	VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK ssfx_water: ready");
 	return TRUE;
