@@ -225,6 +225,7 @@ static u64 r5_ctable_generation(const R_constant_table* t)
 		mix(C->samp.index);
 		mix(C->samp.cls);
 		mix(C->vk_dim);
+		mix(C->components);
 		LPCSTR name = C->name.c_str();
 		if (name)
 			for (; *name; ++name)
@@ -348,9 +349,10 @@ const VK_PipelineManager::LayoutEntry* VK_PipelineManager::GetLayoutEntry(const 
 			//	takes the buffer's own descriptor type from vk_dim (see
 			//	r5_vk_dim_buffer). It must be declared or the pipeline layout
 			//	would lack a binding the shader uses. It stays out of
-			//	entry.samplers: the draw paths have no buffer binder, so they
-			//	write the VK_BufferBind list below with a dummy buffer instead
-			//	of leaving the descriptor unwritten.
+			//	entry.samplers: the draw paths write the VK_BufferBind list below
+			//	instead - a live shader bus texel buffer view when the registered
+			//	resolver has one, else the dummy buffer, never an unwritten
+			//	descriptor.
 			if (r5_vk_dim_is_buffer(C->vk_dim))
 			{
 				const VkDescriptorType buffer_type = VkDescriptorType(r5_vk_dim_buffer_descriptor_type(C->vk_dim));
@@ -368,6 +370,11 @@ const VK_PipelineManager::LayoutEntry* VK_PipelineManager::GetLayoutEntry(const 
 				{
 					VK_BufferBind& bb = entry.buffer_binds.emplace_back();
 					bb.name = C->name;
+					bb.index = C->samp.index;
+					bb.uav = r5_vk_resource_index_is_uav(C->samp.index);
+					bb.components = C->components;
+					if (!r5_resource_stage(C->samp.index, bb.stage, bb.slot))
+						bb.stage = bb.slot = 0; // unreachable: r5_resource_binding accepted this index above
 					bb.binding = binding;
 					bb.type = buffer_type;
 					bb.elem = u8(r5_vk_dim_buffer_elem(C->vk_dim));
@@ -376,7 +383,7 @@ const VK_PipelineManager::LayoutEntry* VK_PipelineManager::GetLayoutEntry(const 
 				if (::InterlockedIncrement(&s_reported_buffer_resource) <= 4)
 					VkLog(ELogCategory::Resource, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
 					    "VK layout: '%s' is a buffer resource (descriptor type %u) - declared in the layout; "
-					    "the draw path has no buffer binder so it is bound to a dummy zeroed buffer",
+					    "the draw path binds a live shader bus buffer when one resolves, else a dummy zeroed buffer",
 					    C->name.c_str(), r5_vk_dim_buffer_descriptor_type(C->vk_dim));
 				continue;
 			}
