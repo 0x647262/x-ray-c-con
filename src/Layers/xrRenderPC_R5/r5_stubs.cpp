@@ -42,6 +42,7 @@
 #include "r5_corpus_shader.h"
 #include "r5_rendertarget.h"
 #include "r5_hdr10_screenshot.h" // r5_hdr10_encode_png16 / r5_hdr10_to_sdr_bgra - HDR10 screenshots
+#include "r5_clamp.h" // r5_clamp_finite - NaN-safe quality/scale clamps
 #include "r5_bus_buffers.h"
 #include "r5_bus_readback.h"
 #include "r5_bus_textures.h"
@@ -763,8 +764,8 @@ void r5_build_shader_defines(xr_vector<std::pair<shared_str, shared_str>>& defin
 	ssfx_opt(ps_ssfx_rain_1.w > 0, "SSFX_RAIN_QUALITY", u8(ps_ssfx_rain_1.w));
 	ssfx_opt(ps_ssfx_grass_interactive.y > 0, "SSFX_INT_GRASS", u8(ps_ssfx_grass_interactive.y));
 	ssfx_val("SSFX_SSR_QUALITY", u8(std::min(std::max(ps_ssfx_ssr_quality, 0), 5)));
-	ssfx_val("SSFX_WATER_QUALITY", u8(std::min(std::max(ps_ssfx_water_quality.x, 0.0f), 4.0f)));
-	ssfx_val("SSFX_WATER_PARALLAX", u8(std::min(std::max(ps_ssfx_water_quality.y, 0.0f), 3.0f)));
+	ssfx_val("SSFX_WATER_QUALITY", u8(r5_clamp_finite(ps_ssfx_water_quality.x, 0.0f, 4.0f)));
+	ssfx_val("SSFX_WATER_PARALLAX", u8(r5_clamp_finite(ps_ssfx_water_quality.y, 0.0f, 3.0f)));
 	ssfx_val("SSFX_IL_QUALITY", u8(std::min(std::max(ps_ssfx_il_quality, 0), 64)));
 	ssfx_val("SSFX_AO_QUALITY", u8(std::min(std::max(ps_ssfx_ao_quality, 2), 8)));
 	ssfx_val("SSFX_POM_REFINE", u8(std::min(std::max(ps_ssfx_pom_refine, 0), 1)));
