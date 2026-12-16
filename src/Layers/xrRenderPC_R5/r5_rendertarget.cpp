@@ -17814,6 +17814,18 @@ BOOL CRenderTarget::phase_ssfx_water_blur()
 	if (!m_ssfxwater_ready)
 		return FALSE;
 
+	//	Dry frame: nothing reads the blur result. The only consumer of rt_ssfx_temp's
+	//	blurred reflection ($user$ssfx_temp, s_water_ssr) is the ssfx_water material,
+	//	which render_scene_water draws exclusively from m_water - the same list
+	//	phase_ssfx_water_ssr gates its build on - and render_scene_water runs later this
+	//	same frame, after this phase, so a frame with water always runs the blur first.
+	//	Gated AFTER the lazy init above so shader/state creation stays at its original
+	//	(first-frame) moment instead of becoming a first-water-view hitch. On a dry frame
+	//	phase_ssfx_water_ssr has already seeded rt_ssfx_temp/temp2 black and saved
+	//	rt_ssfx_water, so no target is left uninitialised.
+	if (RImplementation.m_water.empty())
+		return FALSE;
+
 	//	R4's halved viewport, held around BOTH branches below: the pass writes
 	//	only a quarter of the target and the quad's coordinate range is halved to
 	//	match, so the mounted body reads the same texels R4's does. The two move
@@ -17889,9 +17901,16 @@ void CRenderTarget::phase_ssfx_water_waves()
 {
 	//	SSS24: the module draws the two-pass waves (height into _tmp, normals + mips into the
 	//	256x256 target). Nothing of this class's single-pass path is touched.
+	//	Dry frame: $user$ssfx_water_waves is sampled only by the ssfx_water material
+	//	(s_water_height), drawn from m_water later this frame; rain ripples have their
+	//	own target ($user$ssfx_rain_ripples). Nothing reads the waves without water, so
+	//	skip the rebuild. The SSS24 module's targets are zero-filled once by
+	//	r5_ssfx_water_data_prime at frame start, so they are never sampled
+	//	uninitialised.
 	if (r5_ssfx_water_waves_owned())
 	{
-		r5_ssfx_water_waves();
+		if (!RImplementation.m_water.empty())
+			r5_ssfx_water_waves();
 		return;
 	}
 	if (!m_ssfxwater_ready && !m_ssfxwater_failed)
@@ -17903,7 +17922,7 @@ void CRenderTarget::phase_ssfx_water_waves()
 			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK ssfx_water: setup failed, SSFX water waves disabled");
 		}
 	}
-	if (!m_ssfxwater_ready || !g_ssfxwater_waves_tex)
+	if (!m_ssfxwater_ready || !g_ssfxwater_waves_tex || RImplementation.m_water.empty())
 		return;
 
 	//	R4's own 512x512 viewport matches rt_ssfx_water_waves's own create-time
