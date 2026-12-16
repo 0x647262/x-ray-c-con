@@ -8183,6 +8183,49 @@ void CRender::render_scene_emissive()
 	m_emissive.clear();
 }
 
+//	The HUD item / cam-attached 3D UI (detector and dosimeter screens, eSA_HUD and
+//	eSA_CamAttached script UIs), drawn from render_scene_forward at R4's slot on
+//	dev-mt: inside render_forward, into the LDR scene before phase_pp and combine_2
+//	(which is what makes hud3d.ps correct under HDR10 - it emits unencoded
+//	extended-gamma values that the post chain PQ-encodes with the rest of the
+//	scene), AFTER the world sorted/fade_render draws and BEFORE the sorted HUD
+//	pass (r_dsgraph_render_sorted_hud), so nearer HUD glass covers the screens.
+//	10af33ea40 drew this after the whole of render_scene_forward, which folds the
+//	sorted HUD into its hud_pass==1 walk, so the screens landed over the glass;
+//	it now runs at the head of the hud_pass==1 iteration (and on the
+//	m_forward.empty() early return), exactly once per frame.
+//	CHudInitializer/rmNear/rmNormal are the whole of R4's r_dsgraph_render_hud_ui
+//	and r_dsgraph_render_cam_ui wrappers (r__dsgraph_render.cpp is not built into
+//	xrRender_R5), and CHudItem::render_item_3d_ui draws through UIRender with a
+//	world transform, so the projection the initializer swaps in places it on the
+//	weapon.
+static void r5_render_hud_ui3d()
+{
+	if (!g_hud)
+		return;
+	R5_PHASE(R5P_ui3d);
+	if (g_hud->RenderActiveItemUIQuery())
+	{
+		CHudInitializer hud_xform(true);
+		rmNear();
+		g_hud->RenderActiveItemUI();
+		rmNormal();
+	}
+
+	//	The int overload, not the bool one: its switch maps 1 to
+	//	SetHudMode and 2 to SetCamMode
+	//	(CHudInitializer.cpp:CHudInitializer::CHudInitializer(int)),
+	//	and cam-attached UI needs mViewCam/mProjectCam. `2` is an exact
+	//	match for int, so the bool ctor does not steal the call.
+	if (g_hud->RenderCamAttachedUIQuery())
+	{
+		CHudInitializer cam_xform(2);
+		rmNear();
+		g_hud->RenderCamAttachedUI();
+		rmNormal();
+	}
+}
+
 //	Forward-blended geometry held back from the G-buffer. These write
 //	alpha-blended colour into the LDR image AFTER the composite has
 //	tonemapped it - the swapchain on R5, rt_Generic_0 on R4 - so they
@@ -8209,6 +8252,9 @@ void CRender::render_scene_forward()
 		//	m_faded_portals drained here, at fade_render's own R4 slot, not
 		//	skipped along with the rest of this function.
 		fade_portals_render();
+		//	No forward geometry, so no hud_pass==1 walk to hang the HUD UI on:
+		//	draw it here, its only call on this path.
+		r5_render_hud_ui3d();
 		//	hidden objects redraw into the coverage targets whatever else is forward
 		r5_bus_mask_replay_forward();
 		return;
@@ -8264,6 +8310,12 @@ void CRender::render_scene_forward()
 	const u32 fade_portals_drained = u32(m_faded_portals.size());
 	for (int hud_pass = 0; hud_pass < 2; ++hud_pass)
 	{
+		//	HUD item / cam-attached 3D UI at its R4 slot: after the world pass
+		//	(hud_pass==0, including fade_portals_render and the strict-sorted
+		//	half) and before the sorted HUD glass below. Ahead of the `any`
+		//	check so a frame with no HUD forward entries still draws it, once.
+		if (hud_pass == 1)
+			r5_render_hud_ui3d();
 		bool any = false;
 		for (const ForwardEntry& f : m_forward)
 			if (BOOL(hud_pass) == f.hud && !f.cam) { any = true; break; }
@@ -8433,7 +8485,7 @@ void CRender::render_scene_forward()
 	//	its whole call) but need the CAM projection, not HUD's, so they are
 	//	excluded from the hud pass above and drawn here under
 	//	CHudInitializer(2) - the int overload, which alone reaches SetCamMode
-	//	(see the same note at the RenderCamAttachedUI call site below: "2 is an
+	//	(see the same note at the RenderCamAttachedUI call in r5_render_hud_ui3d above: "2 is an
 	//	exact match for int, so the bool ctor does not steal the call").
 	//	bStrictB2F is checked alongside cam here too, now that the bucket above
 	//	shares the same cam flag for its own, non-strict entries - without it,
@@ -13164,46 +13216,9 @@ void CRender::Render()
 			//	the forward set.
 			g_pGamePersistent->Environment().RenderLast();
 
+			//	The HUD item / cam-attached 3D UI is drawn inside this call, at its
+			//	R4 slot before the sorted HUD glass (see r5_render_hud_ui3d).
 			render_scene_forward();
-
-			//	The HUD item / cam-attached 3D UI (detector and dosimeter screens, eSA_HUD and
-			//	eSA_CamAttached script UIs), R4's slot on dev-mt: inside render_forward,
-			//	into the LDR scene, BEFORE phase_pp and combine_2. That is what makes
-			//	hud3d.ps correct under HDR10 - it emits unencoded extended-gamma values that
-			//	the post chain PQ-encodes with the rest of the scene; on the swapchain after
-			//	phase_pp it would reach a PQ surface raw. R4 draws these before
-			//	r_dsgraph_render_sorted_hud so nearer HUD glass covers them; R5's forward
-			//	walk above folds the sorted HUD into one call, so the UI lands after it.
-			//	Known deviation: the screens draw over HUD glass instead of under it.
-			//	CHudInitializer/rmNear/rmNormal are the whole of R4's r_dsgraph_render_hud_ui
-			//	and r_dsgraph_render_cam_ui wrappers (r__dsgraph_render.cpp is not built into
-			//	xrRender_R5), and CHudItem::render_item_3d_ui draws through UIRender with a
-			//	world transform, so the projection the initializer swaps in places it on the
-			//	weapon.
-			if (g_hud)
-			{
-				R5_PHASE(R5P_ui3d);
-				if (g_hud->RenderActiveItemUIQuery())
-				{
-					CHudInitializer hud_xform(true);
-					rmNear();
-					g_hud->RenderActiveItemUI();
-					rmNormal();
-				}
-
-				//	The int overload, not the bool one: its switch maps 1 to
-				//	SetHudMode and 2 to SetCamMode
-				//	(CHudInitializer.cpp:CHudInitializer::CHudInitializer(int)),
-				//	and cam-attached UI needs mViewCam/mProjectCam. `2` is an exact
-				//	match for int, so the bool ctor does not steal the call.
-				if (g_hud->RenderCamAttachedUIQuery())
-				{
-					CHudInitializer cam_xform(2);
-					rmNear();
-					g_hud->RenderCamAttachedUI();
-					rmNormal();
-				}
-			}
 
 			//	The rest of R4's post-combine set, in R4's order: the sorted
 			//	list (particles) after the forward elements, RenderLast (rain,
