@@ -155,6 +155,13 @@ public:
 	// silently resolves to the unbound-slot fallback.
 	VkImageView SampledViewOf(VkImage image) const;
 
+	// The view to bind a target through as a STORAGE_IMAGE descriptor: the
+	// target's own level-0, single-level view. A storage image descriptor names
+	// one mip level, and SampledViewOf answers with the whole chain for a
+	// target created with mips. VK_NULL_HANDLE for an image this registry did
+	// not create and for a depth target, which can never be a storage image.
+	VkImageView StorageViewOf(VkImage image) const;
+
 	// How many layers a target's ATTACHMENT view covers: the depth of a
 	// Create3D volume, and 1 for every 2D target and every unknown view.
 	// VK_RenderScope::Set clamps its scope layer count against this, because

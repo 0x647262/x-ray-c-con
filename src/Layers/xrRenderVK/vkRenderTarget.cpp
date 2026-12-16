@@ -1281,6 +1281,20 @@ VkImageView VK_RenderTargets::SampledViewOf(VkImage image) const
 	return (rec != m_records.end()) ? rec->second.sampled_view : it->second;
 }
 
+VkImageView VK_RenderTargets::StorageViewOf(VkImage image) const
+{
+	if (VK_NULL_HANDLE == image)
+		return VK_NULL_HANDLE;
+	xrCriticalSectionGuard guard(m_guard);
+	auto it = m_by_image.find(image);
+	if (it == m_by_image.end())
+		return VK_NULL_HANDLE;
+	//	The map's value is the target's own attachment view: mip 0 only, identity
+	//	swizzle, the view CRT::pRT hands out.
+	auto rec = m_records.find(it->second);
+	return (rec != m_records.end() && !rec->second.depth) ? it->second : VK_NULL_HANDLE;
+}
+
 VkImageViewType VK_RenderTargets::SampledViewTypeOf(VkImage image) const
 {
 	if (VK_NULL_HANDLE == image)
