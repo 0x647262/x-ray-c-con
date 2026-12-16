@@ -12224,7 +12224,7 @@ void CRender::Render()
 		//	after every opaque scene draw that writes the depth the hulls test
 		//	against (flat walk, dynamics, particle G-buffer draws; the verified
 		//	order is render_scene_dynamic ->
-		//	render_scene_particles_gbuffer -> THIS -> scope3dss_tempzb_update
+		//	render_scene_particles_gbuffer -> THIS -> gbuffer_prehud_snapshot
 		//	-> HUD -> lods), still inside the G-buffer scope, strictly BEFORE
 		//	the 3DSS depth snapshot and the HUD pass (the weapon never occludes
 		//	a light) and well before phase_accumulate. SVP/scope frames never
@@ -12238,7 +12238,7 @@ void CRender::Render()
 		//	"after main Part-0 scene draws, before the HUD/secondary scene
 		//	pass". R5's equivalent boundary is here - after
 		//	render_scene_dynamic()/render_scene_particles_gbuffer(), before the HUD
-		//	block below - see CRenderTarget::scope3dss_tempzb_update()'s own
+		//	block below - see CRenderTarget::gbuffer_prehud_snapshot()'s own
 		//	header comment (r5_rendertarget.cpp) for the Vulkan barrier/copy
 		//	mechanics and why the scene's G-buffer scope has to close and
 		//	reopen around it. Gated on scope_3D_fake_enabled exactly as R4

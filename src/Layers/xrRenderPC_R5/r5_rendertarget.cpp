@@ -85,12 +85,6 @@
 #include "../xrRenderVK/vkTexture.h"
 #include "../xrRenderVK/vkLog.h"
 #include "../xrRenderPC_R4/r2_types.h"
-//	R4 on this base dropped the TAA previous-frame copy (the upscaler keeps its own
-//	history), so r2_types.h no longer names it. R5 still creates the target under
-//	the same registry name its Phase 6 history consumers sample.
-#ifndef r2_RT_ssfx_prev_frame
-#define r2_RT_ssfx_prev_frame "$user$ssfx_prev_frame"
-#endif
 #include "r5_fluid.h" // r5_fluid_sim_shutdown() - CRenderTarget::Destroy() below
 //	r5_build_shader_defines (corpus-PS helper needs the same engine define set
 //	every embedded compile in this file already gets) and nothing else - the
@@ -2122,8 +2116,9 @@ BOOL CRenderTarget::Create()
 	rt_tempzb.create("$user$temp_zb", m_width, m_height, D3DFMT_D24S8);
 	//	R4's exact registry aliases/size/format - see rt_ssfx_taa's own header
 	//	comment (r5_rendertarget.h) for the full R4 citation. Unconditional,
-	//	same reasoning as rt_ssfx_volumetric/rt_ssfx_rain.
-	rt_ssfx_taa.create(r5_RT_ssfx_taa, m_width, m_height, D3DFMT_A16B16G16R16F);
+	//	same reasoning as rt_ssfx_volumetric/rt_ssfx_rain. rt_ssfx_taa carries R4's
+	//	TAA data role (r2_RT_ssfx_taa_data).
+	rt_ssfx_taa.create(r2_RT_ssfx_taa_data, m_width, m_height, D3DFMT_A16B16G16R16F);
 	rt_ssfx_accum.create(r2_RT_ssfx_accum, m_width, m_height, D3DFMT_A16B16G16R16F);
 	if (!rt_ssfx_taa || !rt_ssfx_accum)
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: SSFX TAA history/scratch unavailable, phase_ssfx_taa will stay idle");
@@ -2516,12 +2511,11 @@ BOOL CRenderTarget::Create()
 	//	Same size/format as rt_scene, since it is a same-resolution copy of it
 	//	- see rt_prev_color's own comment (r5_rendertarget.h) for why the
 	//	source is rt_scene and not rt_Color. Registry name is R4's OWN
-	//	r2_RT_ssfx_prev_frame ("$user$ssfx_prev_frame", r2_types.h) rather than
+	//	r2_RT_ssfx_taa_pv_frame ("$user$ssfx_taa_pv_frame", r2_types.h) rather than
 	//	an invented one - a corpus shader ported 1 from R4 that samples
-	//	"s_previous_frame"/ "s_ssfx_prev_frame" (blender_smaa.cpp's
-	//	s_previous_depth is a DIFFERENT R4 target, r2_RT_ssfx_prevPos - not
-	//	this one) resolves against this target with zero extra plumbing when
-	//	its wave lands. The WRITE trigger differs from R4's (every real scene
+	//	"s_previous" (blender_smaa.cpp's s_previous_depth is a DIFFERENT R4
+	//	target, r2_RT_ssfx_prevPos - not this one) resolves against this target
+	//	with zero extra plumbing when its wave lands. The WRITE trigger differs from R4's (every real scene
 	//	frame here, TAA-only there - see the header comment) but the registry
 	//	identity does not need to. Created unconditionally, independent of
 	//	m_bloom_ok - if bloom setup fails and rt_scene never comes to exist,
@@ -2529,9 +2523,9 @@ BOOL CRenderTarget::Create()
 	//	from it (SceneComposited() gate), so an rt_prev_color with no source
 	//	just never gets written that session, same "infra with a dormant
 	//	producer" shape rt_MotionVectors already has.
-	rt_prev_color.create(r2_RT_ssfx_prev_frame, m_width, m_height, D3DFMT_A8R8G8B8);
+	rt_prev_color.create(r2_RT_ssfx_taa_pv_frame, m_width, m_height, D3DFMT_A8R8G8B8);
 	if (!rt_prev_color)
-		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: $user$ssfx_prev_frame unavailable, Phase 6 history consumers will read stale/black previous-frame colour");
+		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: $user$ssfx_taa_pv_frame unavailable, Phase 6 history consumers will read stale/black previous-frame colour");
 
 	//	Sun shafts: R4's pair, full resolution and A8R8G8B8 exactly as
 	//	r4_rendertarget.cpp creates them. Their absence costs shafts alone.
@@ -4350,7 +4344,7 @@ BOOL CRenderTarget::luminance_init()
 //
 //	Three properties are load-bearing:
 //	- LAYOUT. VK_RenderScope::End only ends the rendering scope, it transitions
-//	  no attachment (scope3dss_tempzb_update's own note), so this target can
+//	  no attachment (gbuffer_prehud_snapshot's own note), so this target can
 //	  still be COLOR_ATTACHMENT_OPTIMAL from the producer's scope.
 //	  VK_RenderTargets::Transition is therefore asked for the shader-read
 //	  resting layout FIRST: it reads the tracked layout, no-ops when already
@@ -8194,7 +8188,7 @@ static BOOL r5_light_scissor(const Fvector& cVS, float radius, u32 W, u32 H, Ire
 //	is the only way it can become visible again.
 //
 //	WHERE: CRender::Render calls this right after render_scene_particles_gbuffer()
-//	(the last opaque scene draw), before scope3dss_tempzb_update() and the HUD, so
+//	(the last opaque scene draw), before gbuffer_prehud_snapshot() and the HUD, so
 //	the depth the hulls test against holds the whole world and the weapon never
 //	occludes a light. It lives in this file because g_accum_mask, g_lv_geom,
 //	r5_light_volume_xform and r5_accum_set_volume_xform are file-statics.
@@ -14861,7 +14855,7 @@ static void r5_ssfx_copy_blit(STextureList* src)
 //	the End bypasses RCache, so without the dirty flag the next set_RT_apply
 //	early-outs on its unchanged staged bindings, never reopens a scope, and
 //	every following draw is silently dropped as draws_no_scope (see
-//	scope3dss_tempzb_update's own note). CopyColor leaves both targets in
+//	gbuffer_prehud_snapshot's own note). CopyColor leaves both targets in
 //	SHADER_READ_ONLY_OPTIMAL with their records updated, which is the layout
 //	the draw path's next scope switch would have returned them to.
 static BOOL r5_ssfx_copy_direct(const ref_rt& src, const ref_rt& dst)
@@ -18363,7 +18357,7 @@ BOOL CRenderTarget::ssfxtaa_init()
 	g_ssfxtaa_resolve_tex_scene->push_back(std::make_pair(u32(c_cur->samp.index), rt_scene->pTexture));
 	g_ssfxtaa_resolve_tex_smaa->push_back(std::make_pair(u32(c_cur->samp.index), rt_smaa_out->pTexture));
 	g_ssfxtaa_resolve_tex_ppscratch->push_back(std::make_pair(u32(c_cur->samp.index), rt_pp_scratch->pTexture));
-	//	R4's r2_RT_ssfx_prev_frame - R5 reuses the same registry-named
+	//	R4's r2_RT_ssfx_taa_pv_frame - R5 reuses the same registry-named
 	//	buffer, rt_prev_color, for E[1]'s "s_previous" read here. Correct
 	//	only because phase_ssfx_taa now ALSO writes rt_prev_color itself,
 	//	between E[1] and E[2] (see that copy's own
@@ -20112,8 +20106,9 @@ BOOL CRenderTarget::pp_init()
 	}
 
 	//	Both elements read the same three inputs, at their OWN reflected slots.
-	//	s_base0 and s_base1 both resolve to rt_pp: postprocess.s points both at
-	//	$user$albedo, so the mounted body's two reads are two reads of one
+	//	s_base0 and s_base1 both resolve to rt_pp: SSS24's postprocess.s points both
+	//	at $user$scene_final (SSS23: $user$albedo) - neither name is looked up here,
+	//	this list binds rt_pp explicitly - so the mounted body's two reads are two reads of one
 	//	target (the duality offset between them is in the tc, not the source).
 	//	s_base1 is bind-if-present for the same reason every other optional
 	//	slot in this file is - DXC reflection only keeps names a body actually
@@ -20998,7 +20993,7 @@ void CRenderTarget::phase_rain()
 //	sample or transfer is ordered against this one through that chain, without
 //	each caller having to know which. Naming the same layout on the way out is
 //	what keeps the VK_RenderTargets record truthful without these calls
-//	updating it, the identical contract scope3dss_tempzb_update's destination
+//	updating it, the identical contract gbuffer_prehud_snapshot's destination
 //	side relies on.
 static r5_blit_side r5_rest_side(VkImage image, u32 w, u32 h)
 {
