@@ -1412,6 +1412,17 @@ public:
 };
 #endif
 
+#if !defined(USE_VK)
+//	Accepts and ignores any arguments; stands in for a VK-only command on other renderers.
+class CCC_VkOnlyInert : public IConsole_Command
+{
+public:
+	CCC_VkOnlyInert(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR) {}
+	virtual void Status(TStatus& S) { xr_strcpy(S, "off"); }
+};
+#endif
+
 #if defined(USE_VK)
 class CCC_R5_Sentinels : public IConsole_Command
 {
@@ -2604,6 +2615,12 @@ void xrRender_initconsole()
 	CMD1(CCC_R5_Sentinels, "r5_sentinels"); // r5-only: dump the Phase 0 failure-sentinel + validation counters on demand
 	CMD1(CCC_VK_Stats, "vk_stats"); // r5-only: one-second Vulkan draw/CPU/pipeline/ring performance window
 	CMD1(CCC_VK_Residency, "vk_residency"); // r5-only: RES-01 manual mip-residency demotion/promotion proof
+#else
+	//	Inert here: the VK-only monitors below are persisted by R5 (vk_stats on) and
+	//	an R4 session sharing user.ltx would otherwise print "Unknown command" on
+	//	every launch and drop the line on save.
+	CMD1(CCC_VkOnlyInert, "vk_stats");
+	CMD1(CCC_VkOnlyInert, "vk_residency");
 #endif
 #if RENDER == R_R4 || RENDER == R_R5
 	//	Extra-heavy -dxdebug probes (RenderDebug::VerboseEnabled); never persisted.
