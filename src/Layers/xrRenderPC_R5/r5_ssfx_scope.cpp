@@ -101,9 +101,11 @@ public:
 			C.r_dx10Texture("s_heat", r2_RT_heat);
 			C.r_dx10Texture("s_data_prev", r2_RT_upscaled_data_pv);
 			C.r_dx10Texture("s_mv", r2_RT_ssfx_motion_vectors);
-			// s_fullres_hud (R4: the HUD depth redrawn without jitter) is left unbound on purpose:
-			// it reads transparent black, so the shader's HQ-HUD branch (z > 0.05) is never taken
-			// and the blend stays valid. Costs one "declared but unbound" log line.
+			// s_fullres_hud: the HUD redrawn without jitter into rt_ssfx_taa
+			// (CRenderTarget::phase_ssfx_hudfull), any texel with z > 0.05 replaces the position
+			// with the HUD's own. Only valid after that pass wrote this frame: refresh_pos_heat
+			// never runs this element otherwise.
+			C.r_dx10Texture("s_fullres_hud", r2_RT_ssfx_taa_data);
 			C.r_dx10Sampler("smp_base");
 			C.r_dx10Sampler("smp_nofilter");
 			C.r_dx10Sampler("smp_rtlinear");
@@ -253,8 +255,10 @@ void copy_target(VkCommandBuffer cmd, scope_target_id id, const ref_rt& src)
 // scope: the temporal pass when it can run, else plain copies of rt_Position/rt_Heat. The
 // temporal pass blends the MAIN camera's frames: never on an SVP frame (scope camera, the copies
 // serve it), and once per main frame (a second caller in the same frame keeps the first one's
-// result instead of blending the same frame twice). Invalidates the staged render targets.
-void refresh_pos_heat(CRenderTarget* T, VkCommandBuffer cmd)
+// result instead of blending the same frame twice). It also needs this frame's HUD pass
+// (hudfull_valid): without it s_fullres_hud holds TAA data, whose z passes the HUD test almost
+// everywhere. Invalidates the staged render targets.
+void refresh_pos_heat(CRenderTarget* T, VkCommandBuffer cmd, bool hudfull_valid)
 {
 	if (g_upscale_ok && !geom_ensure())
 	{
@@ -265,7 +269,7 @@ void refresh_pos_heat(CRenderTarget* T, VkCommandBuffer cmd)
 
 	const bool svp = Device.m_SecondViewport.IsSVPFrame();
 	const bool blended_already = g_upscale_ok && !svp && g_last_run_seq == g_main_seq;
-	const bool run = g_upscale_ok && !svp && !blended_already;
+	const bool run = g_upscale_ok && hudfull_valid && !svp && !blended_already;
 	// Cold start: the passes did not run on the previous main frame (first frame, or scoped in
 	// again after an idle gap), so the history is stale or empty. The copies seed it.
 	const bool cold = run && (g_last_run_seq == u32(-1) || g_main_seq - g_last_run_seq > 1);
@@ -394,7 +398,7 @@ void r5_ssfx_scope_prime()
 	RCache.invalidate_RT();
 }
 
-void r5_ssfx_scope_prepare()
+void r5_ssfx_scope_prepare(bool hudfull_valid)
 {
 	if (!g_rt[TGT_SCENE_FINAL] || !FrameLoopVK.m_frame_valid)
 		return;
@@ -412,17 +416,17 @@ void r5_ssfx_scope_prepare()
 
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
 	copy_target(cmd, TGT_SCENE_FINAL, T->rt_scene);
-	refresh_pos_heat(T, cmd);
+	refresh_pos_heat(T, cmd, hudfull_valid);
 }
 
-void r5_ssfx_upscale_frame()
+void r5_ssfx_upscale_frame(bool hudfull_valid)
 {
 	if (!g_per_frame || !FrameLoopVK.m_frame_valid)
 		return;
 	CRenderTarget* const T = RImplementation.Target;
 	if (!T || !T->Valid() || !T->rt_Position || !T->rt_Heat || !r5_rt_close_scope())
 		return;
-	refresh_pos_heat(T, FrameLoopVK.current().cmd);
+	refresh_pos_heat(T, FrameLoopVK.current().cmd, hudfull_valid);
 }
 
 CRT* r5_ssfx_upscaled_pos()

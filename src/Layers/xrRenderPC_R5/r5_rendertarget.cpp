@@ -2151,6 +2151,16 @@ BOOL CRenderTarget::Create()
 	//	3DSS: R4's own literal - no r2_RT_constant exists for it
 	//	(r4_rendertarget.cpp uses the string directly too).
 	rt_tempzb.create("$user$temp_zb", m_width, m_height, D3DFMT_D24S8);
+	//	R4's "$user$3dssmask" (r4_rendertarget.cpp, L8). Only the SSS 3DSS gap fix
+	//	reads it, so it exists only when the install ships both fix shaders.
+	//	Created here, outside BeginFrame, like every other target.
+	if (RImplementation.o.ssfx_core)
+	{
+		string_path fn;
+		if (FS.exist(fn, "$game_shaders$", "r3\\ssfx_3dss_mask", ".s") &&
+		    FS.exist(fn, "$game_shaders$", "r3\\ssfx_3dss_border", ".s"))
+			rt_ssfx_3dssmask.create("$user$3dssmask", m_width, m_height, D3DFMT_L8);
+	}
 	//	R4's exact registry aliases/size/format - see rt_ssfx_taa's own header
 	//	comment (r5_rendertarget.h) for the full R4 citation. Unconditional,
 	//	same reasoning as rt_ssfx_volumetric/rt_ssfx_rain. rt_ssfx_taa carries R4's
@@ -2781,10 +2791,12 @@ BOOL CRenderTarget::gbuffer_prehud_snapshot(BOOL do_depth)
 			VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
 
 		//	rt_tempzb: rests at SHADER_READ_ONLY_OPTIMAL both before and after - it
-		//	is NEVER bound as an attachment through the normal scope machinery,
-		//	only copied into (here) and sampled (models_scope_zwrite.s's "s_base"),
-		//	so its resting layout never changes and its VK_RenderTargets record
-		//	stays truthful without this call updating it. Real prior-frame hazard,
+		//	is copied into (here) and sampled (models_scope_zwrite.s's "s_base"),
+		//	so its VK_RenderTargets record stays truthful without this call
+		//	updating it. Under o.ssfx_core the post-combine HUD pass
+		//	(phase_ssfx_hudfull) also attaches it as a depth target, but only after
+		//	this point in the frame, and the next scope switch returns it to
+		//	SHADER_READ_ONLY_OPTIMAL before the frame ends. Real prior-frame hazard,
 		//	not a discard: last frame's zwrite/ reticle draws sampled it, so the
 		//	barrier below waits on that fragment-shader read before the transfer
 		//	write, exactly as a persisting, every-frame-resampled target requires.
@@ -2927,6 +2939,12 @@ void CRenderTarget::Destroy()
 	rt_ScopeRT.destroy();
 	rt_Distort.destroy();
 	rt_Depth.destroy();
+	//	The fix shaders bind the mask target by name: they go first.
+	s_ssfx_3dss_mask.destroy();
+	s_ssfx_3dss_edge.destroy();
+	m_ssfx_3dss_fix_tried = FALSE;
+	m_ssfx_3dss_fix_ready = FALSE;
+	rt_ssfx_3dssmask.destroy();
 	rt_tempzb.destroy();
 	rt_MotionVectors.destroy();
 	rt_ssfx_taa.destroy();
@@ -15174,7 +15192,7 @@ void CRenderTarget::phase_ssfx_upscale_pos()
 {
 	if (!RImplementation.o.ssfx_core || !Valid())
 		return;
-	r5_ssfx_upscale_frame();
+	r5_ssfx_upscale_frame(m_hudfull_done != FALSE);
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -15211,6 +15229,12 @@ void CRenderTarget::phase_3DSSReticle()
 	//	case; a queued reticle retains the exact five steps and order.
 	if (RImplementation.m_scope_reticle.empty())
 		return;
+
+	if (RImplementation.o.ssfx_core)
+	{
+		phase_3DSSReticle_sss();
+		return;
+	}
 
 	//	Step 1: Position -> rt_vol_spot ("$user$generic2"). Same shared
 	//	fullscreen-copy infrastructure ssfx_prevpos_update() already established
@@ -15249,13 +15273,6 @@ void CRenderTarget::phase_3DSSReticle()
 	//	(rt_Generic_0 has moved on since the composite-time copy too).
 	ssfx_generic_temp_update();
 
-	//	Step 2b (SSS24): refresh $user$scene_final / $user$upscaled_pos / $user$upscaled_heat,
-	//	the inputs of models_scope_reticle*.s (s_prev_frame, s_position, s_heat). Copies, not
-	//	aliases: step 3 attaches rt_scene and rt_Position to the same draw. Closes the open
-	//	scope and invalidates the staged targets, which step 3 re-stages. A no-op when the
-	//	module is gated off (no 3DSS scope shaders installed), costing nothing outside a scope.
-	r5_ssfx_scope_prepare();
-
 	//	Step 3: Generic0 + Position + base depth.
 	r5_set_dual_RT(rt_scene->pRT, rt_Position->pRT, rt_Depth->pZRT);
 
@@ -15266,6 +15283,152 @@ void CRenderTarget::phase_3DSSReticle()
 
 	//	Step 5: strict back-to-front drain under HUD projection.
 	RImplementation.render_ScopeSorted();
+}
+
+//	Resolves the two 3DSS gap-fix materials (R4: s_ssfx_3dss_mask.create("ssfx_3dss_mask"),
+//	s_ssfx_3dss_edge.create("ssfx_3dss_border")). Same two-probe shape as
+//	ssfxwater_final_init: the .s must be on disk AND its name in the loaded script
+//	library, because CResourceManager::Create substitutes stub_default for an unknown
+//	name and the scope would silently be masked with the stub.
+BOOL CRenderTarget::ssfx_3dss_fix_init()
+{
+	if (!rt_ssfx_3dssmask || !rt_ssfx_3dssmask->pRT)
+		return FALSE;
+
+	auto resolve = [](ref_shader& out, LPCSTR name, LPCSTR file) -> BOOL
+	{
+		string_path fn;
+		if (!FS.exist(fn, "$game_shaders$", file, ".s"))
+		{
+			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+			    "VK 3dss fix: %s.s not in this install, the scope gap fix stays off", file);
+			return FALSE;
+		}
+		if (!DEV->_lua_HasShader(name))
+		{
+			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+			    "VK 3dss fix: %s.s present but '%s' is not in the shader script library (script failed to load), "
+			    "the scope gap fix stays off", file, name);
+			return FALSE;
+		}
+		out.create(name);
+		if (!out._get() || !out->E[0]._get() || out->E[0]->passes.empty())
+		{
+			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+			    "VK 3dss fix: '%s' shader resolved no usable element, the scope gap fix stays off", name);
+			out.destroy();
+			return FALSE;
+		}
+		return TRUE;
+	};
+	if (!resolve(s_ssfx_3dss_mask, "ssfx_3dss_mask", "r3\\ssfx_3dss_mask") ||
+	    !resolve(s_ssfx_3dss_edge, "ssfx_3dss_border", "r3\\ssfx_3dss_border"))
+	{
+		s_ssfx_3dss_mask.destroy();
+		s_ssfx_3dss_edge.destroy();
+		return FALSE;
+	}
+	VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK 3dss fix: ready");
+	return TRUE;
+}
+
+//	R4's SSFX_FULLRES_STENCIL block (r4_rendertarget_phase_combine.cpp, o.ssfx_core, every
+//	frame, right after TAA): "Full res HUD stencil & Depth without jitter". rt_ssfx_taa
+//	(R4's rt_ssfx_taa_data, "Repurpose the 16b TAA data buffer") is cleared to 0 and
+//	rt_tempzb to depth 1, then the HUD geometry's G-buffer output is redrawn into them
+//	without jitter and, with 3DSS on, the reticle meshes' silhouette under the mask shader.
+//	The upscaled-position pass reads the colour as s_fullres_hud (z > 0.05 = HUD pixel,
+//	position and depth replaced with the HUD's own); the 3DSS reticle and afterupscaling
+//	draws depth-test against the depth. TAA has already consumed rt_ssfx_taa this frame
+//	(E[1] reads it before this runs); only next frame's E[0] history read sees this pass's
+//	output instead of the TAA copy, which is R4's own behaviour.
+//	The scope is opened here with both clears even when nothing is queued - the target must
+//	be defined for the passes below.
+BOOL CRenderTarget::phase_ssfx_hudfull()
+{
+	m_hudfull_done = FALSE;
+	if (!Valid() || !rt_ssfx_taa || !rt_ssfx_taa->pRT || !rt_tempzb || !rt_tempzb->pZRT ||
+	    !FrameLoopVK.m_frame_valid)
+		return FALSE;
+
+	//	The silhouette draw needs the fix materials; resolve them only once a reticle is
+	//	actually queued so a scopeless session never compiles them.
+	if (scope_3D_fake_enabled && !RImplementation.m_scope_reticle.empty())
+		ssfx_3dss_fix_ensure();
+
+	r5_set_single_RT(rt_ssfx_taa->pRT, rt_tempzb->pZRT);
+	RenderScopeVK.ClearNextOpen("ssfx hudfull", 0.f);
+	RenderScopeVK.ClearDepthNextOpen("ssfx hudfull", 1.f);
+	RCache.set_RT_apply();
+	RImplementation.render_hudfull(scope_3D_fake_enabled != FALSE);
+	m_hudfull_done = TRUE;
+	return TRUE;
+}
+
+BOOL CRenderTarget::ssfx_3dss_fix_ensure()
+{
+	if (!rt_ssfx_3dssmask)
+		return FALSE;
+	if (!m_ssfx_3dss_fix_tried)
+	{
+		m_ssfx_3dss_fix_tried = TRUE;
+		m_ssfx_3dss_fix_ready = ssfx_3dss_fix_init();
+	}
+	return m_ssfx_3dss_fix_ready;
+}
+
+//	R4's body of phase_3DSSReticle under o.ssfx_core, with the "Fix gap" block that wraps it
+//	(r4_rendertarget_phase_combine.cpp), gated on a reticle being queued (R4's
+//	!mapScopeHUDFix.empty(); the two lists are filled together):
+//	  1. scope mask: rt_ssfx_3dssmask cleared to 0, the reticle meshes drawn under the mask
+//	     shader depth-tested against rt_tempzb (the HUD depth, so a HUD part in front of the
+//	     lens leaves its pixels out of the mask);
+//	  2. border fix: the same meshes scaled 1.1x drawn into the scene under the border shader,
+//	     which fills only the ring around the mask;
+//	  3. the reticle itself: $user$scene_final refreshed from the scene (so the lens samples the
+//	     scene as it was before the lens is drawn, gap fix included), then the strict-sorted
+//	     reticle entries drawn into the scene with rt_tempzb as depth - single colour target, no
+//	     rt_Position write and no generic2/generic_temp copies, as R4.
+//	When the HUD pass did not run, the gap fix is skipped and the reticle takes the scene's own
+//	depth, the nearest valid buffer.
+void CRenderTarget::phase_3DSSReticle_sss()
+{
+	if (m_hudfull_done && rt_tempzb && rt_tempzb->pZRT && ssfx_3dss_fix_ensure())
+	{
+		r5_set_single_RT(rt_ssfx_3dssmask->pRT, rt_tempzb->pZRT);
+		RenderScopeVK.ClearNextOpen("3dss scope mask", 0.f);
+		RCache.set_RT_apply();
+		RImplementation.render_scope_fix(0);
+
+		r5_set_single_RT(rt_scene->pRT, nullptr);
+		RCache.set_RT_apply();
+		RImplementation.render_scope_fix(1);
+	}
+
+	r5_ssfx_scope_prepare(m_hudfull_done != FALSE);
+
+	r5_set_single_RT(rt_scene->pRT, m_hudfull_done ? rt_tempzb->pZRT : rt_Depth->pZRT);
+	RCache.set_CullMode(CULL_CCW);
+	RCache.set_Stencil(FALSE);
+	RCache.set_ColorWriteEnable();
+	RImplementation.render_ScopeSorted();
+}
+
+//	R4's "Render stuff after upscaling" block: the afterupscaling(true) entries drawn into the
+//	TAA-resolved scene (rt_scene: the pp chain has not started) with rt_tempzb as depth, so
+//	they sit behind the HUD parts the HUD pass drew. rt_tempzb is attached as a depth target
+//	by the HUD pass, the gap fix and this draw; the next scope switch (the pp chain's first
+//	pass) hands it back to its sampled resting layout, which gbuffer_prehud_snapshot's
+//	barrier next frame and the 3DSS lens shaders rely on.
+void CRenderTarget::phase_ssfx_afterupscaling()
+{
+	if (!Valid() || !rt_scene || RImplementation.m_after_upscaling.empty())
+		return;
+	ID3DDepthStencilView* zb = (m_hudfull_done && rt_tempzb && rt_tempzb->pZRT)
+	    ? rt_tempzb->pZRT
+	    : (rt_Depth ? rt_Depth->pZRT : nullptr);
+	r5_set_single_RT(rt_scene->pRT, zb);
+	RImplementation.render_afterupscaling();
 }
 
 //	Binds $user$ssfx_pos_special (SSS24 special-position buffer, r5_ssfx_special_pos.h) on a

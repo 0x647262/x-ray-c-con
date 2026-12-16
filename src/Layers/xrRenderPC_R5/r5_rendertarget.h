@@ -241,6 +241,40 @@ public:
 	//	scope_3D_fake_enabled at CREATE time: a console toggle mid-level must
 	//	not need a vid_restart to take effect.
 	ref_rt rt_tempzb;
+	//	R4's "$user$3dssmask" (r4_rendertarget.cpp, L8): the scope silhouette the
+	//	3DSS border shader reads to draw the ring around the lens. Created only
+	//	under o.ssfx_core when the install ships both fix shaders; null otherwise.
+	ref_rt rt_ssfx_3dssmask;
+	//	R4's s_ssfx_3dss_mask / s_ssfx_3dss_edge ("ssfx_3dss_mask",
+	//	"ssfx_3dss_border"): mask-only and border draws of the reticle meshes
+	//	(CRender::render_scope_fix). Resolved lazily on the first scope frame
+	//	for the reason s_ssfx_water is (constant-setup list registered after
+	//	Create()), and guarded on BOTH the .s file and the loaded script
+	//	library for the same stub_default-substitution reason. A failed resolve
+	//	latches and leaves both null: the reticle then draws without the gap
+	//	fix.
+	ref_shader s_ssfx_3dss_mask;
+	ref_shader s_ssfx_3dss_edge;
+	BOOL ssfx_3dss_fix_init();
+	//	Resolves once (latched) and reports whether both materials are usable.
+	BOOL ssfx_3dss_fix_ensure();
+	BOOL m_ssfx_3dss_fix_tried = FALSE;
+	BOOL m_ssfx_3dss_fix_ready = FALSE;
+	//	TRUE when this frame's phase_ssfx_hudfull cleared and filled rt_ssfx_taa
+	//	and rt_tempzb. The upscaled-position pass only samples rt_ssfx_taa as
+	//	s_fullres_hud (any value with z > 0.05 replaces the position) while this
+	//	holds, and the reticle/afterupscaling draws depth-test against rt_tempzb
+	//	only while it holds. Reset at the start of the pass.
+	BOOL m_hudfull_done = FALSE;
+	//	R4's SSFX_FULLRES_STENCIL block (o.ssfx_core, every frame, after TAA):
+	//	clears rt_ssfx_taa to 0 and rt_tempzb to 1, then draws the un-jittered HUD
+	//	(CRender::render_hudfull) and the scope mesh silhouette into them. Returns
+	//	m_hudfull_done.
+	BOOL phase_ssfx_hudfull();
+	//	R4's "Render stuff after upscaling" block: the afterupscaling(true)
+	//	entries into rt_scene with the HUD depth (the base depth when the HUD
+	//	pass could not run).
+	void phase_ssfx_afterupscaling();
 
 	//	R4's registry aliases/size/format (r2_types.h: rt_ssfx_taa is registered as
 	//	r2_RT_ssfx_taa_data = "$user$ssfx_rt_ssfx_taa_data" and rt_prev_color as
@@ -1656,9 +1690,14 @@ public:
 	//	Vulkan barrier/copy shape. Returns TRUE when the Position snapshot was taken.
 	BOOL gbuffer_prehud_snapshot(BOOL do_depth);
 	//	3DSS (3D Shader Scopes) reticle phase - R4's phase_3DSSReticle. Called
-	//	once per frame from the r5.cpp call site, between
-	//	phase_ssfx_motion_blur and phase_pp_chain - R4's own slot.
+	//	once per frame from the r5.cpp call site: vanilla path, between
+	//	phase_ssfx_motion_blur and phase_pp_chain; o.ssfx_core path, after the
+	//	HUD pass and the upscaled-position pass (R4's two bodies: the vanilla one
+	//	draws into the scene with the base depth, the SSS one runs the mask/
+	//	border gap fix first and draws into the scene with rt_tempzb).
 	void phase_3DSSReticle();
+	//	The o.ssfx_core body of phase_3DSSReticle.
+	void phase_3DSSReticle_sss();
 private:
 	//	SSFX IL's corpus stage (r3\ssfx_il.ps, r3\ ssfx_il_blur.ps) - own
 	//	targets (rt_ssfx_il/rt_ssfx_temp2), shares

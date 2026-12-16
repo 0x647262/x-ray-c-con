@@ -8835,6 +8835,105 @@ void CRender::render_ScopeSorted()
 }
 
 //	--------------------------------------------------------------------------
+//	R4's r_dsgraph_render_hudfull (o.ssfx_core): the ordinary HUD geometry the
+//	G-buffer HUD draw already drew, redrawn without jitter so the upscaled
+//	position pass has a jitter-free HUD depth. Same element, same transform,
+//	element 0 only as R4 (the queue holds one entry per visual, not per pass).
+//	R4 does not call apply_object/apply_lmaterial here; they are kept because
+//	every R5 element draw stages them, and the constants they set are the same
+//	ones the original HUD draw used.
+void CRender::render_hudfull(bool scope_fix)
+{
+	if (!m_hud_mask.empty())
+	{
+		std::sort(m_hud_mask.begin(), m_hud_mask.end(),
+		          [](const ScopeLenseEntry& a, const ScopeLenseEntry& b) { return a.key < b.key; });
+		CHudInitializer hud_xform(true);
+		rmNear();
+		for (const ScopeLenseEntry& s : m_hud_mask)
+		{
+			RCache.set_xform_world(s.xform);
+			RCache.set_Element(s.e);
+			apply_object(s.robj);
+			apply_lmaterial();
+			//	No jitter here: R4's own override.
+			RCache.set_c("ssfx_jitter", 0.f, 0.f, 0.f, 0.f);
+			s.v->Render(calcLOD(s.ssa, s.v->vis.sphere.R));
+		}
+		rmNormal();
+		RCache.set_xform_world(Fidentity);
+	}
+	m_hud_mask.clear();
+
+	if (scope_fix)
+		render_scope_fix(0);
+}
+
+//	R4's r_dsgraph_render_ScopeSorted_fix: the reticle entries redrawn with the
+//	SSFX 3DSS mask shader (phase 0: depth-tested silhouette of the scope mesh)
+//	or border shader (phase 1: the same mesh scaled 1.1x about its box centre,
+//	drawing only the ring around the silhouette). The element is the shader's
+//	E[0], bound the way the other global material overrides are
+//	(render_scene_water). R4 queues these entries without a field of view, so
+//	none is applied; the caller has staged the target and depth.
+void CRender::render_scope_fix(int phase)
+{
+	if (m_scope_reticle.empty() || !Target)
+		return;
+	ref_shader& shader = (0 == phase) ? Target->s_ssfx_3dss_mask : Target->s_ssfx_3dss_edge;
+	if (!shader._get() || !shader->E[0]._get())
+		return;
+	ShaderElement* e = &*shader->E[0];
+
+	CHudInitializer hud_xform(true);
+	rmNear();
+	for (const ScopeLenseEntry& s : m_scope_reticle)
+	{
+		Fvector center;
+		center.set(0.f, 0.f, 0.f);
+		float scale = 1.f;
+		if (0 != phase)
+		{
+			s.v->vis.box.getcenter(center);
+			scale = 1.1f;
+		}
+		RCache.set_xform_world(s.xform);
+		RCache.set_Element(e);
+		apply_object(s.robj);
+		apply_lmaterial();
+		RCache.set_c("m_center", center.x, center.y, center.z, scale);
+		s.v->Render(calcLOD(s.ssa, s.v->vis.sphere.R));
+	}
+	rmNormal();
+	RCache.set_xform_world(Fidentity);
+}
+
+//	R4's r_dsgraph_render_afterupscaling (o.ssfx_core): the afterupscaling(true)
+//	entries under HUD projection, without jitter, after TAA - so they land on
+//	the resolved scene instead of being smeared by the temporal blend. Element
+//	0 only, as R4.
+void CRender::render_afterupscaling()
+{
+	if (m_after_upscaling.empty())
+		return;
+	CHudInitializer hud_xform(true);
+	rmNear();
+	for (const ScopeLenseEntry& s : m_after_upscaling)
+	{
+		RCache.set_xform_world(s.xform);
+		RCache.set_Element(s.e);
+		apply_object(s.robj);
+		apply_lmaterial();
+		RCache.set_c("ssfx_jitter", 0.f, 0.f, 0.f, 0.f);
+		r5_vk_demand_touch_element0(s.e, s.ssa, r5_vk_demand_flags_for(s.v, s.e) | vkDemandHUD, EVkDemandPath::Forward);
+		s.v->Render(calcLOD(s.ssa, s.v->vis.sphere.R));
+	}
+	rmNormal();
+	RCache.set_xform_world(Fidentity);
+	m_after_upscaling.clear();
+}
+
+//	--------------------------------------------------------------------------
 //	Scope/shader output-layout guard, the named recurring class on this
 //	project: an element whose pixel shader declares more SV_Target outputs than
 //	the open render scope has attachments silently drops the extras
@@ -9027,6 +9126,8 @@ void CRender::render_scene_flat()
 	m_scope_back.clear();
 	m_scope_zwrite.clear();
 	m_scope_reticle.clear();
+	m_hud_mask.clear();
+	m_after_upscaling.clear();
 	//	Explicit rebind here, where R4's equivalent scene pass has none - R4's
 	//	dsgraph draw relies on RCache's own SetCacheXform cache instead. Not a
 	//	divergence in VALUE: nothing writes Device.mView between device.cpp's
@@ -11701,6 +11802,17 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 			if (Ed && Ed->flags.bDistort)
 				m_distort.push_back({V, Ed, *xform, m_in_hud, val_pObject, TRUE, distSQ, val_fCustomFOV});
 		}
+		//	afterupscaling(true) shaders (SSS24 reflex reticles, PDA overlay), R4's
+		//	r__dsgraph_build.cpp arm: past the lens switch and the distortion push,
+		//	before the emissive/HUD/priority routing, and it returns. Under
+		//	o.ssfx_core the entry is drawn once, after TAA, by
+		//	CRenderTarget::phase_ssfx_afterupscaling; without it R4 never drains
+		//	the queue, so the ordinary routing below keeps drawing the element.
+		if (!smap && !m_particles_draining && o.ssfx_core && E && E->flags.afterUpscaling)
+		{
+			m_after_upscaling.push_back({V, E, *xform, val_pObject, EPS, ssa, false});
+			return;
+		}
 		//	Self-illumination, same contract as the static walk: the selected
 		//	element's flag selects, E[4] renders, the visual keeps drawing
 		//	normally.
@@ -11860,6 +11972,12 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 			}
 			else
 			{
+				//	R4's HUDMask (r__dsgraph_build.cpp, `#if RENDER==R_R4`, filed with
+				//	mapHUD for non-cam-attached HUD geometry; custom-FOV attachments
+				//	leave through mapCustomFOV before this arm): the same entry is
+				//	redrawn without jitter by the full-resolution HUD pass.
+				if (o.ssfx_core && m_in_hud && val_fCustomFOV == 0.f)
+					m_hud_mask.push_back({V, E, *xform, val_pObject, distSQ, ssa, false});
 				//	FUNCTIONAL PARITY fix (Sol finding 6): R4's plain mapHUD.
 				//	emplace_back(distSQ,...) arm - the SAME container the
 				//	type-1 back-lens arm above shares as mapHUD's EPS-keyed
@@ -13452,14 +13570,18 @@ void CRender::Render()
 			if (ssfx_prevpos_required)
 				Target->ssfx_prevpos_update();
 
-			//	Upscaled position/heat for 3DSS, night vision, heat vision and
-			//	fake scope, then the 3DSS reticle, in R4's order. Counted in the
-			//	3DSS census slot.
+			//	R4's order for the rest of the SSS block, counted in the 3DSS
+			//	census slot: the full-resolution HUD pass (rt_ssfx_taa +
+			//	rt_tempzb), the upscaled position/heat the pp chain's night/heat
+			//	vision and fake scope sample, the 3DSS gap fix + reticle, and the
+			//	afterupscaling(true) entries drawn on the resolved scene.
 			{
 				R5_PHASE(R5P_3dss_reticle);
+				Target->phase_ssfx_hudfull();
 				Target->phase_ssfx_upscale_pos();
 				if (scope_3D_fake_enabled)
 					Target->phase_3DSSReticle();
+				Target->phase_ssfx_afterupscaling();
 			}
 			//	Foundation task: R4 runs seven separate phase functions in this
 			//	slot; collapsing them into ONE call site here is what lets..07 each

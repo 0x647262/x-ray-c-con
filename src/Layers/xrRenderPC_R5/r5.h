@@ -2499,6 +2499,20 @@ public:
 	//	by phase_3DSSReticle, between motion blur and the blur-pyramid
 	//	rebuild.
 	xr_vector<ScopeLenseEntry> m_scope_reticle;
+	//	o.ssfx_core only. R4's HUDMask: the ordinary opaque HUD geometry
+	//	add_Dynamic's final arm draws into the G-buffer (not cam-attached, not
+	//	a custom-FOV attachment, not a lens), collected a second time so the
+	//	post-TAA full-resolution HUD pass (CRenderTarget::phase_ssfx_hudfull)
+	//	can redraw it without jitter into rt_ssfx_taa + rt_tempzb. Ascending
+	//	key = distSQ, as R4's mapDSGraphItems sort; cleared by render_hudfull and
+	//	again with the other walk lists.
+	xr_vector<ScopeLenseEntry> m_hud_mask;
+	//	o.ssfx_core only. R4's RGraph.afterUpscaling: dynamic visuals whose
+	//	selected element carries afterupscaling(true) (reflex reticles, PDA
+	//	overlay). They are not drawn by the G-buffer or forward passes;
+	//	CRenderTarget::phase_ssfx_afterupscaling draws them after TAA, without
+	//	jitter, into the scene with the HUD depth. key is EPS (R4 sorts them by it).
+	xr_vector<ScopeLenseEntry> m_after_upscaling;
 	//	Water draws skipped in the forward pass while ps_r_vkwater_skip is
 	//	set. Counted separately from every disposition so the scene report's
 	//	accounting stays closing; reported on the forward line.
@@ -3447,6 +3461,19 @@ public:
 	//	R4's render_Reticle()/scope-sorted drain. Called from
 	//	CRenderTarget::phase_3DSSReticle(), R4's own call shape.
 	void render_ScopeSorted();
+	//	R4's r_dsgraph_render_hudfull: m_hud_mask under HUD projection with
+	//	ssfx_jitter zeroed, then (scope_fix) the 3DSS mask-only draw of the
+	//	reticle entries. The caller has bound rt_ssfx_taa + rt_tempzb.
+	void render_hudfull(bool scope_fix);
+	//	R4's r_dsgraph_render_ScopeSorted_fix: the queued reticle entries redrawn
+	//	with the SSFX 3DSS mask shader (phase 0, depth-tested scope silhouette) or
+	//	the border shader (phase 1, the same mesh scaled 1.1x about its box
+	//	centre).
+	void render_scope_fix(int phase);
+	//	R4's r_dsgraph_render_afterupscaling: m_after_upscaling under HUD
+	//	projection with ssfx_jitter zeroed. The caller has bound the scene and
+	//	a depth buffer.
+	void render_afterupscaling();
 	//	Hierarchical occlusion map. Self-contained: it reads level.hom into its
 	//	own CDB tree and software-rasterizes the occluders, with no dependency on
 	//	the sector/portal data R5 does not load. This is what answers "slow even
