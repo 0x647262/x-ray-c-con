@@ -648,6 +648,47 @@ void RunLiveCases(Checker& c, const DxcShared* dxc)
             }
         }
     }
+
+    // zero-fill must leave an interpolated input alone: EvaluateAttributeCentroid/Snapped compile to OpExtInst
+    // InterpolateAt*, whose interpolant has to stay an Input variable (VUID-StandaloneSpirv-OpExtInst-04672); a Private
+    // rewrite would make the module invalid. The plainly loaded TEXCOORD1 next to it is still rewritten.
+    {
+        const DefineList none;
+        std::vector<uint8_t> evSpv, vsNoneSpv;
+        std::string e1, e2;
+        const bool okEv = worker.Compile(vfs, "fill_eval.ps",
+            "struct P { float4 a : TEXCOORD0; float4 b : TEXCOORD1; float4 c : TEXCOORD2; };\n"
+            "float4 main(P I) : SV_Target { return EvaluateAttributeCentroid(I.a) + I.b + "
+            "EvaluateAttributeSnapped(I.c, int2(1, 1)); }\n",
+            "ps_5_0", none, 1, evSpv, e1) == DxcWorker::COMPILED;
+        const bool okVs = worker.Compile(vfs, "fill_eval.vs",
+            "float4 main(float4 p : POSITION) : SV_Position { return p; }\n", "vs_5_0", none, 1, vsNoneSpv, e2) ==
+            DxcWorker::COMPILED;
+        c.expect(okEv && okVs, std::string("live: interpolant zero-fill shaders compile") + (okEv && okVs ? "" : ": " + e1));
+        if (okEv && okVs)
+        {
+            const u32* ps = reinterpret_cast<const u32*>(evSpv.data());
+            const size_t psN = evSpv.size() / 4;
+            const u32 cand = r5_spirv_fragment_fill_candidates(ps, psN);
+            c.expect(cand == 2, "zero-fill: InterpolateAt* inputs (locations 0, 2) are not candidates, the loaded one is");
+
+            xr_vector<u32> patched;
+            const bool rewrote = r5_spirv_zero_fill_inputs(ps, psN, cand, patched);
+            c.expect(rewrote, "zero-fill: the loaded input beside the interpolants is rewritten");
+            if (rewrote)
+            {
+                std::vector<uint8_t> bytes(patched.size() * sizeof(u32));
+                memcpy(bytes.data(), patched.data(), bytes.size());
+                StageInfo info;
+                std::string err3;
+                const bool reflected = ReflectSpirv(bytes, R5_VK_STAGE_PIXEL, info, err3);
+                bool keptInputs = reflected && info.inputs.size() == 2;
+                for (const IoVar& in : info.inputs)
+                    keptInputs = keptInputs && (in.location == 0 || in.location == 2);
+                c.expect(keptInputs, "zero-fill: the interpolants stay Input variables, the loaded one is gone");
+            }
+        }
+    }
 }
 
 } // namespace

@@ -13,18 +13,15 @@ constexpr size_t k_header_words = 5; // magic, version, generator, bound, schema
 constexpr u32 k_version_1_4 = 0x00010400u;
 constexpr u32 k_max_bound = 1u << 22; // sanity cap on the id bound of a module we allocate tables for
 
+constexpr u32 k_op_ext_inst = 12;
 constexpr u32 k_op_entry_point = 15;
 constexpr u32 k_op_type_bool = 20, k_op_type_int = 21, k_op_type_float = 22, k_op_type_vector = 23;
 constexpr u32 k_op_type_pointer = 32;
 constexpr u32 k_op_constant_null = 46;
 constexpr u32 k_op_function = 54;
-constexpr u32 k_op_function_call = 57;
 constexpr u32 k_op_variable = 59;
-constexpr u32 k_op_image_texel_pointer = 60;
-constexpr u32 k_op_access_chain = 65, k_op_in_bounds_access_chain = 66, k_op_ptr_access_chain = 67,
-              k_op_in_bounds_ptr_access_chain = 68;
+constexpr u32 k_op_load = 61;
 constexpr u32 k_op_decorate = 71;
-constexpr u32 k_op_copy_object = 83;
 
 constexpr u32 k_dec_builtin = 11;
 constexpr u32 k_dec_no_perspective = 13, k_dec_flat = 14, k_dec_patch = 15, k_dec_centroid = 16, k_dec_sample = 17;
@@ -130,6 +127,25 @@ bool ScanModule(const u32* words, size_t count, Scan& s)
     return true;
 }
 
+// TRUE for an opcode none of whose operands is a pointer id, so an id equal to
+// an Input variable's can only be a coincidence of a literal (a shuffle index,
+// an image-operand mask, an extended-instruction number...) and is not a use.
+// Taken from the SPIR-V instruction list; the pointer-taking ops are
+// deliberately absent: OpExtInst (InterpolateAt*), OpCopyMemory*, OpAccessChain
+// and the other pointer derivations (65-70, 83), OpFunctionCall, OpSelect,
+// OpPhi, OpStore, OpImageTexelPointer, the pointer conversions (117, 120-124),
+// OpReturnValue, atomics, OpSpecConstantOp, decoration groups, and every
+// opcode this list has never heard of. An op outside the list is scanned
+// operand by operand, so an unknown op can only cost a fill, never break one.
+bool IsPointerFreeOp(u32 op)
+{
+    return op <= 8 || op == 10 || op == 11 || (op >= 14 && op <= 17) || (op >= 19 && op <= 39) ||
+        (op >= 41 && op <= 46) || (op >= 48 && op <= 51) || (op >= 54 && op <= 56) || op == 71 || op == 72 ||
+        (op >= 77 && op <= 82) || op == 84 || (op >= 86 && op <= 107) || (op >= 109 && op <= 116) || op == 118 ||
+        op == 119 || (op >= 126 && op <= 168) || (op >= 170 && op <= 215) || op == 224 || op == 225 ||
+        (op >= 246 && op <= 253) || op == 255 || op == 317 || op == 5632 || op == 5633;
+}
+
 // Location -> candidate for the zero-fill: fills cand_ids[id] = location for
 // every rewritable Input variable. Returns the location bitmask.
 u32 FillCandidates(const u32* words, size_t count, const Scan& s, xr_vector<u32>& cand_ids)
@@ -145,32 +161,28 @@ u32 FillCandidates(const u32* words, size_t count, const Scan& s, xr_vector<u32>
         is_candidate[v.id] = 1;
     }
 
-    // A candidate that anything but an OpLoad reads through keeps its Input
-    // storage class in the result type of that use: not rewritable. Only the
-    // ops that can derive a pointer from a pointer are looked at - matching
-    // every operand word would trip over literals that equal a variable id.
-    for (size_t i = s.first_function; i < count;)
+    // The variable may be used as the pointer of an OpLoad and named by
+    // decorations, names and the entry point's interface - nothing else. Any
+    // other use (an OpExtInst InterpolateAt* interpolant, which must stay
+    // Input storage class; an access chain, copy, select, phi or call, whose
+    // result type or operand type names the storage class) is not rewritable.
+    // Rather than list the offending ops, every instruction that is neither
+    // an OpLoad nor IsPointerFreeOp has its operand words matched against the
+    // candidates; operand words only, so the literal words of the ops that
+    // carry some (OpExtInst's instruction number, OpVariable's storage class)
+    // are skipped.
+    for (size_t i = k_header_words; i < count;)
     {
         const u32 op = words[i] & 0xFFFFu;
         const u32 n = words[i] >> 16;
-        switch (op)
+        if (k_op_load != op && !IsPointerFreeOp(op))
         {
-        case k_op_access_chain:
-        case k_op_in_bounds_access_chain:
-        case k_op_ptr_access_chain:
-        case k_op_in_bounds_ptr_access_chain:
-        case k_op_copy_object:
-        case k_op_image_texel_pointer:
-            if (n >= 4 && words[i + 3] < s.bound)
-                is_candidate[words[i + 3]] = 0;
-            break;
-        case k_op_function_call:
-            for (u32 k = 4; k < n; ++k)
+            // OpExtInst <type> <result> <set> <instruction> operands...;
+            // OpVariable <type> <result> <storage> [initialiser].
+            const u32 first = k_op_ext_inst == op ? 5 : (k_op_variable == op ? 4 : 1);
+            for (u32 k = first; k < n; ++k)
                 if (words[i + k] < s.bound)
                     is_candidate[words[i + k]] = 0;
-            break;
-        default:
-            break;
         }
         i += n;
     }
