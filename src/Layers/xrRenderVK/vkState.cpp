@@ -53,6 +53,47 @@ SamplerRegistry& r5_sampler_registry()
 
 // Filled by InitSamplers for the state Create() is building on this thread.
 thread_local xr_vector<SamplerSlotRecord>* t_sampler_recording = nullptr;
+
+// Re-resolves one state's slots at `generation`. A handle the state stops
+// using lands in `replaced`; a failed create keeps the old handle, which then
+// stays current.
+void ResolveSlots(vkState& state, StateSamplerRecord& record, u32 generation,
+                  xr_vector<VkSampler>& replaced)
+{
+	for (const SamplerSlotRecord& s : record.slots)
+	{
+		VkSampler& held = state.samplers[s.stage][s.slot];
+		const VkSampler fresh = SamplerCacheVK.GetOrCreate(s.desc);
+		if (VK_NULL_HANDLE != fresh && fresh != held)
+		{
+			if (VK_NULL_HANDLE != held)
+				replaced.push_back(held);
+			held = fresh;
+		}
+	}
+	record.generation = generation;
+}
+
+// Retires the handles in `replaced` that no registered state still holds. Only
+// the difference is retired: two descs that differed solely in the folded
+// aniso/bias values can resolve to one sampler, so a handle replaced in one
+// state may still be current in another. Caller holds reg.guard.
+void RetireReplaced(xr_vector<VkSampler>& replaced, const SamplerRegistry& reg)
+{
+	if (replaced.empty())
+		return;
+	std::sort(replaced.begin(), replaced.end());
+	replaced.erase(std::unique(replaced.begin(), replaced.end()), replaced.end());
+	xr_vector<VkSampler> current;
+	for (const auto& kv : reg.map)
+		for (const SamplerSlotRecord& s : kv.second.slots)
+			current.push_back(kv.first->samplers[s.stage][s.slot]);
+	std::sort(current.begin(), current.end());
+	xr_vector<VkSampler> superseded;
+	std::set_difference(replaced.begin(), replaced.end(), current.begin(), current.end(),
+	                    std::back_inserter(superseded));
+	SamplerCacheVK.RetireSuperseded(superseded.data(), u32(superseded.size()));
+}
 }
 
 vkState::vkState()
@@ -121,7 +162,15 @@ vkState* vkState::Create(SimulatorStates& state_code)
 	{
 		SamplerRegistry& reg = r5_sampler_registry();
 		xrCriticalSectionGuard guard(reg.guard);
+		// A sweep cannot see this state until it is published below. A
+		// generation bump that landed during the resolve above has already
+		// swept past, so catch up here under the lock that publishes it;
+		// otherwise the state stays one generation stale until the next bump.
+		xr_vector<VkSampler> replaced;
+		for (u32 gen = SamplerCacheVK.Generation(); gen != record.generation; gen = SamplerCacheVK.Generation())
+			ResolveSlots(*state, record, gen, replaced);
 		reg.map[state] = std::move(record);
+		RetireReplaced(replaced, reg);
 	}
 
 	return state;
@@ -143,49 +192,13 @@ void vkState::Release()
 
 void VK_RefreshStateSamplers(u32 generation)
 {
-	// Handles this sweep stopped using, and every handle a state holds once it
-	// is done. Only the difference is retired: two descs that differed solely
-	// in the folded aniso/bias values can resolve to one sampler, so a handle
-	// replaced in one state may still be current in another.
-	xr_vector<VkSampler> replaced, current;
-
-	{
-		SamplerRegistry& reg = r5_sampler_registry();
-		xrCriticalSectionGuard guard(reg.guard);
-		for (auto& kv : reg.map)
-		{
-			vkState* state = kv.first;
-			StateSamplerRecord& record = kv.second;
-			const bool stale = record.generation != generation;
-			for (const SamplerSlotRecord& s : record.slots)
-			{
-				VkSampler& held = state->samplers[s.stage][s.slot];
-				if (stale)
-				{
-					const VkSampler fresh = SamplerCacheVK.GetOrCreate(s.desc);
-					// A failed create keeps the old handle, which then stays current.
-					if (VK_NULL_HANDLE != fresh && fresh != held)
-					{
-						if (VK_NULL_HANDLE != held)
-							replaced.push_back(held);
-						held = fresh;
-					}
-				}
-				current.push_back(held);
-			}
-			record.generation = generation;
-		}
-	}
-
-	if (replaced.empty())
-		return;
-	std::sort(replaced.begin(), replaced.end());
-	replaced.erase(std::unique(replaced.begin(), replaced.end()), replaced.end());
-	std::sort(current.begin(), current.end());
-	xr_vector<VkSampler> superseded;
-	std::set_difference(replaced.begin(), replaced.end(), current.begin(), current.end(),
-	                    std::back_inserter(superseded));
-	SamplerCacheVK.RetireSuperseded(superseded.data(), u32(superseded.size()));
+	SamplerRegistry& reg = r5_sampler_registry();
+	xrCriticalSectionGuard guard(reg.guard);
+	xr_vector<VkSampler> replaced;
+	for (auto& kv : reg.map)
+		if (kv.second.generation != generation)
+			ResolveSlots(*kv.first, kv.second, generation, replaced);
+	RetireReplaced(replaced, reg);
 }
 
 void vkState::InitSamplers(vkState& state, SimulatorStates& state_code,
