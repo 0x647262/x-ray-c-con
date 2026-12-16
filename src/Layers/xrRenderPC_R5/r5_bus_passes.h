@@ -8,14 +8,19 @@
 // `Texture2D bus_<id>` / `bus_<id>_prev` reads, mip chains on outputs, and `s_image` (the
 // scene before the pass) at the `scene` and `post` stages.
 //
-// Also supported: a post-stage pass that writes "scene" (it writes rt_pp, the image the actor
-// post-process presents).
+// Also supported: single-output engine-target writers, each only at the stage the registry
+// takes it at (shader_bus.cpp bus_pass_refusal):
+//   "albedo" at gbuffer   -> rt_Color, alpha (the gloss) kept
+//   "light"  at lighting  -> rt_Accumulator, blend add or alpha, alpha (the specular) kept on alpha
+//   "heat"   at scene     -> rt_Heat
+//   "scene"  at scene     -> rt_scene (the combined scene before the bloom)
+//   "scene"  at post      -> rt_pp (the image the actor post-process presents)
+// A writer cannot repeat (pingpong) and cannot take the target it writes as an input
+// (`$user$albedo`, `$user$accum`, `$user$heat`, `$user$generic0`, `$user$pp`); `s_image` is the
+// copy of the scene before the pass and is fine.
 //
 // Refused with a status reason, never silently skipped:
-//  - compute passes (`cs`): ShaderBus::enable_gpu_lanes is not called, register_pass refuses;
-//  - passes that write albedo, light or heat, and "scene" outside the post stage: R5's G-buffer,
-//    light accumulator and scene are engine targets whose later consumers are not wired to a
-//    replaced image yet.
+//  - compute passes (`cs`): ShaderBus::enable_gpu_lanes is not called, register_pass refuses.
 //
 // Stages, and where R5 runs them (r5.cpp):
 //  frame     after Target->phase_frame_begin, before the frame's first draw

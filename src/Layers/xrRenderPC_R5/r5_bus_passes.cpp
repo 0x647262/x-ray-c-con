@@ -35,11 +35,38 @@ LPCSTR bus_image_name(u32 stage)
 	return (stage == ShaderBus::stage_scene || stage == ShaderBus::stage_post) ? "$user$bus_engine_scene_copy" : nullptr;
 }
 
+// The engine target a pass writes instead of its own bus targets. The registry only takes each
+// at its stage (shader_bus.cpp bus_pass_refusal): albedo at gbuffer, light at lighting (blended),
+// heat at scene, scene at scene or post.
+enum engine_writer : u8
+{
+	engine_none,
+	engine_scene,  // rt_scene at the scene stage, rt_pp (the image the actor post-process presents) at post
+	engine_albedo, // rt_Color, alpha holds the gloss
+	engine_light,  // rt_Accumulator, alpha holds the specular
+	engine_heat    // rt_Heat
+};
+
+engine_writer bus_engine_writer(const ShaderBus::pass_spec& p)
+{
+	if (p.output_count != 1)
+		return engine_none;
+	LPCSTR id = p.outputs[0].c_str();
+	if (!xr_strcmp(id, "scene"))
+		return engine_scene;
+	if (!xr_strcmp(id, "albedo"))
+		return engine_albedo;
+	if (!xr_strcmp(id, "light"))
+		return engine_light;
+	return !xr_strcmp(id, "heat") ? engine_heat : engine_none;
+}
+
 // Compiles one script pass from its own pixel shader over the stock screen-space vertex shader.
 class CBlender_bus_pass : public IBlender
 {
 public:
 	const ShaderBus::pass_spec* spec = nullptr;
+	engine_writer engine = engine_none;
 	LPCSTR image = nullptr;
 	shared_str reason;
 	bool reads_image = false;
@@ -73,8 +100,15 @@ public:
 		const D3DBLEND src = spec->blend == ShaderBus::blend_alpha ? D3DBLEND_SRCALPHA : D3DBLEND_ONE;
 		const D3DBLEND dst = spec->blend == ShaderBus::blend_alpha ? D3DBLEND_INVSRCALPHA : D3DBLEND_ONE;
 		C.r_Pass("stub_screen_space", spec->ps.c_str(), FALSE, FALSE, FALSE, blend, src, dst);
+		// alpha holds the gloss, the pass keeps it
+		if (engine == engine_albedo)
+			C.r_ColorWriteEnable(true, true, true, false);
+		// alpha holds the specular, an alpha blended light pass keeps it
+		if (engine == engine_light && spec->blend == ShaderBus::blend_alpha)
+			C.r_ColorWriteEnable(true, true, true, false);
 
-		for (u32 i = 0; !spec->pingpong.size() && i < spec->output_count; ++i)
+		// an engine target's name is not a bus lane, nothing to read back from it
+		for (u32 i = 0; engine == engine_none && !spec->pingpong.size() && i < spec->output_count; ++i)
 		{
 			string64 own;
 			xr_sprintf(own, "bus_%s", spec->outputs[i].c_str());
@@ -127,8 +161,8 @@ struct bus_pass_run
 	ShaderBus::pass_spec spec;
 	ref_shader shader;
 	bool reads_image = false;
-	// writes the image post processing reads (`"scene"` at the post stage) instead of its own targets
-	bool writes_scene = false;
+	// the engine target it writes instead of its own bus targets
+	engine_writer engine = engine_none;
 	// outputs with a mip chain, a bit each
 	u8 mips = 0;
 	u32 enables = 0;
@@ -175,21 +209,22 @@ void bus_pass_check(const bus_pass_run& r, const xr_vector<ShaderBus::target_spe
 		reason = "this renderer has no compute passes";
 		return;
 	}
-	if (p.output_count == 1 && (!xr_strcmp(p.outputs[0], "albedo") || !xr_strcmp(p.outputs[0], "light") ||
-	                            !xr_strcmp(p.outputs[0], "heat")))
+	if (r.engine != engine_none && p.pingpong.size())
 	{
-		reason.printf("this renderer cannot write '%s' yet, a pass writes its own targets here", p.outputs[0].c_str());
+		reason = "repeated pixel passes cannot write the scene, albedo, light or heat";
 		return;
 	}
-	if (r.writes_scene && p.stage != ShaderBus::stage_post)
+
+	// what an input must not name: the engine target the pass draws into (a read of the image
+	// being written is undefined). The post stage writes rt_pp, the image its s_image copy is of.
+	LPCSTR self_read = nullptr;
+	switch (r.engine)
 	{
-		reason = "this renderer writes the scene at the post stage only";
-		return;
-	}
-	if (r.writes_scene && p.pingpong.size())
-	{
-		reason = "repeated pixel passes cannot write the scene";
-		return;
+	case engine_scene: self_read = p.stage == ShaderBus::stage_post ? "$user$pp" : r2_RT_generic0; break;
+	case engine_albedo: self_read = r2_RT_albedo; break;
+	case engine_light: self_read = r2_RT_accum; break;
+	case engine_heat: self_read = r2_RT_heat; break;
+	default: break;
 	}
 
 	string_path file;
@@ -206,13 +241,15 @@ void bus_pass_check(const bus_pass_run& r, const xr_vector<ShaderBus::target_spe
 		string_path name;
 		xr_strcpy(name, in.texture.c_str());
 		fix_texture_name(name);
-		// the post stage writes rt_pp, the image its s_image copy comes from
-		if (r.writes_scene && !xr_strcmp(name, "$user$pp"))
+		if (self_read && !xr_strcmp(name, self_read))
 		{
-			reason.printf("it reads the scene it writes through '%s'", in.texture.c_str());
+			if (r.engine == engine_scene)
+				reason.printf("it reads the scene it writes through '%s'", in.texture.c_str());
+			else
+				reason.printf("it reads its own output '%s'", p.outputs[0].c_str());
 			return;
 		}
-		for (u32 o = 0; o < p.output_count && !r.writes_scene; ++o)
+		for (u32 o = 0; o < p.output_count && r.engine == engine_none; ++o)
 		{
 			LPCSTR id = p.outputs[o].c_str();
 			string64 own, buf, bufu;
@@ -237,7 +274,7 @@ void bus_pass_check(const bus_pass_run& r, const xr_vector<ShaderBus::target_spe
 		}
 	}
 
-	if (r.writes_scene)
+	if (r.engine != engine_none)
 		return;
 
 	CRT* first = r5_bus_target_rt(p.outputs[0], false);
@@ -274,7 +311,7 @@ void bus_pass_check(const bus_pass_run& r, const xr_vector<ShaderBus::target_spe
 // Moves the run counters of a pass, gives its pass_time and notes it for get_pass_time when note is set.
 void bus_pass_time(bus_pass_run& r, Fvector4& t, bool note = true)
 {
-	const u32 clears = r.writes_scene ? 0 : r5_bus_target_clears(r.spec.outputs[0]);
+	const u32 clears = r.engine != engine_none ? 0 : r5_bus_target_clears(r.spec.outputs[0]);
 	if (clears != r.clears)
 	{
 		r.clears = clears;
@@ -309,6 +346,23 @@ CRT* bus_scene(u32 stage)
 	return T->rt_scene ? &*T->rt_scene : nullptr;
 }
 
+// The target an engine writer draws into, null when the frame has none. `scene` is bus_scene() of the stage.
+CRT* bus_engine_target(engine_writer e, CRT* scene)
+{
+	if (e == engine_scene)
+		return scene;
+	CRenderTarget* T = RImplementation.Target;
+	if (!T || !T->Valid())
+		return nullptr;
+	switch (e)
+	{
+	case engine_albedo: return T->rt_Color ? &*T->rt_Color : nullptr;
+	case engine_light: return T->rt_Accumulator ? &*T->rt_Accumulator : nullptr;
+	case engine_heat: return T->rt_Heat ? &*T->rt_Heat : nullptr;
+	default: return nullptr;
+	}
+}
+
 BOOL bus_geom_ensure()
 {
 	if (g_geom)
@@ -327,7 +381,7 @@ bool r5_bus_post_needs_image()
 {
 	const bool svp = Device.m_SecondViewport.IsSVPFrame();
 	for (const bus_pass_run& r : g_runs[ShaderBus::stage_post])
-		if (r.spec.enabled && (!svp || r.spec.svp) && (r.reads_image || r.writes_scene))
+		if (r.spec.enabled && (!svp || r.spec.svp) && (r.reads_image || r.engine == engine_scene))
 			return true;
 	return false;
 }
@@ -365,7 +419,7 @@ static void bus_passes_rebuild(u32 serial)
 
 		bus_pass_run r;
 		r.spec = p;
-		r.writes_scene = p.output_count == 1 && !xr_strcmp(p.outputs[0], "scene");
+		r.engine = bus_engine_writer(p);
 		for (const bus_pass_run& was : old[p.stage])
 			if (was.spec.id == p.id)
 			{
@@ -382,6 +436,7 @@ static void bus_passes_rebuild(u32 serial)
 		{
 			CBlender_bus_pass blender;
 			blender.spec = &r.spec;
+			blender.engine = r.engine;
 			blender.image = bus_image_name(p.stage);
 			r.shader.create(&blender, p.ps.c_str());
 			reason = blender.reason;
@@ -489,11 +544,12 @@ void r5_bus_phase(u32 stage)
 		// every output must be a live target before anything is copied or bound
 		CRT* out[4] = {nullptr, nullptr, nullptr, nullptr};
 		bool outputs_ok = true;
-		if (r.writes_scene)
+		if (r.engine != engine_none)
 		{
-			// the image post processing reads, present only on a frame the final combine went through rt_pp
-			out[0] = scene;
-			outputs_ok = scene && scene->pRT;
+			// the scene is the image post processing reads, present only on a frame the final combine went
+			// through rt_pp; the G-buffer, accumulator and heat targets exist for the whole frame
+			out[0] = bus_engine_target(r.engine, scene);
+			outputs_ok = out[0] && out[0]->pRT;
 		}
 		else
 			for (u32 o = 0; o < r.spec.output_count; ++o)
@@ -503,7 +559,7 @@ void r5_bus_phase(u32 stage)
 			}
 		if (!outputs_ok)
 			continue;
-		for (u32 o = 0; o < r.spec.output_count && !r.writes_scene; ++o)
+		for (u32 o = 0; o < r.spec.output_count && r.engine == engine_none; ++o)
 			r5_bus_target_rotate(r.spec.outputs[o]);
 
 		// a pingpong pass alternates its output with the partner, an odd count starts the partner as a copy of the output
