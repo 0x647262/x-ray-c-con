@@ -2412,6 +2412,16 @@ static bool r5_resolve_texel_bind(const VK_BufferBind& bb, const CTexture* bound
 	return true;
 }
 
+// TRUE for a binding the shader bus owns: the lane alias the blender bound
+// ($user$busbuf_<id> / $user$busbufu_<id>) or the declaring name bus_<id>, the
+// two spellings the resolver (r5_bus_buffers.cpp bus_buffer_resolve) accepts.
+// Such a binding that resolves to nothing is an empty lane, not a missing binder.
+static bool r5_is_bus_buffer_bind(const VK_BufferBind& bb, const CTexture* bound)
+{
+	return (bound && 0 == strncmp(bound->cName.c_str(), "$user$busbuf", 12)) ||
+	       0 == strncmp(bb.name.c_str(), "bus_", 4);
+}
+
 // Fills `w` for one buffer bind with the live view when the resolver has one
 // (the view is copied into `view_slot`, whose address the write names), else
 // with the dummy. `live` carries the fingerprint (zero for the dummy).
@@ -4371,7 +4381,9 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 					out_count = 0;
 					return FALSE;
 				}
-				if (VK_NULL_HANDLE == live.view)
+				// a bus lane the script has not populated yet (or an optional mod is off) is the normal
+				// dummy case; every other unresolved buffer is a missing binder
+				if (VK_NULL_HANDLE == live.view && !(live_srv && r5_is_bus_buffer_bind(bb, find_texture(bb.stage, bb.slot))))
 					r5_report_gap("buffer resource has no draw-path binder - bound to the dummy buffer");
 
 				if (out_entries)
