@@ -42,6 +42,7 @@
 #include "r5_corpus_shader.h"
 #include "r5_rendertarget.h"
 #include "r5_bus_buffers.h"
+#include "r5_bus_readback.h"
 #include "r5_bus_textures.h"
 #include "r5_bus_targets.h"
 #include "r5_bus_passes.h"
@@ -4228,6 +4229,7 @@ class CRenderDeviceRenderR5 : public IRenderDeviceRender
 		//	The bus passes and targets are dropped too and rebuilt, cleared, at the next
 		//	Begin(): the target CRTs are registered with the resource manager, whose
 		//	reset_begin/reset_end below would otherwise recreate them with undefined contents.
+		r5_bus_readback_release();
 		r5_bus_buffers_release();
 		r5_bus_textures_release();
 		r5_bus_passes_release();
@@ -4352,6 +4354,7 @@ public:
 
 		//	Shader bus texture aliases and their lane-texture references, before
 		//	the resource manager they are registered in goes away.
+		r5_bus_readback_destroy();
 		r5_bus_buffers_destroy();
 		r5_bus_textures_destroy();
 		r5_bus_passes_release();
@@ -4518,16 +4521,16 @@ public:
 		::Render->create();
 		Device.Statistic->OnDeviceCreate();
 		//	Shader bus: script render targets, pixel and compute passes and buffer lanes run on R5
-		//	(r5_bus_targets.h, r5_bus_passes.h, r5_bus_buffers.h). Readbacks and masks do not, so
-		//	enable_gpu_lanes (which is what advertises readback; compute passes take their own
-		//	enable_compute_passes until the readback ring lands) and enable_mask stay uncalled, and
-		//	scripts that ask (gpu_lanes(), masks()) are told no.
+		//	(r5_bus_targets.h, r5_bus_passes.h, r5_bus_buffers.h) and so do readbacks
+		//	(r5_bus_readback.h). Masks do not, so enable_mask stays uncalled and scripts that ask
+		//	(masks()) are told no.
 		ShaderBus::set_enable_targets(true);
 		if (r5_bus_buffers_supported())
 			ShaderBus::enable_buffers();
-		//	Compute passes write storage images and, into buffer lanes, storage texel buffers with atomics.
-		if (r5_bus_buffers_supported() && r5_bus_buffers_gpu_supported())
-			ShaderBus::enable_compute_passes();
+		//	enable_gpu_lanes is what advertises readbacks (set_readback) and lets a script register a
+		//	compute pass. A pass that writes a buffer lane is refused per pass when the device has no
+		//	storage texel buffers with atomics (r5_bus_buffers_gpu_supported, r5_bus_passes.cpp).
+		ShaderBus::enable_gpu_lanes();
 		ShaderBus::set_pass_slots(_min(CBackend::mtMaxPixelShaderTextures, CBackend::mtMaxComputeShaderTextures));
 	}
 
@@ -4878,6 +4881,7 @@ public:
 		//	tick must see the new surface, not last frame's. Buffer lanes go before
 		//	both (r5_bus_buffers.h: their fills and uploads are transfers recorded
 		//	with no rendering scope open).
+		r5_bus_readback_poll();
 		r5_bus_buffers_update();
 		r5_bus_targets_update();
 		r5_bus_textures_update();
@@ -4954,6 +4958,11 @@ public:
 		r5_screenshot_mirror_latch_async();
 		s_rfe_ticks[RFE_Mirror] += r5_diag_qpc(dbg) - t0;
 
+		//	Shader bus readbacks of the back buffer, and of the script targets, their history and the
+		//	buffer lanes at the frame's end (r5_bus_readback.h): the copies are recorded here, ahead of
+		//	the grade, and stamped by r5_bus_readback_commit once the submit below has happened.
+		r5_bus_readback_capture(ShaderBus::readback_backbuffer, nullptr);
+
 		//	The post-UI gamma/brightness/contrast grading pass
 		//	(r5_output_grade.cpp). Same frame position as the SVP diagnostic just
 		//	above, called unconditionally in both modes: by this point Level.cpp's
@@ -4973,6 +4982,7 @@ public:
 		const BOOL submitted = FrameLoopVK.EndFrame();
 		s_rfe_ticks[RFE_EndFrame] += r5_diag_qpc(dbg) - t0;
 	r5_screenshot_mirror_commit(submitted);
+		r5_bus_readback_commit(submitted);
 		r5_screenshot_mirror_collect_retired(false);
 		r5_screenshot_service_pending(submitted);
 
