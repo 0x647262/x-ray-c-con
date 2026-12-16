@@ -4864,9 +4864,12 @@ public:
 		//	Shader bus texture lanes: re-point each `$user$bus_<id>` alias at its
 		//	lane texture's current surface before any draw samples it. After the
 		//	residency tick (a published candidate may have replaced a surface) and
-		//	after any reset bracket above (render targets may be new).
-		r5_bus_textures_update();
+		//	after any reset bracket above (render targets may be new). Targets go
+		//	first: a texture lane that points at a target created or resized this
+		//	tick must see the new surface, not last frame's. (The buffers update goes
+		//	ahead of the textures update when it is added.)
 		r5_bus_targets_update();
+		r5_bus_textures_update();
 		r5_bus_passes_update();
 
 		//	Marks Begin()'s tail - only reached on the path that actually
