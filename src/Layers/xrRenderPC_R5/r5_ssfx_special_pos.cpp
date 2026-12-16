@@ -203,6 +203,9 @@ void r5_ssfx_special_pos_draw()
 		    "VK ssfx special pos: first draw into '%s' (%ux%u)", r2_RT_ssfx_pos_special, g_rt->dwWidth, g_rt->dwHeight);
 	}
 
+	// leave no scope holding the target: the staged targets are put back for the next phase to open
+	r5_rt_close_scope();
+
 	for (u32 i = 0; i < 4; ++i)
 		RCache.set_RT(saved_rt[i], i);
 	RCache.set_ZB(saved_zb);
