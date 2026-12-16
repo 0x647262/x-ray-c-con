@@ -1172,12 +1172,12 @@ static void r5_vk_demand_touch_details(CDetailManager* Details)
 {
 	//	Same predicates CDetailManager::Render() itself gates on
 	//	(DetailManager.cpp) - if Render() just early-returned, m_visibles is
-	//	either empty (dtFS never loaded) or a stale snapshot from the last
+	//	either empty (dtSlots never loaded) or a stale snapshot from the last
 	//	frame grass actually rendered (rsDetails off): either way, stamping it
 	//	here would be phantom demand for something not actually on screen this
 	//	frame, so this mirrors the same gate rather than trusting Render()'s
 	//	early-return alone.
-	if (!Details || !Details->dtFS || !psDeviceFlags.is(rsDetails))
+	if (!RImplementation.has_details() || !psDeviceFlags.is(rsDetails))
 		return;
 
 	auto touch_list = [](CDetailManager* D, u32 var_id, u32 lod_id)
@@ -1493,9 +1493,23 @@ static std::atomic<bool> s_manifest_pending{false};
 //	nothing ever drains it - a session's worth of discarded models (and the
 //	VB/IB they hold live) accumulates. The deffer queue has its own hook
 //	(ModelDefferClear in create()); this is the other one.
+bool CRender::has_details() const
+{
+	return Details && Details->dtSlots;
+}
+
 void CRender::OnFrame()
 {
 	Models->DeleteQueue();
+	//	R4's drain (r4.cpp): the console command only raises the flag, the
+	//	rebuild runs here, at frame start, outside any render pass. Same
+	//	Unload/delete/new/Load sequence reset_begin/reset_end already run.
+	if (details_reload_pending)
+	{
+		details_reload_pending = false;
+		if (b_loaded)
+			details_reload(Details);
+	}
 	//	Persist the shader manifest once a burst of compiles (level shader load)
 	//	is over. FlushManifest itself is a no-op when nothing changed.
 	if (s_manifest_pending.exchange(false, std::memory_order_relaxed))
@@ -4342,7 +4356,7 @@ void CRender::render_scene_smap()
 		const bool cascade_has_casters = (smap_draws != cascade_draws_before) ||
 		    (m_smap_dyn_draws != before) || (smap_tsh_draws != tsh_before);
 		const u32 detail_before = smap_detail_cascades;
-		if (cascade_has_casters && Details && Details->dtFS &&
+		if (cascade_has_casters && has_details() &&
 		    psDeviceFlags.is(rsDetails) && psDeviceFlags2.test(rsGrassShadow) &&
 		    c <= ps_ssfx_grass_shadows.x)
 		{
@@ -6850,7 +6864,7 @@ static void r5_render_smap_dynamic(CLight_R5* L, const CFrustum& F,
 //	light position, and R4 leaves it stale-by-design and uninitialised for
 //	!bOccq || bHudMode lights - metered from that same sphere centre below,
 //	which is architectural parity with R4's basis, not a frame-exact match.
-//	The draw site adds Details && Details->dtFS,
+//	The draw site adds has_details(),
 //	L->flags.bShadow, and !decorative_light, then sets fade_distance = -1 (the
 //	sentinel hw_Render_dump reads as "use light_position for fade" -
 //	vkDetailManager_VS.cpp) and light_position, and calls
@@ -6895,7 +6909,7 @@ static void r5_render_smap_dynamic(CLight_R5* L, const CFrustum& F,
 static void r5_render_spot_smap_detail(CLight_R5* L)
 {
 	CDetailManager* Details = RImplementation.Details;
-	if (!Details || !Details->dtFS || !L->is_shadowing())
+	if (!RImplementation.has_details() || !L->is_shadowing())
 		return;
 
 	//	Check_grass_shadow's four conditions, R4 order preserved.
@@ -6980,7 +6994,7 @@ static void r5_render_spot_smap_detail(CLight_R5* L)
 static void r5_render_point_smap_detail(CLight_R5* L, u32 face)
 {
 	CDetailManager* Details = RImplementation.Details;
-	if (!Details || !Details->dtFS || !L->is_shadowing())
+	if (!RImplementation.has_details() || !L->is_shadowing())
 		return;
 
 	//	Check_grass_shadow's four conditions, R4 order preserved - same gate

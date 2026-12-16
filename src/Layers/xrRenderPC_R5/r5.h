@@ -1727,6 +1727,9 @@ public:
 	// shared manager reads RImplementation.Details by name in MT_CALC, so the
 	// spelling is not ours to choose.
 	CDetailManager* Details = nullptr;
+	//	True when a level.details is loaded. Details->Load() closes dtFS once the
+	//	slots are copied out, so dtSlots is the loaded marker (as in R1-R4).
+	bool has_details() const;
 	//	Bullet holes, blood and decals - R4's Wallmarks, owned for the
 	//	renderer's lifetime like Details above: created in CRender::create,
 	//	because the constructor runs at static-init, before the device and

@@ -810,7 +810,7 @@ void CRender::PrewarmPipelines()
 	//	(hw_Render_dump) picks E[lod_id] straight off the object's shader: wave0
 	//	and wave1 use E[0], the still pass E[1], all with hw_Geom's declaration;
 	//	the grass shadow draw reuses the wave dump, i.e. E[0] in the shadow scope.
-	if (!budget_hit && Details && Details->dtFS && psDeviceFlags.is(rsDetails) &&
+	if (!budget_hit && has_details() && psDeviceFlags.is(rsDetails) &&
 		Details->hw_Geom && Details->hw_Geom->dcl)
 	{
 		const SDeclaration* ddecl = Details->hw_Geom->dcl._get();
@@ -1390,6 +1390,9 @@ void CRender::level_Unload()
 	xr_delete(m_wallmarks_engine);
 
 	Shaders.clear_and_free();
+	//	3fe34d561, as R1-R4: FBasicVisual PinShader()s shaders the level's
+	//	visuals share; drop those references with the level or they live on.
+	DEV->ReleasePinnedShaders();
 
 	const bool clearResources = psDeviceFlags2.test(rsClearAllResources);
 	if (psDeviceFlags2.test(rsClearModels) || clearResources)
