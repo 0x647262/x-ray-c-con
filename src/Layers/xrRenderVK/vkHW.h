@@ -361,6 +361,8 @@ public:
 	// recording vkCmdResetQueryPool into every frame's command buffer. FALSE
 	// keeps the command-buffer reset.
 	BOOL has_host_query_reset = FALSE;
+	// occlusionQueryPrecise reported (and therefore enabled) by the device.
+	BOOL has_occlusion_query_precise = FALSE;
 
 	// Optional extension capabilities, probed at device creation and enabled only
 	// when the device both advertises the extension and reports the feature. This
@@ -1271,6 +1273,9 @@ public:
 	// OccqHarvest. Survives the slot's reset (the reset for the NEW use is
 	// recorded in the same BeginFrame, after the collect).
 	EOccqResult occq_result[R5_OCCQ_PER_SLOT] = {};
+	// Raw sample counts of the last harvest, parallel to occq_result; only
+	// meaningful where the result is not Invalid.
+	u64 occq_raw_samples[R5_OCCQ_PER_SLOT] = {};
 	u32 occq_result_count = 0;
 	u32 occq_harvest_slot = R5_OCCQ_NONE; // slot occq_result belongs to
 	u64 occq_result_epoch = 0;
@@ -1329,6 +1334,12 @@ public:
 	// second call returns the SAME cached entries (not zero), so a retried Begin
 	// is harmless - the caller must apply a given harvest once per frame.
 	u32 OccqHarvest(u32 slot, EOccqResult* out, u32 n_max) const;
+
+	// Same contract as OccqHarvest, for the raw vkGetQueryPoolResults sample
+	// counts (diagnostics only: out[i] is meaningful only where OccqHarvest's
+	// out[i] is not Invalid). A non-precise query's count is any non-zero value,
+	// so consumers must not threshold it.
+	u32 OccqRawSamples(u32 slot, u64* out, u32 n_max) const;
 
 	// Drops all slot bookkeeping and the result cache (frame-loop Create,
 	// device teardown).
