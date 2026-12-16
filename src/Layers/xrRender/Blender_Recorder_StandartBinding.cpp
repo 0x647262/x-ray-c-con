@@ -1797,12 +1797,6 @@ void CBlender_Compile::SetMapping()
 			string256 alias;
 			if (C->dimension == D3D_SRV_DIMENSION_BUFFER)
 			{
-#if defined(USE_VK)
-				// a texel buffer needs a descriptor writer the VK draw path does not have yet,
-				// so the lane is not declared and the binding reads the empty stand-in buffer
-				ShaderBus::refuse(cname, "is a buffer lane, which this renderer does not bind");
-				continue;
-#else
 				const bool uint_rows = C->return_type == D3D_RETURN_TYPE_UINT;
 				if (!uint_rows && C->return_type != D3D_RETURN_TYPE_FLOAT)
 				{
@@ -1812,7 +1806,6 @@ void CBlender_Compile::SetMapping()
 				if (!ShaderBus::declare(cname, 1, uint_rows ? ShaderBus::kind_uint : ShaderBus::kind_float))
 					continue;
 				bus_alias(alias, sizeof(alias), cname + 4, true, uint_rows);
-#endif
 			}
 			else
 				xr_sprintf(alias, "$user$%s", cname);
