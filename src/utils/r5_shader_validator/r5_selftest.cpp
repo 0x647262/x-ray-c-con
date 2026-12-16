@@ -18,6 +18,8 @@
 //      #define-main particle shaders compile and reflect, the register(t0)/(s0) cutout and
 //      blend shaders bind where the mask code assumes. RunBusMaskCompat (the --bus-mask-compat
 //      report) lives here too: it shares the reflection helpers.
+//   6. HDR10 screenshots (S2.6): the 16-bit cICP PNG encoder and the PQ -> SDR thumbnail converter of
+//      r5_hdr10_screenshot.cpp, compiled into this project, decoded again with independent CRC / inflate code.
 //
 // The expected texts were derived by hand from each rule's contract and the
 // DXC accept/reject results were confirmed offline with dxc.exe and
@@ -27,6 +29,7 @@
 #include "vkShaderShim.h"
 #include "r5_standalone_shim.h" // u32 / xr_vector for the SPIR-V interface fill
 #include "vkInterfaceFill.h"
+#include "../../Layers/xrRenderPC_R5/r5_hdr10_screenshot.h" // pure-CPU HDR10 PNG + PQ->SDR, compiled into this project
 
 #include <spirv_reflect.h>
 
@@ -424,6 +427,212 @@ const ShimCase kShimCases[] =
     {"S2.5 the particle shader the mask includes is an include: rules 4/5 never edit it", "r3/particle.ps", false,
      kStandInParticlePs, kStandInParticlePs, false},
 };
+
+// ---------------------------------------------------------------------------
+// S2.6 H-D1: HDR10 screenshots (r5_hdr10_screenshot.cpp). The PNG is decoded again here with an
+// independent CRC-32, a stored-block-only inflate (the encoder writes nothing else) and Adler-32.
+// ---------------------------------------------------------------------------
+// HDR10 selftest block begin
+uint32_t PngCrc(const uint8_t* p, size_t n) // bitwise, nothing shared with the encoder's table
+{
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; ++i)
+    {
+        crc ^= p[i];
+        for (int b = 0; b < 8; ++b)
+            crc = (crc & 1u) ? (crc >> 1) ^ 0xEDB88320u : (crc >> 1);
+    }
+    return ~crc;
+}
+
+uint32_t PngBe32(const uint8_t* p)
+{
+    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+}
+
+struct PngChunk
+{
+    std::string type;
+    size_t data = 0; // offset of the data in the file
+    uint32_t len = 0;
+    bool crcOk = false;
+};
+
+// Splits a PNG into chunks and checks every CRC; false when the structure runs off the end.
+bool PngChunks(const std::vector<uint8_t>& f, std::vector<PngChunk>& out)
+{
+    size_t pos = 8;
+    while (pos + 12 <= f.size())
+    {
+        PngChunk ck;
+        ck.len = PngBe32(&f[pos]);
+        if (pos + 12 + size_t(ck.len) > f.size())
+            return false;
+        ck.type.assign(reinterpret_cast<const char*>(&f[pos + 4]), 4);
+        ck.data = pos + 8;
+        ck.crcOk = PngBe32(&f[pos + 8 + ck.len]) == PngCrc(&f[pos + 4], size_t(ck.len) + 4);
+        out.push_back(ck);
+        pos += 12 + size_t(ck.len);
+    }
+    return pos == f.size();
+}
+
+// zlib stream of stored blocks -> raw bytes. Checks the header, every block's LEN/NLEN and the Adler-32.
+bool InflateStored(const uint8_t* z, size_t n, std::vector<uint8_t>& raw, size_t& blocks)
+{
+    raw.clear();
+    blocks = 0;
+    if (n < 6 || z[0] != 0x78 || ((uint32_t(z[0]) << 8 | z[1]) % 31) != 0)
+        return false;
+    size_t pos = 2;
+    for (;;)
+    {
+        if (pos + 5 > n - 4)
+            return false;
+        const uint8_t head = z[pos];
+        const uint32_t len = z[pos + 1] | (uint32_t(z[pos + 2]) << 8);
+        const uint32_t nlen = z[pos + 3] | (uint32_t(z[pos + 4]) << 8);
+        if ((head & 6) != 0 || (len ^ nlen) != 0xFFFFu || pos + 5 + len > n - 4)
+            return false;
+        raw.insert(raw.end(), z + pos + 5, z + pos + 5 + len);
+        pos += 5 + len;
+        ++blocks;
+        if (head & 1)
+            break;
+    }
+    uint32_t a = 1, b = 0;
+    for (uint8_t v : raw)
+    {
+        a = (a + v) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    return pos + 4 == n && PngBe32(z + pos) == ((b << 16) | a);
+}
+
+uint32_t A2B10(uint32_t r, uint32_t g, uint32_t b, uint32_t a = 3) { return r | (g << 10) | (b << 20) | (a << 30); }
+
+void RunHdr10Cases(Checker& c)
+{
+    // 3x2: black, PQ white (alpha 3), pure red / pure green, pure blue, an uneven mix.
+    const uint32_t px[6] = {A2B10(0, 0, 0, 0), A2B10(1023, 1023, 1023), A2B10(1023, 0, 0, 0),
+                            A2B10(0, 1023, 0), A2B10(0, 0, 1023, 1), A2B10(1, 512, 1022, 2)};
+    xr_vector<u8> png;
+    const bool ok = r5_hdr10_encode_png16(px, 3, 2, png);
+    c.expect(ok && png.size() > 8, "hdr10 png: a 3x2 image encodes");
+    const std::vector<uint8_t> f(png.begin(), png.end());
+    static const uint8_t sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+    c.expect(f.size() >= 8 && memcmp(f.data(), sig, 8) == 0, "hdr10 png: the 8-byte PNG signature");
+
+    std::vector<PngChunk> ck;
+    const bool parsed = PngChunks(f, ck);
+    c.expect(parsed && ck.size() == 4 && ck[0].type == "IHDR" && ck[1].type == "cICP" && ck[2].type == "IDAT" &&
+                 ck[3].type == "IEND",
+             "hdr10 png: chunk order IHDR, cICP, IDAT, IEND, laid out end to end");
+    bool allCrc = parsed && !ck.empty();
+    for (const PngChunk& k : ck)
+        allCrc = allCrc && k.crcOk;
+    c.expect(allCrc, "hdr10 png: every chunk CRC is valid (independent bitwise CRC-32)");
+    if (!parsed || ck.size() != 4)
+        return;
+
+    c.expect(ck[0].len == 13 && PngBe32(&f[ck[0].data]) == 3 && PngBe32(&f[ck[0].data + 4]) == 2,
+             "hdr10 png: IHDR is 13 bytes with width 3, height 2");
+    c.expect(f[ck[0].data + 8] == 16 && f[ck[0].data + 9] == 2 && f[ck[0].data + 10] == 0 &&
+                 f[ck[0].data + 11] == 0 && f[ck[0].data + 12] == 0,
+             "hdr10 png: IHDR is 16-bit, colour type 2 (RGB), deflate, filter 0, not interlaced");
+
+    const uint8_t* cicp = &f[ck[1].data];
+    c.expect(ck[1].len == 4 && cicp[0] == 9 && cicp[1] == 16 && cicp[2] == 0 && cicp[3] == 1,
+             "hdr10 png: cICP data is primaries 9 (BT.2020), transfer 16 (PQ), matrix 0, full range");
+    c.expect(PngBe32(&f[ck[1].data + 4]) == 0x4d2323feu,
+             "hdr10 png: the cICP CRC is the constant R4 hard-codes, 0x4d2323fe");
+    c.expect(ck[3].len == 0 && PngBe32(&f[ck[3].data]) == 0xAE426082u, "hdr10 png: IEND, CRC 0xAE426082");
+
+    std::vector<uint8_t> raw;
+    size_t blocks = 0;
+    c.expect(InflateStored(&f[ck[2].data], ck[2].len, raw, blocks) && blocks == 1 && raw.size() == 2 * (1 + 3 * 6),
+             "hdr10 png: IDAT is one zlib stored block, Adler-32 right, 2 scanlines of 1 + 3*6 bytes");
+    if (raw.size() != 2 * 19)
+        return;
+    // Row 0: filter 0, then black, white, red - big-endian samples, 10 -> 16 bits by bit replication.
+    static const uint8_t row0[19] = {0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0};
+    c.expect(memcmp(raw.data(), row0, 19) == 0, "hdr10 png: row 0 = black, white (all 0xFFFF), red 0xFFFF,0,0 in R,G,B order");
+    // Row 1: green, blue, then R=1 -> 0x0040, G=512 -> 0x8020, B=1022 -> 0xFFBF (hi byte first). Alpha is dropped.
+    static const uint8_t row1[19] = {0, 0, 0, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0x00, 0x40, 0x80, 0x20, 0xFF, 0xBF};
+    c.expect(memcmp(raw.data() + 19, row1, 19) == 0,
+             "hdr10 png: row 1 = green, blue, and the mixed pixel 0x0040 / 0x8020 / 0xFFBF (big-endian)");
+
+    // Wide enough that the scanline stream needs two stored blocks (100 rows of 1201 bytes = 120100 > 65535).
+    {
+        const u32 w = 200, h = 100;
+        std::vector<uint32_t> img(size_t(w) * h);
+        for (u32 i = 0; i < img.size(); ++i)
+            img[i] = A2B10(i & 1023u, (i * 7u) & 1023u, (i * 13u + 5u) & 1023u);
+        xr_vector<u8> big;
+        const bool bigOk = r5_hdr10_encode_png16(img.data(), w, h, big);
+        std::vector<uint8_t> bf(big.begin(), big.end());
+        std::vector<PngChunk> bk;
+        std::vector<uint8_t> braw;
+        size_t bblocks = 0;
+        bool good = bigOk && PngChunks(bf, bk) && bk.size() == 4 && bk[2].type == "IDAT" &&
+            InflateStored(&bf[bk[2].data], bk[2].len, braw, bblocks) && bblocks == 2 && braw.size() == size_t(h) * 1201;
+        bool pixelsOk = good;
+        for (u32 y = 0; pixelsOk && y < h; ++y)
+        {
+            const uint8_t* row = &braw[size_t(y) * 1201];
+            pixelsOk = row[0] == 0;
+            for (u32 x = 0; pixelsOk && x < w; ++x)
+                for (u32 ch = 0; ch < 3; ++ch)
+                {
+                    const uint32_t v = (img[size_t(y) * w + x] >> (10 * ch)) & 1023u;
+                    const uint32_t s = (v << 6) | (v >> 4);
+                    const uint8_t* q = row + 1 + (size_t(x) * 3 + ch) * 2;
+                    if (q[0] != (s >> 8) || q[1] != (s & 0xFF))
+                        pixelsOk = false;
+                }
+        }
+        c.expect(good && pixelsOk, "hdr10 png: a 200x100 image spans two stored blocks and every sample round-trips");
+    }
+
+    // Refusals leave nothing behind.
+    xr_vector<u8> junk(4, 1);
+    c.expect(!r5_hdr10_encode_png16(nullptr, 3, 2, junk) && junk.empty(), "hdr10 png: null pixels refused, output cleared");
+    junk.assign(4, 1);
+    c.expect(!r5_hdr10_encode_png16(px, 0, 2, junk) && junk.empty() && !r5_hdr10_encode_png16(px, 3, 0, junk),
+             "hdr10 png: a zero width or height is refused");
+
+    // PQ -> SDR: BGRA dwords (blue in byte 0, red in byte 2, alpha 0xFF), R4's math at its default nits.
+    const uint32_t in[6] = {A2B10(0, 0, 0, 0), A2B10(1023, 1023, 1023, 3), A2B10(1023, 0, 0, 0),
+                            A2B10(0, 1023, 0, 1), A2B10(0, 0, 1023, 2), A2B10(1023, 0, 0, 3)};
+    uint32_t sdr[7];
+    for (uint32_t& v : sdr)
+        v = 0xDEADBEEFu;
+    r5_hdr10_to_sdr_bgra(in, 3, 2, sdr);
+    c.expect(sdr[0] == 0xFF000000u, "hdr10 sdr: PQ black -> 0xFF000000 (opaque black)");
+    c.expect(sdr[1] == 0xFFFFFFFFu, "hdr10 sdr: PQ white (all 1023) -> 0xFFFFFFFF");
+    c.expect(sdr[2] == 0xFFFF0000u && (sdr[2] >> 16 & 0xFF) == 0xFF && (sdr[2] & 0xFF) == 0,
+             "hdr10 sdr: pure red -> 0xFFFF0000, red in byte 2 of the BGRA dword");
+    c.expect(sdr[3] == 0xFF00FF00u, "hdr10 sdr: pure green -> 0xFF00FF00");
+    c.expect(sdr[4] == 0xFF0000FFu, "hdr10 sdr: pure blue -> 0xFF0000FF, blue in byte 0");
+    c.expect(sdr[5] == sdr[2], "hdr10 sdr: the input alpha bits do not reach the output");
+    c.expect(sdr[6] == 0xDEADBEEFu, "hdr10 sdr: writes exactly width * height pixels");
+
+    // 203 nits is PQ code ~593: with SDR white at 203 nits a neutral grey stays neutral and lands at white.
+    const uint32_t grey = A2B10(593, 593, 593);
+    uint32_t g = 0;
+    r5_hdr10_to_sdr_bgra(&grey, 1, 1, &g, 203.f, 203.f);
+    const uint32_t gb = g & 0xFF, gg = g >> 8 & 0xFF, gr = g >> 16 & 0xFF;
+    c.expect(g >> 24 == 0xFF && gr >= 252 && gg >= 252 && gb >= 252 && std::max({gr, gg, gb}) - std::min({gr, gg, gb}) <= 2,
+             "hdr10 sdr: 203-nit PQ grey at ui_nits 203 stays neutral and reaches SDR white");
+    // Darker code, darker output, monotonically.
+    const uint32_t dim = A2B10(300, 300, 300), mid = A2B10(450, 450, 450);
+    uint32_t dm[2] = {0, 0};
+    r5_hdr10_to_sdr_bgra(&dim, 1, 1, &dm[0], 203.f, 203.f);
+    r5_hdr10_to_sdr_bgra(&mid, 1, 1, &dm[1], 203.f, 203.f);
+    c.expect((dm[0] & 0xFF) < (dm[1] & 0xFF) && (dm[1] & 0xFF) < gb && (dm[0] & 0xFF) > 0,
+             "hdr10 sdr: output rises with the PQ code (300 < 450 < 593), no clipping in the darks");
+}
+// HDR10 selftest block end
 
 void RunShimCases(Checker& c)
 {
@@ -1227,6 +1436,11 @@ int RunSelfTest(const DxcShared* dxc)
     const int shimFailed = c.failed;
     RunVfsCases(c);
     printf("  vfs/scripts:  %d checks, %d failed\n", c.checks - shimChecks, c.failed - shimFailed);
+
+    const int hdrChecks = c.checks;
+    const int hdrFailed = c.failed;
+    RunHdr10Cases(c);
+    printf("  hdr10 shots:  %d checks, %d failed\n", c.checks - hdrChecks, c.failed - hdrFailed);
 
     const int liveChecks = c.checks;
     const int liveFailed = c.failed;

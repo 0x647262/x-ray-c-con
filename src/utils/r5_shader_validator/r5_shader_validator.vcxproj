@@ -86,6 +86,7 @@
     <ClInclude Include="r5_vk_binding.h" />
     <ClInclude Include="..\..\Layers\xrRenderVK\vkShaderShim.h" />
     <ClInclude Include="..\..\Layers\xrRenderVK\vkInterfaceFill.h" />
+    <ClInclude Include="..\..\Layers\xrRenderPC_R5\r5_hdr10_screenshot.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="r5_shader_validator.cpp" />
@@ -96,6 +97,7 @@
     <ClCompile Include="r5_selftest.cpp" />
     <ClCompile Include="..\..\Layers\xrRenderVK\vkShaderShim.cpp" />
     <ClCompile Include="..\..\Layers\xrRenderVK\vkInterfaceFill.cpp" />
+    <ClCompile Include="..\..\Layers\xrRenderPC_R5\r5_hdr10_screenshot.cpp" />
     <ClCompile Include="..\..\3rdParty\SPIRV-Reflect\spirv_reflect.c">
       <CompileAs>CompileAsC</CompileAs>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>

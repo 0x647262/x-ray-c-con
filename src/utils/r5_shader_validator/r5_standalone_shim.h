@@ -33,6 +33,8 @@ typedef std::string xr_string;
 template <typename T>
 using xr_vector = std::vector<T>;
 
+typedef uint8_t u8;
+typedef uint16_t u16;
 typedef uint32_t u32;
 
 // Defined by the validator (r5_shader_validator.cpp). Non-zero makes the shim

@@ -85,6 +85,7 @@
     <ClInclude Include="r5_debug_render.h" />
     <ClInclude Include="r5_output_grade.h" />
     <ClInclude Include="r5_hdr10.h" />
+    <ClInclude Include="r5_hdr10_screenshot.h" />
     <ClInclude Include="r5_bus_buffers.h" />
     <ClInclude Include="r5_bus_readback.h" />
     <ClInclude Include="r5_bus_textures.h" />
@@ -241,6 +242,9 @@
     <ClCompile Include="r5_debug_render.cpp" />
     <ClCompile Include="r5_output_grade.cpp" />
     <ClCompile Include="r5_hdr10.cpp" />
+    <ClCompile Include="r5_hdr10_screenshot.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="r5_bus_buffers.cpp" />
     <ClCompile Include="r5_bus_readback.cpp" />
     <ClCompile Include="r5_bus_textures.cpp" />
