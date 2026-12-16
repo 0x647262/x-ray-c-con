@@ -405,6 +405,15 @@ const LiveCase kLiveCases[] =
      "Buffer<uint4> bus_buf : register(t2);\n"
      "float4 main(float4 pos : SV_Position) : SV_Target\n"
      "{ return float4(bus_u) + bus_arr[(uint)pos.x & 7u] + mul(bus_m, pos) + float4(bus_buf[0]); }\n"},
+    {"live bus: uint[] / float2[] / float3x4 / float2x4 / float4x4[] cbuffer lanes compile", "bus_lane_shapes.ps", "ps_5_0",
+     "uniform uint bus_ids[4];\n"
+     "uniform float2 bus_pairs[3];\n"
+     "uniform float3x4 bus_m34;\n"
+     "uniform float2x4 bus_m24;\n"
+     "uniform float4x4 bus_ms[2];\n"
+     "float4 main(float4 pos : SV_Position) : SV_Target\n"
+     "{ uint i = (uint)pos.x & 3u; return float4(bus_pairs[i % 3u], 0, 0) + float4(mul(bus_m34, pos), 0) + float4(mul(bus_m24, pos), 0, 0)"
+     " + mul(bus_ms[i & 1u], pos) + float(bus_ids[i]); }\n"},
     {"live bus: SV_Depth-only pixel shader (no colour output) compiles", "bus_hidden_resolve.ps", "ps_5_0",
      "float main(float4 pos : SV_Position) : SV_Depth { return pos.z; }\n"},
     {"live R3: [partitioning(\"pow2\")] hull shader compiles", "x.hs", "hs_5_0",
