@@ -49,6 +49,7 @@
 #include "r5_ssfx_special_pos.h"
 #include "r5_ssfx_terrain.h"
 #include "r5_ssfx_water_data.h"
+#include "r5_ui3d_atlas.h"
 //	FVF::TL / FVF::F_TL - the "already transformed" vertex R4 feeds every
 //	mounted full-screen stub.vs through (its g_combine, r4_rendertarget.cpp).
 //	Not reachable through any other header in this chain; r5_sectors.cpp and
@@ -2636,6 +2637,9 @@ BOOL CRenderTarget::Create()
 	r5_ssfx_scope_create(m_width, m_height, rt_scene ? rt_scene->fmt : D3DFMT_A8R8G8B8);
 	r5_ssfx_special_pos_create(m_width, m_height);
 	r5_ssfx_terrain_create();
+	//	The UI3D icon atlas (r4_atlas): off, nothing is created. Its targets are
+	//	sampled by name by the UI, so a vid_restart rebuilds them here.
+	r5_ui3d_atlas_create();
 
 	if (!Valid())
 	{
@@ -3060,6 +3064,7 @@ void CRenderTarget::Destroy()
 	r5_ssfx_terrain_destroy();
 	r5_ssfx_special_pos_destroy();
 	r5_ssfx_scope_destroy();
+	r5_ui3d_atlas_destroy();
 	//	Prime latch, same reset reason as m_lum_primed above: vid_restart
 	//	deletes and re-Creates the object, so the next phase_frame_begin must
 	//	re-arm the clear against the fresh target.
