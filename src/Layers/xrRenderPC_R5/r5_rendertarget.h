@@ -1642,12 +1642,15 @@ public:
 	//	reads the result as "s_rimage" - see rt_ssfx_generic_temp's own header
 	//	comment.
 	void ssfx_generic_temp_update();
-	//	3DSS (3D Shader Scopes) producer 1 of 2 - snapshots rt_Depth into
-	//	rt_tempzb ("$user$temp_zb"). Called once per frame from the r5.cpp call
-	//	site, after render_scene_particles_gbuffer(), before the HUD block - R4's
-	//	own boundary. See the definition (r5_rendertarget.cpp) for the Vulkan
-	//	barrier/copy shape.
-	void scope3dss_tempzb_update();
+	//	Pre-HUD G-buffer snapshots behind ONE scope break. Called once per frame from the
+	//	r5.cpp call site, after render_scene_particles_gbuffer(), before the HUD block -
+	//	R4's own boundary. do_depth snapshots rt_Depth into rt_tempzb ("$user$temp_zb",
+	//	3DSS producer 1 of 2, scope_3D_fake_enabled); independently, when the SSS24
+	//	special-position module is active, rt_Position is copied into rt_Accumulator
+	//	(R4's CopyResource at r4_R_render.cpp:242, the "no HUD" depth of
+	//	$user$ssfx_pos_special). See the definition (r5_rendertarget.cpp) for the
+	//	Vulkan barrier/copy shape. Returns TRUE when the Position snapshot was taken.
+	BOOL gbuffer_prehud_snapshot(BOOL do_depth);
 	//	3DSS (3D Shader Scopes) reticle phase - R4's phase_3DSSReticle. Called
 	//	once per frame from the r5.cpp call site, between
 	//	phase_ssfx_motion_blur and phase_pp_chain - R4's own slot.

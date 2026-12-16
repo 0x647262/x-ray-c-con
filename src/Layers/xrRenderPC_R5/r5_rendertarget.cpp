@@ -2655,55 +2655,90 @@ BOOL CRenderTarget::Create()
 //	then reopens the IDENTICAL G-buffer attachment set with LOAD (not CLEAR) so
 //	the HUD draws that immediately follow this call see the untouched G-buffer
 //	content, exactly as if this function had never run.
-void CRenderTarget::scope3dss_tempzb_update()
+//
+//	It also takes the pre-HUD Position snapshot R4 makes at r4_R_render.cpp:242
+//	(CopyResource(rt_Accumulator <- rt_Position) before the HUD draw), the "no HUD"
+//	depth that $user$ssfx_pos_special packs (r5_ssfx_special_pos.h). Both snapshots
+//	share the one scope break. rt_Accumulator is only scratch here: phase_accumulate
+//	clears it again once per frame before any lighting writes it.
+//
+//	do_depth: the 3DSS depth snapshot (scope_3D_fake_enabled at the call site).
+//	The Position snapshot runs when the special-position module owns a target; TRUE when
+//	it was taken (the special-position draw must be paired with it on the same frame).
+BOOL CRenderTarget::gbuffer_prehud_snapshot(BOOL do_depth)
 {
-	if (!Valid() || !rt_Depth || !rt_tempzb)
-		return;
+	if (!Valid() || !rt_Depth)
+		return FALSE;
 	if (!FrameLoopVK.m_frame_valid)
-		return;
+		return FALSE;
 
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
 	if (VK_NULL_HANDLE == cmd)
-		return;
+		return FALSE;
 
-	VkImage src_img = RenderTargetsVK.ImageOf((VkImageView)rt_Depth->pZRT);
-	VkImage dst_img = RenderTargetsVK.ImageOf((VkImageView)rt_tempzb->pZRT);
-	if (VK_NULL_HANDLE == src_img || VK_NULL_HANDLE == dst_img)
-		return;
+	VkImage src_img = VK_NULL_HANDLE;
+	VkImage dst_img = VK_NULL_HANDLE;
+	if (do_depth && rt_tempzb)
+	{
+		src_img = RenderTargetsVK.ImageOf((VkImageView)rt_Depth->pZRT);
+		dst_img = RenderTargetsVK.ImageOf((VkImageView)rt_tempzb->pZRT);
+	}
+	do_depth = VK_NULL_HANDLE != src_img && VK_NULL_HANDLE != dst_img;
+	const BOOL do_pos = r5_ssfx_special_pos_active() && rt_Position && rt_Accumulator &&
+	    rt_Position->pRT && rt_Accumulator->pRT;
+	if (!do_depth && !do_pos)
+		return FALSE;
 
 	RenderScopeVK.End(cmd);
 
-	//	rt_Depth: VK_RenderScope::End(cmd) ONLY calls vkCmdEndRendering plus
-	//	perf bookkeeping - it does NOT transition any attachment's layout; only
-	//	Set() does that (this class's own header comment, vkRenderTarget.h).
-	//	rt_Depth is therefore still DEPTH_STENCIL_ATTACHMENT_OPTIMAL here,
-	//	exactly the real state RenderToTarget's own raw-End precedent relies on
-	//	for the swapchain (COLOR_ATTACHMENT_OPTIMAL before/after its own End()
-	//	call, this file). The RCache.set_ZB/set_RT_apply reopen below runs
-	//	through Set(), which performs the shader-read <-> attachment transition
-	//	on ITS OWN images - but this barrier is not that path, so it must state
-	//	rt_Depth's true current layout itself.
-	const r5_blit_side depth_src{src_img, m_width, m_height,
-		VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-		VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-		VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-		VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-		VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
+	if (do_pos)
+	{
+		//	CopyColor is legal mid-G-buffer: the scope is closed above and the reopen below
+		//	LOADs. It declines (samples, format or extent mismatch) with nothing recorded;
+		//	then pos_special reads whatever the accumulator held, so say so once.
+		static bool s_pos_copy_declined_logged = false;
+		if (!RenderTargetsVK.CopyColor(cmd, (VkImageView)rt_Position->pRT, (VkImageView)rt_Accumulator->pRT) &&
+		    !s_pos_copy_declined_logged)
+		{
+			s_pos_copy_declined_logged = true;
+			VkLog(ELogCategory::Resource, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+			    "VK ssfx pos_special: Position->Accumulator pre-HUD copy declined, no-HUD depth is stale");
+		}
+	}
+	if (do_depth)
+	{
+		//	rt_Depth: VK_RenderScope::End(cmd) ONLY calls vkCmdEndRendering plus
+		//	perf bookkeeping - it does NOT transition any attachment's layout; only
+		//	Set() does that (this class's own header comment, vkRenderTarget.h).
+		//	rt_Depth is therefore still DEPTH_STENCIL_ATTACHMENT_OPTIMAL here,
+		//	exactly the real state RenderToTarget's own raw-End precedent relies on
+		//	for the swapchain (COLOR_ATTACHMENT_OPTIMAL before/after its own End()
+		//	call, this file). The RCache.set_ZB/set_RT_apply reopen below runs
+		//	through Set(), which performs the shader-read <-> attachment transition
+		//	on ITS OWN images - but this barrier is not that path, so it must state
+		//	rt_Depth's true current layout itself.
+		const r5_blit_side depth_src{src_img, m_width, m_height,
+			VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+			VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+			VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+			VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+			VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
 
-	//	rt_tempzb: rests at SHADER_READ_ONLY_OPTIMAL both before and after - it
-	//	is NEVER bound as an attachment through the normal scope machinery,
-	//	only copied into (here) and sampled (models_scope_zwrite.s's "s_base"),
-	//	so its resting layout never changes and its VK_RenderTargets record
-	//	stays truthful without this call updating it. Real prior-frame hazard,
-	//	not a discard: last frame's zwrite/ reticle draws sampled it, so the
-	//	barrier below waits on that fragment-shader read before the transfer
-	//	write, exactly as a persisting, every-frame-resampled target requires.
-	const r5_blit_side depth_dst{dst_img, m_width, m_height,
-		VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-		VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
+		//	rt_tempzb: rests at SHADER_READ_ONLY_OPTIMAL both before and after - it
+		//	is NEVER bound as an attachment through the normal scope machinery,
+		//	only copied into (here) and sampled (models_scope_zwrite.s's "s_base"),
+		//	so its resting layout never changes and its VK_RenderTargets record
+		//	stays truthful without this call updating it. Real prior-frame hazard,
+		//	not a discard: last frame's zwrite/ reticle draws sampled it, so the
+		//	barrier below waits on that fragment-shader read before the transfer
+		//	write, exactly as a persisting, every-frame-resampled target requires.
+		const r5_blit_side depth_dst{dst_img, m_width, m_height,
+			VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+			VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
 
-	r5_transfer_copy_depth(cmd, depth_src, depth_dst);
+		r5_transfer_copy_depth(cmd, depth_src, depth_dst);
+	}
 
 	//	Reopen the SAME G-buffer set phase_scene_begin established - LOAD, not
 	//	CLEAR, so the content this closed scope was holding (this frame's
@@ -2728,6 +2763,7 @@ void CRenderTarget::scope3dss_tempzb_update()
 	RCache.set_RT(rt_MotionVectors->pRT, 3);
 	RCache.set_ZB(rt_Depth->pZRT);
 	RCache.set_RT_apply();
+	return do_pos;
 }
 
 
@@ -14996,6 +15032,19 @@ void CRenderTarget::phase_3DSSReticle()
 	RImplementation.render_ScopeSorted();
 }
 
+//	Binds $user$ssfx_pos_special (SSS24 special-position buffer, r5_ssfx_special_pos.h) on a
+//	build list whose shader declares s_pos_special (ssfx_ao, ssfx_sss, ssfx_sss_ext). Nothing
+//	is pushed when the shader does not reflect the slot or the module is gated off (the slot
+//	then reads the logged transparent-black stand-in, as before the module existed).
+static void r5_bind_pos_special(STextureList* list, R_constant_table& table)
+{
+	CRT* rt = r5_ssfx_pos_special();
+	if (!rt || !rt->pTexture)
+		return;
+	if (const R_constant* c = table.get("s_pos_special"))
+		list->push_back(std::make_pair(u32(c->samp.index), rt->pTexture));
+}
+
 BOOL CRenderTarget::ssfxao_init()
 {
 	if (!rt_ssfx_temp || !rt_ssfx_temp3 || !rt_ssfx_ao)
@@ -15034,6 +15083,7 @@ BOOL CRenderTarget::ssfxao_init()
 	bind_if(g_ssfxao_build_tex, g_ssfxao_build_table, "s_motion_vectors", rt_MotionVectors);
 	bind_if(g_ssfxao_build_tex, g_ssfxao_build_table, "ssfx_ao", rt_ssfx_ao);
 	bind_if(g_ssfxao_build_tex, g_ssfxao_build_table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_pos_special(g_ssfxao_build_tex, g_ssfxao_build_table);
 	if (const R_constant* J = g_ssfxao_build_table.get("jitter0"))
 		g_ssfxao_build_tex->push_back(std::make_pair(u32(J->samp.index), g_ssfx_jitter));
 
@@ -16479,6 +16529,7 @@ BOOL CRenderTarget::ssfxsss_init()
 	bind_if(g_ssfxsss_build_tex, g_ssfxsss_build_table, "s_motion_vectors", rt_MotionVectors);
 	bind_if(g_ssfxsss_build_tex, g_ssfxsss_build_table, "sss_image", rt_ssfx_sss);
 	bind_if(g_ssfxsss_build_tex, g_ssfxsss_build_table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_pos_special(g_ssfxsss_build_tex, g_ssfxsss_build_table);
 	if (const R_constant* J = g_ssfxsss_build_table.get("jitter0"))
 		g_ssfxsss_build_tex->push_back(std::make_pair(u32(J->samp.index), g_ssfx_jitter));
 
@@ -16746,6 +16797,7 @@ BOOL CRenderTarget::ssfxsssext_init()
 	bind_if(g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table, "s_motion_vectors", rt_MotionVectors);
 	bind_if(g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table, "sss_image", rt_ssfx_sss_ext);
 	bind_if(g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_pos_special(g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table);
 	if (const R_constant* J = g_ssfxsssext_build_table.get("jitter0"))
 		g_ssfxsssext_build_tex_ext->push_back(std::make_pair(u32(J->samp.index), g_ssfx_jitter));
 
@@ -16754,6 +16806,7 @@ BOOL CRenderTarget::ssfxsssext_init()
 	bind_if(g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table, "s_motion_vectors", rt_MotionVectors);
 	bind_if(g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table, "sss_image", rt_ssfx_sss_ext2);
 	bind_if(g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_pos_special(g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table);
 	if (const R_constant* J = g_ssfxsssext_build_table.get("jitter0"))
 		g_ssfxsssext_build_tex_ext2->push_back(std::make_pair(u32(J->samp.index), g_ssfx_jitter));
 

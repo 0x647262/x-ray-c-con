@@ -29,6 +29,7 @@
 #include "r5_rendertarget.h"
 #include "r5_fluid.h" // r5_fluid_update/r5_fluid_volumes - CRender::Render() below
 #include "r5_bus_passes.h" // r5_bus_phase - the shader bus pass slots in CRender::Render() below
+#include "r5_ssfx_special_pos.h"
 #include "../xrRenderPC_R4/r2_types.h"
 #include "../../xrEngine/environment.h"
 #include "r5_create_shader.h"
@@ -2187,7 +2188,7 @@ static const char* const k_r5_phase_marker[] = {
 	"R5 phase: hom", "R5 phase: sky layer", "R5 phase: scene begin", "R5 phase: flat",
 	"R5 phase: walk", "R5 phase: admit", "R5 phase: sort", "R5 phase: draw",
 	"R5 phase: fluid", "R5 phase: dynamic", "R5 phase: particles gbuffer", "R5 phase: hud",
-	"R5 phase: lods", "R5 phase: details", "R5 phase: wallmarks", "R5 phase: sun smap",
+	"R5 phase: lods", "R5 phase: details", "R5 phase: wallmarks", "R5 phase: ssfx data", "R5 phase: sun smap",
 	"R5 phase: rain", "R5 phase: ssfx sss", "R5 phase: sky depth", "R5 phase: water",
 	"R5 phase: distort", "R5 phase: accumulate", "R5 phase: spot smap", "R5 phase: point smap",
 	"R5 phase: spot volumetric", "R5 phase: emissive", "R5 phase: ssao", "R5 phase: composite",
@@ -12240,8 +12241,13 @@ void CRender::Render()
 		//	mechanics and why the scene's G-buffer scope has to close and
 		//	reopen around it. Gated on scope_3D_fake_enabled exactly as R4
 		//	gates its own copy.
-		if (scope_3D_fake_enabled && Target)
-			Target->scope3dss_tempzb_update();
+		//	The same scope break also takes the SSS24 pre-HUD Position snapshot
+		//	(rt_Position -> rt_Accumulator) when the special-position module is active.
+		//	prehud_pos pairs the snapshot with the special-position draw below: the accumulator
+		//	holds last frame's lighting until a snapshot overwrites it.
+		BOOL prehud_pos = FALSE;
+		if ((scope_3D_fake_enabled || r5_ssfx_special_pos_active()) && Target)
+			prehud_pos = Target->gbuffer_prehud_snapshot(scope_3D_fake_enabled);
 
 		//	The weapon in the player's hands. It is not in the spatial database -
 		//	the HUD manager hands its visuals straight to the graph manager - so
@@ -12318,6 +12324,17 @@ void CRender::Render()
 			R5_PHASE(R5P_wmarks);
 			Target->phase_wallmarks();
 			m_wallmarks_engine->Render();
+		}
+
+		//	SSS24 data passes, R4's slot (r4_R_render.cpp): after wallmarks and before rain.
+		//	$user$ssfx_pos_special (packed normal, no-HUD depth, material id) for SSS/AO, then
+		//	the terrain height map (one-shot, waits for its textures). Both close the open
+		//	scope and restore the staged targets; phase_rain below binds its own. Each is a
+		//	cheap no-op when its module is gated off.
+		{
+			R5_PHASE(R5P_ssfx_data);
+			if (prehud_pos)
+				r5_ssfx_special_pos_draw();
 		}
 
 		//	R4's DEFER_RAIN slot: the G-buffer is complete, sky and the
@@ -13290,7 +13307,7 @@ void CRender::Render()
 			static const char* const s_name[] =
 			{
 				"hom", "skyL", "sceneBg", "flat*", "walk", "admit", "sort", "draw", "fluid", "dyn",
-				"partG", "hud", "lods", "details", "wmark", "smap", "rain",
+				"partG", "hud", "lods", "details", "wmark", "ssfxData", "smap", "rain",
 				//	The ssfx slots follow their enum positions exactly: sss
 				//	right after rain, ssr/water right after comp, fog right
 				//	after bloom (r5.h eR5Phase is the order contract). ssfxRain
