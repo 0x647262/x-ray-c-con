@@ -12,6 +12,7 @@ extern ECORE_API Fvector3 ps_ssfx_sun_resolution;
 extern ECORE_API Fvector3 ps_ssfx_sun_delay;
 extern ECORE_API float ps_ssfx_upscaler_sharp;
 extern ECORE_API int ps_ssfx_upscaler;
+ECORE_API int ssfx_effective_upscaler();
 extern ECORE_API u32 ps_r_dlsspreset_token;
 extern ECORE_API Fvector4 ps_ssfx_dlss;
 extern ECORE_API Fvector4 ps_ssfx_fsr;

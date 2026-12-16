@@ -697,6 +697,20 @@ float ps_ssfx_upscaler_sharp = 0.5;
 int ps_ssfx_upscaler = 0;
 int ps_ssfx_upscaler_automipmap = 1;
 
+//	The upscaler the render path may act on. ps_ssfx_upscaler is only ever set
+//	by the "ssfx_upscaler" command, which only the R4 (USE_DX11) console
+//	registers and whose wrappers only R4 links; every other renderer has no
+//	upscaler, so it reads NONE here whatever the variable holds. A query, not
+//	a reset: the variable is left alone.
+int ssfx_effective_upscaler()
+{
+#if defined(USE_DX11)
+	return ps_ssfx_upscaler;
+#else
+	return Device.Upscalers::NONE;
+#endif
+}
+
 Fvector4 ps_ssfx_dev_1 = { 0,0,0,0 };
 Fvector4 ps_ssfx_dev_2 = { 0,0,0,0 };
 Fvector4 ps_ssfx_dev_3 = { 0,0,0,0 };
