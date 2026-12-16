@@ -41,6 +41,7 @@
 #include "r5_create_shader.h"
 #include "r5_corpus_shader.h"
 #include "r5_rendertarget.h"
+#include "r5_bus_textures.h"
 #include "../xrRenderVK/vkShaderCache.h"
 #include "../xrRenderVK/vkLog.h"
 #include "../xrRenderVK/vkConstantTable.h"
@@ -4218,6 +4219,11 @@ class CRenderDeviceRenderR5 : public IRenderDeviceRender
 			    "running the full reset bracket");
 		}
 
+		//	Shader bus texture aliases hold surfaces that are about to be
+		//	destroyed or replaced (render targets are not refcounted, so an alias
+		//	would keep a dead handle); the next Begin() re-applies the new ones.
+		r5_bus_textures_release();
+
 		// Both caches are about to go stale the moment reset_begin below
 		// deletes Target: RCache's raw RT/ZB/texture identity table, and
 		// the VK render scope's belief that it is open on a command buffer
@@ -4334,6 +4340,10 @@ public:
 		// Invalidate() directly, not the g_dedicated_server-gated
 		// OnFrameEnd(): full device teardown must invalidate unconditionally.
 		RCache.Invalidate();
+
+		//	Shader bus texture aliases and their lane-texture references, before
+		//	the resource manager they are registered in goes away.
+		r5_bus_textures_destroy();
 
 		//	Releases the scratch render target and compiled shader/pipeline
 		//	state r5_output_grade_apply() (called from End() below) lazily
@@ -4835,6 +4845,12 @@ public:
 		t0 = r5_diag_qpc(dbg);
 		r5_vk_residency_tick();
 		s_rfb_ticks[RFB_Residency] += r5_diag_qpc(dbg) - t0;
+
+		//	Shader bus texture lanes: re-point each `$user$bus_<id>` alias at its
+		//	lane texture's current surface before any draw samples it. After the
+		//	residency tick (a published candidate may have replaced a surface) and
+		//	after any reset bracket above (render targets may be new).
+		r5_bus_textures_update();
 
 		//	Marks Begin()'s tail - only reached on the path that actually
 		//	completes Begin(). End()'s seqrender_span is measured against

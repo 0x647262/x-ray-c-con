@@ -1563,7 +1563,7 @@ static bool bus_fits_vector(R_constant* C)
 	return true;
 }
 
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 void bus_alias(LPSTR out, u32 size, LPCSTR id, bool buffer, bool uint_rows);
 
 // a slot past its stage's texture count would write past the backend's per-stage arrays
@@ -1573,7 +1573,7 @@ bool bus_slot_fits(u32 slot)
 		return slot < CBackend::mtMaxPixelShaderTextures;
 	if (slot < CTexture::rstGeometry)
 		return slot - CTexture::rstVertex < CBackend::mtMaxVertexShaderTextures;
-#ifdef USE_DX11
+#if defined(USE_DX11) || defined(USE_VK)
 	if (slot >= CTexture::rstCompute)
 		return slot - CTexture::rstCompute < CBackend::mtMaxComputeShaderTextures;
 #endif
@@ -1777,7 +1777,7 @@ void CBlender_Compile::SetMapping()
 		if (!cname || 0 != strncmp(cname, "bus_", 4))
 			continue;
 
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 		// a bus_ resource binds its lane's buffer or texture unless the .s binds that slot
 		if (C->type == RC_dx10texture)
 		{
@@ -1797,6 +1797,12 @@ void CBlender_Compile::SetMapping()
 			string256 alias;
 			if (C->dimension == D3D_SRV_DIMENSION_BUFFER)
 			{
+#if defined(USE_VK)
+				// a texel buffer needs a descriptor writer the VK draw path does not have yet,
+				// so the lane is not declared and the binding reads the empty stand-in buffer
+				ShaderBus::refuse(cname, "is a buffer lane, which this renderer does not bind");
+				continue;
+#else
 				const bool uint_rows = C->return_type == D3D_RETURN_TYPE_UINT;
 				if (!uint_rows && C->return_type != D3D_RETURN_TYPE_FLOAT)
 				{
@@ -1806,6 +1812,7 @@ void CBlender_Compile::SetMapping()
 				if (!ShaderBus::declare(cname, 1, uint_rows ? ShaderBus::kind_uint : ShaderBus::kind_float))
 					continue;
 				bus_alias(alias, sizeof(alias), cname + 4, true, uint_rows);
+#endif
 			}
 			else
 				xr_sprintf(alias, "$user$%s", cname);

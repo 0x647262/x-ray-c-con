@@ -4064,6 +4064,10 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 						//	result fails its next check instead of being trusted.
 						fp_reg_gen = r5_resources()->TextureRegistryGen();
 						t = r5_resources()->FindTexture(s.name.c_str());
+						//	A shader-bus lane declared `Texture2D bus_<id>` that no
+						//	blender list bound reads its `$user$bus_<id>` alias.
+						if (!t)
+							t = r5_bus_alias_texture(s.name.c_str());
 					}
 					if (!t && 0 == xr_strcmp(s.name.c_str(), "s_tonemap"))
 						t = r5_resources()->FindTexture("$user$tonemap");
@@ -5700,6 +5704,8 @@ void vk_submit_dispatch(VkShaderModule cs, const R_constant_table* ctable,
 				CTexture* t = (s.slot < CBackend::mtMaxPixelShaderTextures) ? from[s.slot] : nullptr;
 				if (!t)
 					t = r5_resources()->FindTexture(s.name.c_str());
+				if (!t && VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE == s.type)
+					t = r5_bus_alias_texture(s.name.c_str());
 				if (t)
 					MarkUsedThisFrame(t); // evaluated for this dispatch's descriptors - see vkSH_Texture.h
 				VkImage surface = t ? (VkImage)t->surface_get_for_bind() : VK_NULL_HANDLE;
