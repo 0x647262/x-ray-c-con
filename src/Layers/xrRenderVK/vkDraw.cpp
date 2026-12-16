@@ -3413,7 +3413,10 @@ static VK_PipelineManager::Entry r5_pso_l1_get(const VK_PipelineKey& key, u64 pu
 		return slot.entry;
 	slot.entry = PipelineManagerVK.GetGraphics(key, info);
 	slot.key = key;
-	slot.valid = TRUE;
+	//	A VK_NULL_HANDLE is either a permanent failure, which the manager caches
+	//	itself, or a transient OOM that must be retried after its backoff; only
+	//	a real pipeline is worth memoising here.
+	slot.valid = (VK_NULL_HANDLE != slot.entry.pipeline) ? TRUE : FALSE;
 	return slot.entry;
 }
 
@@ -3603,11 +3606,11 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 		if (ds) info.stages |= VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
 
 		pso = r5_pso_l1_get(key, purge_epoch, info);
-		//	Memoised even when the build failed: the manager caches that answer
-		//	too, and repeating the lookup would not change it.
+		//	Same rule as r5_pso_l1_get: a failed build is looked up again, so a
+		//	transient OOM recovers once its backoff passes.
 		c.key = key;
 		c.entry = pso;
-		c.key_valid = TRUE;
+		c.key_valid = (VK_NULL_HANDLE != pso.pipeline) ? TRUE : FALSE;
 	}
 
 	if (VK_NULL_HANDLE == pso.pipeline)
