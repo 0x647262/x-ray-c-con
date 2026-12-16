@@ -6,6 +6,8 @@
 
 #if defined(USE_VK)
 #	include "../xrRenderVK/vkRenderTarget.h"
+#	include "RenderDebug.h"
+#	include <algorithm>
 #endif
 
 dxUIRender UIRenderImpl;
@@ -161,11 +163,37 @@ void dxUIRender::SetScissor(Irect* rect)
 void dxUIRender::GetActiveTextureResolution(Fvector2& res)
 {
 	CTexture* T = RCache.get_ActiveTexture(0);
-	//	A shader whose list binds nothing at stage 0 leaves the slot null (the VK
-	//	backend clears slots the incoming list does not name); there is no
-	//	texture to size. 1x1, not 0x0: CUIStaticItem divides UVs by this size.
+#if defined(USE_VK)
+	//	VK keeps a shader's textures at their canonical binding slots and clears
+	//	the slots the incoming list does not name, so a shader that declares one
+	//	texture leaves slot 0 empty where DX11's FXC would have packed it at t0
+	//	(s3ds_scope_late.ps: s_position is t0 on DX11, slot 17 here). DX11 sized
+	//	the UI static from that texture; use the first bound pixel texture.
 	if (!T)
 	{
+		const u32 slot = RCache.get_FirstPixelTextureSlot();
+		if (~0u != slot)
+			T = RCache.get_ActiveTexture(slot);
+	}
+#endif
+	//	No pixel texture is bound at all: there is nothing to size. 1x1, not 0x0:
+	//	CUIStaticItem divides UVs by this size.
+	if (!T)
+	{
+#if defined(USE_VK)
+		//	A UI static with no texture is a content bug the 1x1 hides: name the
+		//	shader once so it shows up in a -dxdebug log.
+		if (RenderDebug::Enabled())
+		{
+			static xr_vector<xr_string> s_reported;
+			const xr_string name = RCache.ps_name ? RCache.ps_name : "?";
+			if (std::find(s_reported.begin(), s_reported.end(), name) == s_reported.end())
+			{
+				s_reported.push_back(name);
+				Msg("! UI: static drawn with shader ps='%s' binds no pixel texture; sizing it 1x1", name.c_str());
+			}
+		}
+#endif
 		res.set(1.f, 1.f);
 		return;
 	}

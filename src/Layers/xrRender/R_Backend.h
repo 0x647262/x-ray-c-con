@@ -479,6 +479,20 @@ public:
 	} stat;
 
 public:
+#ifdef USE_VK
+	//	Lowest pixel-stage slot that currently holds a texture, ~0u when none. VK
+	//	keeps the slots in the shader's canonical binding order, not DX11's packed
+	//	t0.., so a shader that declares one texture (s3ds_scope_late's s_position,
+	//	slot 17) has nothing at slot 0 - see dxUIRender::GetActiveTextureResolution.
+	IC u32 get_FirstPixelTextureSlot() const
+	{
+		for (u32 w = 0; w < SlotOccupancy::words; ++w)
+			for (u32 b = 0; b < 64 && occupied_ps.bits[w] >> b; ++b)
+				if ((occupied_ps.bits[w] >> b) & 1u)
+					return w * 64 + b;
+		return ~0u;
+	}
+#endif
 	IC CTexture* get_ActiveTexture(u32 stage)
 	{
 		CTexture* T = NULL;
