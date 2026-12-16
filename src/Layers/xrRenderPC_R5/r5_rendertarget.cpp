@@ -15575,7 +15575,11 @@ BOOL CRenderTarget::ssfxbloom_init()
 	//	binds, exactly like R4.
 	xr_delete(g_ssfxbloom_combine_tex);
 	g_ssfxbloom_combine_tex = xr_new<STextureList>();
+	//	Both names: the GAMMA SSS24 and Atmospherics ssfx_bloom_combine.ps declare
+	//	s_ssfx_bloom (live log: slot t38 left unbound with s_bloom only), while R4's
+	//	blender still names s_bloom. bind_if skips whichever one the body lacks.
 	bind_if(g_ssfxbloom_combine_tex, g_ssfxbloom_combine_table, "s_bloom", rt_ssfx_bloom_tmp2);
+	bind_if(g_ssfxbloom_combine_tex, g_ssfxbloom_combine_table, "s_ssfx_bloom", rt_ssfx_bloom_tmp2);
 	bind_if(g_ssfxbloom_combine_tex, g_ssfxbloom_combine_table, "s_bloom_lens", rt_ssfx_bloom_lens);
 	bind_if(g_ssfxbloom_combine_tex, g_ssfxbloom_combine_table, "s_emissive", rt_ssfx_bloom_emissive);
 	{
@@ -16961,9 +16965,16 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 			xr_strcpy(farthest_txt, "n/a");
 		else
 			xr_sprintf(farthest_txt, sizeof(farthest_txt), "%.1fm", _sqrt(farthest_occupied_sq));
-		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK ssfx_sss_ext admission: %u considered, %u within 28.3m (candidates), %u newly admitted | %u/8 occupied | farthest occupied %s",
-		    g_ssfxsssext_considered, g_ssfxsssext_candidates_seen, g_ssfxsssext_admitted,
-		    occupied, farthest_txt);
+		//	One line per second of device time: this runs every frame and was 10% of the log.
+		static u32 s_last_admission_log_ms = 0;
+		const u32 now_ms = Device.dwTimeGlobal;
+		if (now_ms - s_last_admission_log_ms >= 1000)
+		{
+			s_last_admission_log_ms = now_ms;
+			VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK ssfx_sss_ext admission: %u considered, %u within 28.3m (candidates), %u newly admitted | %u/8 occupied | farthest occupied %s",
+			    g_ssfxsssext_considered, g_ssfxsssext_candidates_seen, g_ssfxsssext_admitted,
+			    occupied, farthest_txt);
+		}
 	}
 
 	RCache.set_VS(g_ssfxsssext_build_vs);
