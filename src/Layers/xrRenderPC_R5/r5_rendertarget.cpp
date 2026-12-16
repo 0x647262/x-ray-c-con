@@ -45,6 +45,10 @@
 #include "../xrRender/FBasicVisual.h"
 #include "r5_rendertarget.h"
 #include "r5_bus_passes.h" // r5_bus_post_needs_image
+#include "r5_ssfx_scope.h"
+#include "r5_ssfx_special_pos.h"
+#include "r5_ssfx_terrain.h"
+#include "r5_ssfx_water_data.h"
 //	FVF::TL / FVF::F_TL - the "already transformed" vertex R4 feeds every
 //	mounted full-screen stub.vs through (its g_combine, r4_rendertarget.cpp).
 //	Not reachable through any other header in this chain; r5_sectors.cpp and
@@ -2623,6 +2627,15 @@ BOOL CRenderTarget::Create()
 	if (!rt_menu_color || !rt_menu_mask)
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: menu compositor targets unavailable, PP UI falls back to the ungraded direct path");
 
+	//	SSS24 / 3DSS modules. Each owns its targets and gates itself (ssfx_core plus its own
+	//	shader files), so a stock install creates nothing here. After rt_scene so the scope
+	//	module's scene copy takes its format. Nothing may be recorded here (outside
+	//	BeginFrame); the targets are zero-filled by the prime hooks in phase_frame_begin.
+	r5_ssfx_scope_create(m_width, m_height, rt_scene ? rt_scene->fmt : D3DFMT_A8R8G8B8);
+	r5_ssfx_special_pos_create(m_width, m_height);
+	r5_ssfx_terrain_create();
+	r5_ssfx_water_data_create(m_width, m_height);
+
 	if (!Valid())
 	{
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: G-buffer creation failed at %ux%u", m_width, m_height);
@@ -3000,6 +3013,14 @@ void CRenderTarget::Destroy()
 	m_menu_distort_ready = FALSE;
 	m_menu_distort_failed = FALSE;
 	m_pp_chain = 0;
+	//	SSS24 module targets go last: the texture lists above (ssfxsss/ssfxao/... build
+	//	lists, the pp lists) bind them and are freed by the shutdowns, so no list outlives
+	//	a target. Device reset reaches here through Target destroy/create, so no
+	//	separate release hook exists.
+	r5_ssfx_water_data_destroy();
+	r5_ssfx_terrain_destroy();
+	r5_ssfx_special_pos_destroy();
+	r5_ssfx_scope_destroy();
 	//	Prime latch, same reset reason as m_lum_primed above: vid_restart
 	//	deletes and re-Creates the object, so the next phase_frame_begin must
 	//	re-arm the clear against the fresh target.
@@ -4640,6 +4661,18 @@ void CRenderTarget::phase_frame_begin()
 		r5_set_single_RT(rt_secondVP->pRT, nullptr);
 		RenderScopeVK.ClearNextOpen("secondVP prime", 0.f);
 		RCache.set_RT_apply();
+	}
+
+	//	SSS24 / 3DSS module targets: one-time zero fill so no shader samples them in
+	//	UNDEFINED layout (dry-weather frames, before the first scope-in, before the first
+	//	terrain build). Create() runs outside BeginFrame and cannot clear. Each hook is a
+	//	cheap no-op once primed or when its module is gated off.
+	if (FrameLoopVK.m_frame_valid)
+	{
+		r5_ssfx_scope_prime();
+		r5_ssfx_special_pos_prime();
+		r5_ssfx_terrain_prime();
+		r5_ssfx_water_data_prime();
 	}
 
 	//	Expose the sky the way R4 does: point s_tonemap at the completed
