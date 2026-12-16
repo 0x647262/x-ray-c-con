@@ -89,6 +89,15 @@ public:
 	// (RCache.invalidate_RT()).
 	BOOL GenerateMips(VkCommandBuffer cmd, VkImageView view);
 
+	// Fills EVERY level of a plain single-sample colour target with `rgba`
+	// (vkCmdClearColorImage, whole image) and leaves it in SHADER_READ_ONLY_OPTIMAL
+	// with a clean mip chain. The old contents are dead (the barrier leaves UNDEFINED),
+	// so it is also the way to give a new target defined contents. FALSE with nothing
+	// recorded for an unknown view, a depth, multisampled or layered target. Same
+	// legality as CopyColor: illegal inside a rendering scope, and the caller MUST
+	// invalidate its staged RT bindings afterwards (RCache.invalidate_RT()).
+	BOOL ClearColor(VkCommandBuffer cmd, VkImageView view, const float rgba[4]);
+
 	// A 3D colour-attachment volume: ONE image reachable both as a layered
 	// attachment and as a volume texture. Two views are required, not a
 	// convenience - a 2D_ARRAY view cannot back an HLSL Texture3D sample, and

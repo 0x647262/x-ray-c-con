@@ -1756,6 +1756,57 @@ BOOL VK_RenderTargets::GenerateMips(VkCommandBuffer cmd, VkImageView view)
 	return TRUE;
 }
 
+BOOL VK_RenderTargets::ClearColor(VkCommandBuffer cmd, VkImageView view, const float rgba[4])
+{
+	if (VK_NULL_HANDLE == cmd || VK_NULL_HANDLE == view)
+		return FALSE;
+
+	VkImage image = VK_NULL_HANDLE;
+	u32 levels = 1;
+	VkImageLayout prior = VK_IMAGE_LAYOUT_UNDEFINED;
+	{
+		xrCriticalSectionGuard guard(m_guard);
+		auto it = m_records.find(view);
+		if (it == m_records.end())
+			return FALSE;
+		Record& rec = it->second;
+		//	Plain single-sample, single-layer colour only, the same set CopyColor takes.
+		if (rec.depth || rec.samples != VK_SAMPLE_COUNT_1_BIT || rec.resolve_image != VK_NULL_HANDLE || rec.layers != 1)
+			return FALSE;
+		image = rec.image;
+		levels = rec.mips;
+		prior = rec.layout;
+		//	Every level takes the one value, so a chain is consistent afterwards.
+		rec.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		rec.mips_dirty = FALSE;
+	}
+
+	constexpr VkPipelineStageFlags2 transfer = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+	const VkPipelineStageFlags2 read_stages = HWVK.UploadConsumerStages();
+	VkPipelineStageFlags2 prior_stage;
+	VkAccessFlags2 prior_access;
+	r5_src_scope(prior, prior_stage, prior_access);
+
+	//	The old contents are dead, so the image leaves UNDEFINED; the prior scope's
+	//	stage and access still order an earlier attachment or sampled use before the write.
+	const VkImageMemoryBarrier2 to_dst = r5_mip_barrier(image, 0, levels, VK_IMAGE_LAYOUT_UNDEFINED,
+	                                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+	                                                    prior_stage, prior_access, transfer, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+	r5_record_barriers(cmd, &to_dst, 1);
+
+	VkClearColorValue value{};
+	memcpy(value.float32, rgba, sizeof(value.float32));
+	const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
+	vkCmdClearColorImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &value, 1, &range);
+
+	const VkImageMemoryBarrier2 to_read = r5_mip_barrier(image, 0, levels, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+	                                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+	                                                     transfer, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+	                                                     read_stages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+	r5_record_barriers(cmd, &to_read, 1);
+	return TRUE;
+}
+
 void VK_RenderTargets::TransitionForCompute(VkCommandBuffer cmd, VkImage image, BOOL writing)
 {
 	VkImageMemoryBarrier2 b[2];
