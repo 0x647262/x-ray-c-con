@@ -2027,7 +2027,7 @@ void r5_pipeline_selftest()
 
 	VkLog(ELogCategory::Pipeline, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
 	    "VK psotest: %u built, %u hits, %u failures, %u VS inputs, %u constants, %u resources - %s",
-	    built, hit, PipelineManagerVK.failures,
+	    built, hit, u32(PipelineManagerVK.failures),
 	    u32(vs_stage.inputs.size()), u32(table.table.size()), u32(vs_stage.resources.size()),
 	    (0 == assert_fail) ? "GATE 3.2 PASS" : "GATE 3.2 FAIL");
 }
@@ -5144,7 +5144,7 @@ public:
 			VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
 			    "VK frame %u: %u draws, %u skipped (last %u frames), %u pipelines, %u hits, ring %uK peak",
 			    frames, DrawStatsVK.draws - prev_draws, DrawStatsVK.draws_skipped - prev_skipped, span,
-			    PipelineManagerVK.builds, PipelineManagerVK.hits, u32(ConstantRingVK.cursor / 1024));
+			    u32(PipelineManagerVK.builds), u32(PipelineManagerVK.hits), u32(ConstantRingVK.cursor / 1024));
 		r5_report_dump();
 			VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
 			    "VK frame %u: UI flushes %u (%u empty, %u with no open scope) - a non-zero "

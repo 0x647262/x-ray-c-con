@@ -10555,7 +10555,7 @@ void CRender::render_scene_flat()
 		    "emissive %u/%u drawn | dtex %.1f m",
 		    m_scene_reports, u32(Visuals.size()), drawn, culled, occluded, tiny,
 		    skip_hier, skip_lod, skip_lod_child, nulls, skipped, starved,
-		    PipelineManagerVK.builds, u32(ConstantRingVK.cursor / 1024),
+		    u32(PipelineManagerVK.builds), u32(ConstantRingVK.cursor / 1024),
 		    u32(ConstantRingVK.slice_size / 1024), b2f_forward, water_ssfx, wmarks, lods,
 		    no_sector, sector_unreached, m_emissive_drawn, m_emissive_collected, r_dtex_range);
 		//	Per-type counts, because a bare draw total says nothing about which

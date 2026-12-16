@@ -1011,7 +1011,7 @@ void CRender::PrewarmPipelines()
 	    " (graphics+compute)",
 	    PipelineManagerVK.builds - builds_before, PipelineManagerVK.hits - hits_before,
 	    PipelineManagerVK.failures - failures_before, reuse_load,
-	    PipelineManagerVK.builds, PipelineManagerVK.hits, PipelineManagerVK.failures, reuse_run);
+	    u32(PipelineManagerVK.builds), u32(PipelineManagerVK.hits), u32(PipelineManagerVK.failures), reuse_run);
 }
 
 //	True when the scene walk has an element to draw this shader with: the
