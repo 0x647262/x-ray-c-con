@@ -1800,6 +1800,11 @@ public:
 	u64 timeline_epoch = 0; // identity of the current timeline semaphore epoch
 	Frame frames[R5_FRAMES_IN_FLIGHT];
 	u32 frame_index = 0; // cycles 0..R5_FRAMES_IN_FLIGHT-1
+	// Bumped by every BeginFrame that starts a recording (vkBeginCommandBuffer). A command
+	// buffer HANDLE does not identify a recording: the slot's buffer is reset and re-begun each
+	// time it comes round, and Create() can hand back a freed buffer's handle. State memos about
+	// "what this command buffer already holds" (vkDraw.cpp VK_DrawStateCache) key on this.
+	u64 record_serial = 0;
 	u32 image_index = 0; // acquired swapchain image, valid between Begin/EndFrame
 	// binary, per swapchain image: submit signals, present waits
 	xr_vector<VkSemaphore> render_done;

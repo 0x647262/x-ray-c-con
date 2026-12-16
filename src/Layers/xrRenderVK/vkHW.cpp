@@ -5481,6 +5481,7 @@ BOOL VK_FrameLoop::BeginFrame(float r, float g, float b, VkImageView offscreen_t
 	const VkResult begin_res = vkBeginCommandBuffer(f.cmd, &bi);
 	if (VK_SUCCESS != begin_res)
 		r5_wsi_fatal("vkBeginCommandBuffer", begin_res);
+	++record_serial;
 	m_active_view = offscreen ? offscreen_target : HWVK.swapchain_views[image_index];
 	m_offscreen_active = offscreen;
 	m_frame_valid = TRUE;

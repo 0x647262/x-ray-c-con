@@ -2121,6 +2121,12 @@ struct VK_StencilOps
 struct VK_DrawStateCache
 {
 	VkCommandBuffer cmd = VK_NULL_HANDLE;
+	//	FrameLoopVK.record_serial of the recording the slots below describe. The handle alone
+	//	cannot tell recordings apart: BeginFrame resets and re-begins the slot's buffer every
+	//	round, and a frame loop rebuilt by a device reset allocates new buffers that may reuse a
+	//	freed handle - an equal handle with a stale `primed` skips every vkCmdSet* on a command
+	//	buffer that holds none (VUID-vkCmdDraw-None-07831 and friends).
+	u64 record_serial = 0;
 	u32 scope_generation = 0;
 	//	PipelineManagerVK.PurgeEpoch() as last seen by this memo. A change means
 	//	a module was destroyed/replaced or the pipelines were dropped, so the
@@ -2191,9 +2197,10 @@ struct VK_DrawStateCache
 	//	buffer with elision on does NOT come here - vkCmdEndRendering/
 	//	vkCmdBeginRendering leave pipeline, dynamic state, vertex/index and push
 	//	descriptor bindings alone, so only scope_generation moves.
-	void Reset(VkCommandBuffer c, u32 generation)
+	void Reset(VkCommandBuffer c, u32 generation, u64 serial)
 	{
 		cmd = c;
+		record_serial = serial;
 		scope_generation = generation;
 		primed = FALSE;
 		stencil_primed = FALSE;
@@ -3400,7 +3407,8 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	//	SetFrameTarget has no such guard, see the note there) - compare this
 	//	against RenderScopeVK.Opens() deltas in the same window to see which
 	//	scope-open sites are doing the bumping.
-	const bool cmd_changed = (c.cmd != cmd);
+	const u64 record_serial = FrameLoopVK.record_serial;
+	const bool cmd_changed = (c.cmd != cmd) || (c.record_serial != record_serial);
 	const bool scope_changed = (c.scope_generation != RenderScopeVK.Generation());
 	if (cmd_changed)
 		++DrawStatsVK.dynstate_cache_reset_cmd;
@@ -3414,7 +3422,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	//	live scope below (extent, depth format, key attachment formats).
 	extern int r__vkdebug_elision;
 	if (cmd_changed || (scope_changed && !r__vkdebug_elision))
-		c.Reset(cmd, RenderScopeVK.Generation());
+		c.Reset(cmd, RenderScopeVK.Generation(), record_serial);
 	else if (scope_changed)
 		c.scope_generation = RenderScopeVK.Generation();
 	//	Pipelines/modules retired since this memo last looked: the key, entry,
