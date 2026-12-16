@@ -1413,13 +1413,20 @@ public:
 #endif
 
 #if !defined(USE_VK)
-//	Accepts and ignores any arguments; stands in for a VK-only command on other renderers.
+//	Stands in for a VK-only command on other renderers: does nothing, but remembers
+//	its last argument so saving user.ltx here writes back the value R5 persisted.
 class CCC_VkOnlyInert : public IConsole_Command
 {
+	TStatus m_last_args;
+
 public:
-	CCC_VkOnlyInert(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
-	virtual void Execute(LPCSTR) {}
-	virtual void Status(TStatus& S) { xr_strcpy(S, "off"); }
+	CCC_VkOnlyInert(LPCSTR N) : IConsole_Command(N)
+	{
+		bEmptyArgsHandled = TRUE;
+		xr_strcpy(m_last_args, "off");
+	}
+	virtual void Execute(LPCSTR args) { xr_strcpy(m_last_args, args); }
+	virtual void Status(TStatus& S) { xr_strcpy(S, m_last_args); }
 };
 #endif
 
