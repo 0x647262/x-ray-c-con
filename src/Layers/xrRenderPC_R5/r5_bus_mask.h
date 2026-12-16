@@ -36,6 +36,17 @@ extern bool g_r5_bus_mask_on; // the world mask runs this Render: live bits, a m
 extern bool g_r5_bus_hud;     // HUD draws redraw into the mask: the HUD lane is declared and the target exists
 extern u32 g_r5_bus_live;     // mask bits live this frame, what set_Object stamps
 extern u32 g_r5_bus_layer;    // the layer bits among them, 0 while no layer target exists
+extern u32 g_r5_bus_forward;  // the bits that also reach forward and sorted meshes, 0 while no coverage target exists
+
+// The record lists a draw is filed in; each replays at its own site and projection.
+enum R5BusMaskList : u32
+{
+	R5_BUSMASK_WORLD,        // opaque world draws, replayed after Details->Render()
+	R5_BUSMASK_HUD,          // opaque HUD draws, replayed inside the HUD bracket
+	R5_BUSMASK_FORWARD,      // forward and sorted world meshes, replayed at the end of render_scene_forward
+	R5_BUSMASK_FORWARD_HUD,  // forward HUD meshes, replayed under the HUD projection
+	R5_BUSMASK_CAM           // opaque cam-attached draws, replayed into the mask target under the cam projection
+};
 
 // One recorded draw. The matrix is copied: the caller's lives on its stack.
 struct R5BusMaskDraw
@@ -56,6 +67,13 @@ struct R5BusMaskDraw
 inline bool r5_bus_mask_wants(bool hud, u32 tag)
 {
 	return tag && (hud ? g_r5_bus_hud : g_r5_bus_mask_on);
+}
+
+// True when a forward or sorted mesh with this tag is to be recorded: it holds a bit that reaches
+// forward meshes.
+inline bool r5_bus_mask_wants_forward(u32 tag)
+{
+	return (tag & g_r5_bus_forward) != 0;
 }
 
 // True while the world mask runs: tagged skeletons need their bones for the mask (R4's
@@ -90,10 +108,10 @@ inline bool r5_bus_mask_layer_bypass(const IRenderable* object)
 	return g_r5_bus_layer && r5_bus_mask_layer_bypass_slow(object);
 }
 
-// Records one tagged draw; the caller tested r5_bus_mask_wants. `hud` files it with the HUD
-// records, which replay inside the HUD bracket.
-void r5_bus_mask_capture(bool hud, dxRender_Visual* v, ShaderElement* e, const Fmatrix& xform, IRenderable* obj,
-                         float lod, float fov, u32 tag);
+// Records one tagged draw in a list; the caller tested r5_bus_mask_wants / _wants_forward (or the
+// HUD lane for R5_BUSMASK_CAM). A cam-attached draw keeps its first pass alone, as R4's does.
+void r5_bus_mask_capture(R5BusMaskList list, dxRender_Visual* v, ShaderElement* e, const Fmatrix& xform,
+                         IRenderable* obj, float lod, float fov, u32 tag);
 
 // Redraws the world records into the mask targets (tag walk, then the id walk and the layer walk
 // when those targets exist) and drops them. Inside the scene's G-buffer scope with the scene depth
@@ -104,6 +122,18 @@ void r5_bus_mask_replay_world();
 // (CHudInitializer and rmNear already applied), tag walk only, LOADing what the frame holds: the
 // frame's one clear is taken by whichever replay or flush comes first.
 void r5_bus_mask_replay_hud();
+
+// Redraws the forward and sorted world meshes into the coverage targets (tag, id and layer walks)
+// and drops them. Own depth test against the scene depth, depth write off; additive passes draw
+// nothing, cutout and blended passes mask by their base texture's alpha.
+void r5_bus_mask_replay_forward();
+
+// The same for forward HUD meshes. Inside the HUD projection (CHudInitializer and rmNear applied).
+void r5_bus_mask_replay_forward_hud();
+
+// Redraws the opaque cam-attached records into the mask target, LOADing what the frame holds.
+// Inside the cam projection (CHudInitializer(2) and rmNear applied).
+void r5_bus_mask_replay_cam();
 
 // Clears the live targets nothing drew into this frame, before the first stage that can read them.
 void r5_bus_mask_flush();

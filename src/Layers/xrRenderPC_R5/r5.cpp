@@ -8183,6 +8183,16 @@ void CRender::render_scene_forward()
 				r5_vk_demand_touch_element0(f->e, f->ssa, r5_vk_demand_flags_for(f->v, f->e) | vkDemandHUD, EVkDemandPath::Forward);
 				f->v->Render(1.f);
 			}
+			//	Shader bus object mask: the opaque cam-attached draws (priority 0, R4's mapCamAttached)
+			//	redraw into the mask target under this projection, first pass only like the colour
+			//	draw above (R4's r_dsgraph_render_hud_mask over mapCamAttached).
+			if (g_r5_bus_hud)
+			{
+				for (const ForwardEntry* f : s_cam_plain)
+					if (f->bus_tag && f->e->flags.iPriority / 2 == 0)
+						r5_bus_mask_capture(R5_BUSMASK_CAM, f->v, f->e, f->xform, f->robj, 1.f, f->fov, f->bus_tag);
+				r5_bus_mask_replay_cam();
+			}
 			rmNormal();
 		}
 	}
@@ -8321,6 +8331,28 @@ void CRender::render_scene_forward()
 				    u32(f.e->flags.iScopeLense),
 				    (512 == t->get_Width() || 0 == t->get_Width()) ? "" : "  <-- not 512, Load will miss");
 			}
+		}
+	}
+	//	Shader bus object masks, forward and sorted world meshes into the coverage targets, then
+	//	forward HUD meshes under the HUD projection (R4's r_dsgraph_render_bus_forward; the HUD part
+	//	extends it to the HUD entries R5 keeps in this list). Cam-attached entries redrew above.
+	if (g_r5_bus_forward)
+	{
+		bool hud_any = false;
+		for (const ForwardEntry& f : m_forward)
+			if (!f.cam && r5_bus_mask_wants_forward(f.bus_tag))
+			{
+				hud_any = hud_any || f.hud;
+				r5_bus_mask_capture(f.hud ? R5_BUSMASK_FORWARD_HUD : R5_BUSMASK_FORWARD, f.v, f.e, f.xform, f.robj, 1.f,
+				                    f.fov, f.bus_tag);
+			}
+		r5_bus_mask_replay_forward();
+		if (hud_any)
+		{
+			CHudInitializer hud_xform(true);
+			rmNear();
+			r5_bus_mask_replay_forward_hud();
+			rmNormal();
 		}
 	}
 	m_forward_count = (u32)m_forward.size();
@@ -9581,7 +9613,7 @@ void CRender::render_scene_flat()
 			//	Cam is always FALSE here: cam-attached buckets exist only for
 			//	eSA_CamAttached script attachments (CActor::RenderCamAttached),
 			//	which are dynamic-only - the static walk never reaches them.
-			m_forward.push_back({V, E, Fidentity, FALSE, FALSE, nullptr, ssa});
+			m_forward.push_back({V, E, Fidentity, FALSE, FALSE, nullptr, ssa, 0, 0.f});
 			continue;
 		}
 
@@ -11411,7 +11443,7 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 		{
 			if (!smap)
 			{
-				m_forward.push_back({V, E, *xform, m_in_hud, is_cam, val_pObject, ssa});
+				m_forward.push_back({V, E, *xform, m_in_hud, is_cam, val_pObject, ssa, val_busTag, val_fCustomFOV});
 			}
 			else
 			{
@@ -11442,7 +11474,7 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 			//	separate bucket.
 			if (!smap)
 			{
-				m_forward.push_back({V, E, *xform, m_in_hud, is_cam, val_pObject, ssa});
+				m_forward.push_back({V, E, *xform, m_in_hud, is_cam, val_pObject, ssa, val_busTag, val_fCustomFOV});
 			}
 			//	Same two halves as the strict-B2F branch above, for this
 			//	non-strict forward-priority class.
@@ -11488,7 +11520,7 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 			//	entries.
 			else if (!smap && is_cam)
 			{
-				m_forward.push_back({V, E, *xform, m_in_hud, is_cam, val_pObject, ssa});
+				m_forward.push_back({V, E, *xform, m_in_hud, is_cam, val_pObject, ssa, val_busTag, val_fCustomFOV});
 			}
 			else
 			{
@@ -11518,7 +11550,7 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 				{
 					//	The mask redraw of this plain HUD entry (the lens entries above carry no tag)
 					if (r5_bus_mask_wants(true, val_busTag))
-						r5_bus_mask_capture(true, V, E, *xform, val_pObject, calcLOD(ssa, V->vis.sphere.R),
+						r5_bus_mask_capture(R5_BUSMASK_HUD, V, E, *xform, val_pObject, calcLOD(ssa, V->vis.sphere.R),
 						                    val_fCustomFOV, val_busTag);
 					m_scope_back.push_back({V, E, *xform, val_pObject, distSQ, ssa, false});
 				}
@@ -11535,8 +11567,8 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 					//	Not under a shadow capture; a forward-class particle drains after the replay
 					//	site.
 					if (!smap && !m_particles_draining && r5_bus_mask_wants(m_in_hud, val_busTag))
-						r5_bus_mask_capture(m_in_hud, V, E, *xform, val_pObject, calcLOD(ssa, V->vis.sphere.R),
-						                    val_fCustomFOV, val_busTag);
+						r5_bus_mask_capture(m_in_hud ? R5_BUSMASK_HUD : R5_BUSMASK_WORLD, V, E, *xform, val_pObject,
+						                    calcLOD(ssa, V->vis.sphere.R), val_fCustomFOV, val_busTag);
 					//	R4 files dynamic visuals into mapDynamicPasses per pass and
 					//	renders every pass bucket (r__dsgraph_build.cpp,
 					//	r__dsgraph_render.cpp); drawing all passes here is the

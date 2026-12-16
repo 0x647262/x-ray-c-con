@@ -753,6 +753,34 @@ void VK_ConstantTable::ParseOutputs(SpvReflectShaderModule& module, VK_StageRefl
 }
 
 // ---------------------------------------------------------------------------
+// Vertex-shader outputs. Only one fact is kept: whether the output at location 0 is the base
+// uv, TEXCOORD0 of two or more components. The shader bus object mask for cutout and blended
+// meshes samples the base texture with it, and only trusts a vertex shader that gives it there
+// (the same test R4 reads off the D3D signature).
+// ---------------------------------------------------------------------------
+void VK_ConstantTable::ParseVertexOutputs(SpvReflectShaderModule& module, VK_StageReflection& stage)
+{
+    u32 count = 0;
+    if (spvReflectEnumerateOutputVariables(&module, &count, nullptr) != SPV_REFLECT_RESULT_SUCCESS || 0 == count)
+        return;
+
+    xr_vector<SpvReflectInterfaceVariable*> vars(count);
+    if (spvReflectEnumerateOutputVariables(&module, &count, vars.data()) != SPV_REFLECT_RESULT_SUCCESS)
+        return;
+
+    for (u32 i = 0; i < count; ++i)
+    {
+        const SpvReflectInterfaceVariable* v = vars[i];
+        if (!v || v->built_in != (SpvBuiltIn)-1 || v->location != 0)
+            continue;
+        const u32 components = (v->numeric.type_flags & SPV_REFLECT_TYPE_FLAG_VECTOR) ? v->numeric.vector.component_count : 1;
+        stage.uv_first = v->semantic && (0 == _stricmp(v->semantic, "TEXCOORD0") || 0 == _stricmp(v->semantic, "TEXCOORD")) &&
+            components >= 2;
+        return;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Undo log for one Parse call.
 //
 // One R_constant_table carries every stage of a pass on purpose - a vertex and
@@ -918,7 +946,10 @@ BOOL VK_ConstantTable::ParseModule(
         return FALSE;
     }
     if (stageFlag == RC_dest_vertex)
+    {
         ParseInputs(module, stage);
+        ParseVertexOutputs(module, stage);
+    }
     if (stageFlag == RC_dest_pixel)
         ParseOutputs(module, stage);
 

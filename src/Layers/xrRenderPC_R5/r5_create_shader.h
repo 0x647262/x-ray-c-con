@@ -72,6 +72,22 @@ inline HRESULT create_shader_vk(
 				return E_FAIL;
 			}
 			sps->ps_outputs = stage.output_count;
+			//	The base texture and sampler the shader bus object mask samples for an alpha
+			//	tested or blended mesh (R4: r4.cpp, where the pixel shader is created). The
+			//	table is scanned, not searched, as R4 does.
+			const R_constant* base_t = nullptr;
+			const R_constant* base_s = nullptr;
+			for (const ref_constant& c : sps->constants.table)
+				if (!xr_strcmp(c->name, "s_base"))
+					base_t = c._get();
+				else if (!xr_strcmp(c->name, "smp_base"))
+					base_s = c._get();
+			sps->bus_base = base_t && base_s && base_t->type == RC_dx10texture && base_s->type == RC_sampler;
+			if (sps->bus_base)
+			{
+				sps->bus_base_t = u8(base_t->samp.index);
+				sps->bus_base_s = u8(base_s->samp.index);
+			}
 		}
 		break;
 
@@ -94,6 +110,7 @@ inline HRESULT create_shader_vk(
 				return E_FAIL;
 			}
 			svs->signature = std::move(stage.inputs);
+			svs->bus_uv_first = stage.uv_first;
 		}
 		break;
 

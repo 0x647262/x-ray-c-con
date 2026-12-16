@@ -329,6 +329,9 @@ struct VK_StageReflection
     xr_vector<VK_ConstantBlock> blocks;
     // vertex stage only: semantics the VS declares, with owned strings
     xr_vector<VK_VertexInput> inputs;
+    // vertex stage only: the first output (location 0) is TEXCOORD0 with at least two components, so
+    // the shader bus object mask can sample the base texture with it (R4's SVS::bus_uv_first)
+    bool uv_first = false;
     u32 cbuffer_size = 0;   // size of $Globals (0 if the shader has none)
     // pixel stage only: how many SV_Target outputs the PS declares (0 for
     // any other stage). The draw path compares this against the scope's
@@ -455,6 +458,7 @@ private:
         R5_VK_StageOrdinal stageOrdinal, VK_StageReflection& stage, R_constant_table& table);
     static void ParseInputs(SpvReflectShaderModule& module, VK_StageReflection& stage);
     static void ParseOutputs(SpvReflectShaderModule& module, VK_StageReflection& stage);
+    static void ParseVertexOutputs(SpvReflectShaderModule& module, VK_StageReflection& stage);
     //	`name` decides unsigned integers: a uint member is RC_uint only for the
     //	shader bus's `bus_` lanes and RC_int otherwise (dx10r_constants.cpp makes
     //	any other uint fatal; R5 keeps accepting it as an int).

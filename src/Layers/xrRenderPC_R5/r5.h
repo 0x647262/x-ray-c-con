@@ -2384,6 +2384,11 @@ public:
 		//	its own already-computed `ssa` local; none may default it to a
 		//	fabricated value.
 		float ssa;
+		//	val_busTag and val_fCustomFOV at push time, for the shader bus object mask's
+		//	redraw of this entry (r5_bus_mask.h). Every push site sets them; the static
+		//	walk's have no object and pass 0.
+		u32 bus_tag;
+		float fov;
 	};
 	//	Self-illuminated elements (lamps, screens, anomaly glows), held back
 	//	for the accumulator pass: the walk collects the E[4] element of every

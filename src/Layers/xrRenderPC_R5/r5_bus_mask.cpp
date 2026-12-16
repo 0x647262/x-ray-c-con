@@ -39,6 +39,7 @@ bool g_r5_bus_mask_on = false;
 bool g_r5_bus_hud = false;
 u32 g_r5_bus_live = 0;
 u32 g_r5_bus_layer = 0;
+u32 g_r5_bus_forward = 0;
 
 namespace
 {
@@ -67,6 +68,27 @@ const char* const k_target_names[t_count] = {
 	"$user$bus_engine_particle_mask",
 };
 
+// The mask pixel shader a pass draws with: the plain one, or for a mesh whose base alpha shapes its
+// silhouette the cutout (clips at the pass's alpha reference) or blend (drops fully transparent
+// texels) variant, which sample the pass's base texture.
+enum mask_kind : u32
+{
+	mk_plain,
+	mk_cutout,
+	mk_blend,
+	mk_count
+};
+
+const char* const k_mask_ps_names[mk_count] = {"bus_mask", "bus_mask_cutout", "bus_mask_blend"};
+
+// The depth state of a mask draw. Opaque draws test EQUAL against the depth their colour draw
+// wrote; forward meshes keep the pass's own depth test over the scene depth; neither writes depth.
+enum depth_mode : u32
+{
+	dm_equal,
+	dm_own
+};
+
 // The merged constant table of one (pass vertex-side shaders, mask pixel shader) pair. The
 // shaders are held so the pointers it is keyed on cannot be reused while the entry lives.
 struct merged_entry
@@ -80,7 +102,24 @@ struct merged_entry
 };
 typedef std::tuple<const void*, const void*, const void*, const void*, const void*> merged_key;
 
-// Which walk of the world records runs: the tag, the game object's id, or the layer bits.
+// The pass's texture list with the mask pixel shader's textures at the slots it declares them:
+// each is the texture the pass's own pixel shader binds under the same name (slot for slot when
+// the pass has no such name). Held with its sources for the same reason as merged_entry.
+struct textures_entry
+{
+	ref_texture_list pass_list;
+	ref_ps pass_ps;
+	ref_ps mask_ps;
+	ref_texture_list list;
+};
+typedef std::tuple<const void*, const void*, const void*> textures_key;
+
+// The derived state: (pass state uid, depth mode, mask kind, the pass's pixel shader when the mask
+// samples through it, else null). The pixel shader decides which of the pass's sampler slots the
+// mask pixel shader's samplers read.
+typedef std::tuple<u64, u32, u32, const void*> derived_key;
+
+// Which walk of the records runs: the tag, the game object's id, or the layer bits.
 enum walk_kind : u32
 {
 	walk_tag,
@@ -88,11 +127,21 @@ enum walk_kind : u32
 	walk_layer
 };
 
+// How a list's records draw: an opaque record redraws every pass of its element with the plain mask
+// pixel shader and depth EQUAL; a forward record redraws the first pass, with the variant its alpha
+// asks for and the pass's own depth test.
+enum list_style : u32
+{
+	style_opaque,
+	style_opaque_first_pass,
+	style_forward
+};
+
 struct mask_state
 {
 	ref_rt rt[t_count];
 	ref_rt hidden_depth;
-	ref_ps ps_mask;
+	ref_ps ps[mk_count];
 
 	u32 width = 0;
 	u32 height = 0;
@@ -117,15 +166,20 @@ struct mask_state
 	bool clear_failed_logged = false;
 	u32 log_signature = 0;
 
-	// the derived draw states, keyed on (source state uid, texture slot copied to slot 0 or 255)
-	xr_map<u64, UniqueVkState> derived;
+	xr_map<derived_key, UniqueVkState> derived;
 	xr_map<merged_key, merged_entry> merged;
+	xr_map<textures_key, textures_entry> textures;
 	xr_vector<R5BusMaskDraw> world;
 	xr_vector<R5BusMaskDraw> hud_list;
+	xr_vector<R5BusMaskDraw> forward;
+	xr_vector<R5BusMaskDraw> forward_hud;
+	xr_vector<R5BusMaskDraw> cam_list;
 
 	// -vkdebug counters, printed and reset about every 10 s
 	u32 stat_world = 0;
 	u32 stat_hud = 0;
+	u32 stat_forward = 0;
+	u32 stat_cam = 0;
 	u32 stat_ids = 0;
 	u32 stat_layer = 0;
 	u32 stat_derived_new = 0;
@@ -133,10 +187,10 @@ struct mask_state
 };
 mask_state g;
 
-// The state a mask draw uses over a pass's own: depth test EQUAL with no depth write, no stencil,
-// no alpha to coverage, and the blend factor as source over a zero destination. Everything else,
-// including the samplers, is the pass's.
-vkState* derive_state(const vkState* src)
+// The state a mask draw uses over a pass's own: depth test EQUAL (or the pass's own) with no depth
+// write, no stencil, no alpha to coverage, and the blend factor as source over a zero destination.
+// Everything else, including the samplers, is the pass's.
+vkState* derive_state(const vkState* src, depth_mode mode)
 {
 	SimulatorStates code;
 	vkState* d = vkState::Create(code);
@@ -146,7 +200,7 @@ vkState* derive_state(const vkState* src)
 
 	d->z_enable = src->z_enable;
 	d->z_write = FALSE;
-	d->z_func = D3DCMP_EQUAL;
+	d->z_func = mode == dm_equal ? D3DCMP_EQUAL : src->z_func;
 	d->stencil_enable = FALSE;
 	d->stencil_mask = src->stencil_mask;
 	d->stencil_writemask = src->stencil_writemask;
@@ -175,34 +229,47 @@ vkState* derive_state(const vkState* src)
 	return d;
 }
 
-// The derived state of a pass state. Its samplers follow the pass state's on every lookup: a
-// console change of the filtering re-resolves the pass state's handles but knows nothing of
-// this one, which no blender code created.
-vkState* derived_state(const vkState* src, u8 copy_slot)
+// The derived state of a pass for a mask pixel shader. Its samplers follow the pass state's on every
+// lookup: a console change of the filtering re-resolves the pass state's handles but knows nothing
+// of this one, which no blender code created. The mask pixel shader's samplers read the slot the
+// pass's own pixel shader declares the same name at (R4 copies the base sampler to slot 0).
+vkState* derived_state(const SPass& P, mask_kind kind, depth_mode mode)
 {
-	const u64 key = (src->uid << 8) | copy_slot;
+	const vkState* src = P.state->state;
+	const void* via = kind == mk_plain ? nullptr : P.ps._get();
+	const derived_key key(src->uid, mode, kind, via);
 	auto it = g.derived.find(key);
 	if (it == g.derived.end())
 	{
-		it = g.derived.emplace(key, UniqueVkState(derive_state(src))).first;
+		it = g.derived.emplace(key, UniqueVkState(derive_state(src, mode))).first;
 		++g.stat_derived_new;
 	}
 	vkState* d = it->second.get();
 	CopyMemory(d->samplers, src->samplers, sizeof(d->samplers));
+	if (kind != mk_plain)
+		for (const ref_constant& m : g.ps[kind]->constants.table)
+		{
+			if (m->type != RC_sampler)
+				continue;
+			const R_constant* own = P.ps->constants.get(m->name);
+			if (own && own->type == RC_sampler && m->samp.index < R5_MAX_SAMPLER_SLOTS &&
+			    own->samp.index < R5_MAX_SAMPLER_SLOTS)
+				d->samplers[R5_SS_PIXEL][m->samp.index] = src->samplers[R5_SS_PIXEL][own->samp.index];
+		}
 	return d;
 }
 
-// The constant table for drawing a pass with the mask pixel shader.
-R_constant_table* merged_table(const SPass& P)
+// The constant table for drawing a pass with a mask pixel shader.
+R_constant_table* merged_table(const SPass& P, ref_ps& mask)
 {
-	const merged_key key(P.vs._get(), P.gs._get(), P.hs._get(), P.ds._get(), g.ps_mask._get());
+	const merged_key key(P.vs._get(), P.gs._get(), P.hs._get(), P.ds._get(), mask._get());
 	auto it = g.merged.find(key);
 	if (it != g.merged.end())
 		return it->second.table._get();
 
 	R_constant_table t;
 	t.merge(&P.vs->constants);
-	t.merge(&g.ps_mask->constants);
+	t.merge(&mask->constants);
 	if (P.gs)
 		t.merge(&P.gs->constants);
 	if (P.hs)
@@ -221,9 +288,49 @@ R_constant_table* merged_table(const SPass& P)
 	e.gs = P.gs;
 	e.hs = P.hs;
 	e.ds = P.ds;
-	e.ps = g.ps_mask;
+	e.ps = mask;
 	e.table = DEV->_CreateConstantTable(t);
 	return g.merged.emplace(key, std::move(e)).first->second.table._get();
+}
+
+// The texture list for drawing a pass with a mask pixel shader that samples textures: the pass's
+// own list with the mask's textures put at the slots the mask declares them, taken from the slot the
+// pass's pixel shader declares the same name at (slot for slot when it has no such name). R4 binds
+// the pass's base texture at slot 0.
+STextureList* mask_textures(SPass& P, ref_ps& mask)
+{
+	const textures_key key(P.T._get(), P.ps._get(), mask._get());
+	auto it = g.textures.find(key);
+	if (it != g.textures.end())
+		return it->second.list._get();
+
+	STextureList list;
+	// the slots of the stages past the pixel stage stay the pass's
+	if (P.T)
+		for (const auto& slot : *P.T)
+			if (slot.first >= CTexture::rstVertex)
+				list.push_back(slot);
+	for (const ref_constant& m : mask->constants.table)
+	{
+		if (m->type != RC_dx10texture)
+			continue;
+		const R_constant* own = P.ps->constants.get(m->name);
+		const u32 from = own && own->type == RC_dx10texture ? u32(own->samp.index) : u32(m->samp.index);
+		if (P.T)
+			for (const auto& slot : *P.T)
+				if (slot.first == from)
+				{
+					list.push_back(std::make_pair(u32(m->samp.index), slot.second));
+					break;
+				}
+	}
+
+	textures_entry e;
+	e.pass_list = P.T;
+	e.pass_ps = P.ps;
+	e.mask_ps = mask;
+	e.list = DEV->_CreateTextureList(list);
+	return g.textures.emplace(key, std::move(e)).first->second.list._get();
 }
 
 // Drops the derived states and merged tables. The backend may still have a merged table bound and
@@ -234,6 +341,7 @@ void drop_draw_resources()
 		RCache.set_Constants(static_cast<R_constant_table*>(nullptr));
 	g.derived.clear();
 	g.merged.clear();
+	g.textures.clear();
 }
 
 // Records the colour clear of the targets in `bits` (transfers, so no rendering scope may be open;
@@ -285,47 +393,75 @@ u32 want_target(u32 slot, bool need)
 	return 1u << slot;
 }
 
-// What a tagged world draw writes in a walk, 0 draws nothing.
-u32 walk_value(const R5BusMaskDraw& d, walk_kind walk, u32 layer)
+// What a tagged draw writes in a walk given the tag it carries, 0 draws nothing.
+u32 walk_value(IRenderable* object, u32 tag, walk_kind walk, u32 layer)
 {
 	if (walk == walk_id)
 	{
-		if (!d.tag)
+		if (!tag)
 			return 0;
-		const u16 id = d.obj ? d.obj->renderable_ObjectID() : u16(-1);
+		const u16 id = object ? object->renderable_ObjectID() : u16(-1);
 		return id == u16(-1) ? 0 : u32(id) + 1;
 	}
 	if (walk == walk_layer)
-		return d.tag & layer;
-	return d.tag;
+		return tag & layer;
+	return tag;
+}
+
+// A pass a forward mesh draws with: whether its base alpha shapes the silhouette, as R4's
+// bus_mask_apply_mesh tests it.
+mask_kind mesh_kind(const SPass& P)
+{
+	const bool base = P.vs->bus_uv_first && P.ps->bus_base;
+	const bool cutout = base && P.bus_aref;
+	const bool blend = base && !cutout && P.state->bus_alpha_blend;
+	return cutout ? mk_cutout : blend ? mk_blend : mk_plain;
+}
+
+// What a record writes in a walk of a list of this style. A forward mesh keeps the bits that reach
+// forward meshes, and an additive glow writes nothing.
+u32 record_value(const R5BusMaskDraw& d, list_style style, walk_kind walk, u32 layer)
+{
+	if (style != style_forward)
+		return walk_value(d.obj, d.tag, walk, layer);
+	const u32 tag = d.tag & g_r5_bus_forward;
+	if (!tag || d.e->passes.empty())
+		return 0;
+	const SPass* P = d.e->passes[0]._get();
+	if (!P || !P->state || P->state->bus_additive)
+		return 0;
+	return walk_value(d.obj, tag, walk, layer);
 }
 
 // Binds a pass for a mask draw: its vertex-side shaders and textures, the mask pixel shader, the
 // merged constant table and the derived state. R_Backend_Runtime.h's set_Element in the same
 // order, minus the pass's own pixel shader, state and table. False when the pass cannot draw.
-bool bind_pass(SPass& P)
+bool bind_pass(SPass& P, mask_kind kind, depth_mode mode)
 {
-	if (!P.vs || !P.ps || !P.state || !P.state->state || P.ps->vk_compile_failed)
+	ref_ps& mask = g.ps[kind];
+	if (!mask || mask->vk_compile_failed || !P.vs || !P.ps || !P.state || !P.state->state ||
+	    P.ps->vk_compile_failed)
 		return false;
-	R_constant_table* table = merged_table(P);
+	R_constant_table* table = merged_table(P, mask);
 	if (!table)
 		return false;
-	RCache.set_States(derived_state(P.state->state, u8(-1)));
-	RCache.set_PS(g.ps_mask);
+	STextureList* textures = kind == mk_plain ? P.T._get() : mask_textures(P, mask);
+	RCache.set_States(derived_state(P, kind, mode));
+	RCache.set_PS(mask);
 	RCache.set_VS(P.vs);
 	RCache.set_GS(P.gs);
 	RCache.set_HS(P.hs);
 	RCache.set_DS(P.ds);
 	RCache.set_CS(P.cs);
 	RCache.set_Constants(table);
-	RCache.set_Textures(P.T);
+	RCache.set_Textures(textures);
 	return true;
 }
 
 // One walk over the records into one target. The scene depth is the test depth unless the walk
 // has none.
-void run_walk(const xr_vector<R5BusMaskDraw>& list, walk_kind walk, CRT* target, bool use_depth, u32 layer,
-              u32& draws)
+void run_walk(const xr_vector<R5BusMaskDraw>& list, list_style style, walk_kind walk, CRT* target, bool use_depth,
+              u32 layer, u32& draws)
 {
 	CRenderTarget* T = RImplementation.Target;
 	RCache.set_RT(target->pRT, 0);
@@ -338,7 +474,7 @@ void run_walk(const xr_vector<R5BusMaskDraw>& list, walk_kind walk, CRT* target,
 	u32 last = 0;
 	for (const R5BusMaskDraw& d : list)
 	{
-		const u32 value = walk_value(d, walk, layer);
+		const u32 value = record_value(d, style, walk, layer);
 		if (!value)
 			continue;
 		if (value != last)
@@ -348,14 +484,17 @@ void run_walk(const xr_vector<R5BusMaskDraw>& list, walk_kind walk, CRT* target,
 			r5_set_blend_constants(rgba);
 			last = value;
 		}
-		for (u32 pass = 0; pass < d.e->passes.size(); ++pass)
+		// an opaque record redraws every pass, a cam-attached or forward one its first
+		const u32 passes = style == style_opaque ? u32(d.e->passes.size()) : 1u;
+		for (u32 pass = 0; pass < passes && pass < d.e->passes.size(); ++pass)
 		{
 			SPass* P = d.e->passes[pass]._get();
-			if (!P)
+			if (!P || !P->vs || !P->ps || !P->state)
 				continue;
 			// world before element, as at the colour draw
 			RCache.set_xform_world(d.xform);
-			if (!bind_pass(*P))
+			const mask_kind kind = style == style_forward ? mesh_kind(*P) : mk_plain;
+			if (!bind_pass(*P, kind, style == style_forward ? dm_own : dm_equal))
 				continue;
 			RCache.bus_object.apply(d.obj);
 			RImplementation.set_LOD(d.lod);
@@ -365,13 +504,25 @@ void run_walk(const xr_vector<R5BusMaskDraw>& list, walk_kind walk, CRT* target,
 	}
 }
 
-// Redraws a record list into the mask targets and drops it. The world records also draw the id
-// walk and the layer walk, the HUD records the tag walk alone.
-void replay(xr_vector<R5BusMaskDraw>& list, bool hud)
+// Whether a replay can draw at all: a frame is recording and the scene depth exists.
+bool replay_possible()
 {
 	CRenderTarget* T = RImplementation.Target;
-	if (!FrameLoopVK.m_frame_valid || !g.rt[t_mask] || !g.rt[t_mask]->pRT || !g.ps_mask || !T || !T->rt_Depth ||
-	    !T->rt_Depth->pZRT)
+	return FrameLoopVK.m_frame_valid && T && T->rt_Depth && T->rt_Depth->pZRT;
+}
+
+// What a replay leaves behind: the redraw flag and the blend factor.
+void replay_end()
+{
+	RCache.bus_object.redraw = false;
+	r5_blend_constants_reset();
+}
+
+// Redraws an opaque record list into the mask targets and drops it. The world records also draw the
+// id walk and the layer walk, the HUD and cam-attached records the tag walk alone.
+void replay_opaque(xr_vector<R5BusMaskDraw>& list, list_style style, bool world_walks, u32& draws)
+{
+	if (!replay_possible() || !g.rt[t_mask] || !g.rt[t_mask]->pRT || !g.ps[mk_plain])
 	{
 		list.clear();
 		return;
@@ -383,15 +534,43 @@ void replay(xr_vector<R5BusMaskDraw>& list, bool hud)
 	if (g.exist & ~g.cleared)
 		clear_targets(g.exist & ~g.cleared);
 
-	run_walk(list, walk_tag, g.rt[t_mask]._get(), true, 0, hud ? g.stat_hud : g.stat_world);
-	if (!hud && g.rt[t_ids])
-		run_walk(list, walk_id, g.rt[t_ids]._get(), true, 0, g.stat_ids);
+	run_walk(list, style, walk_tag, g.rt[t_mask]._get(), true, 0, draws);
+	if (world_walks && g.rt[t_ids])
+		run_walk(list, style, walk_id, g.rt[t_ids]._get(), true, 0, g.stat_ids);
 	// the layer bits draw with no depth test, so walls hide nothing
-	if (!hud && g_r5_bus_layer && g.rt[t_layer])
-		run_walk(list, walk_layer, g.rt[t_layer]._get(), false, g_r5_bus_layer, g.stat_layer);
+	if (world_walks && g_r5_bus_layer && g.rt[t_layer])
+		run_walk(list, style, walk_layer, g.rt[t_layer]._get(), false, g_r5_bus_layer, g.stat_layer);
 
-	RCache.bus_object.redraw = false;
-	r5_blend_constants_reset();
+	replay_end();
+	list.clear();
+}
+
+// Redraws a forward mesh list into the coverage targets and drops it: the tag walk, then the id walk
+// and the layer walk when those targets exist.
+void replay_forward(xr_vector<R5BusMaskDraw>& list)
+{
+	bool meshes = false;
+	for (const R5BusMaskDraw& d : list)
+		meshes = meshes || record_value(d, style_forward, walk_tag, 0) != 0;
+	if (!meshes || !replay_possible() || !g.rt[t_cover] || !g.rt[t_cover]->pRT || !g.ps[mk_plain])
+	{
+		list.clear();
+		return;
+	}
+
+	R5StagedTargets staged("shader bus mask", "shader bus mask restore");
+	staged.mark_touched();
+	if (g.exist & ~g.cleared)
+		clear_targets(g.exist & ~g.cleared);
+
+	run_walk(list, style_forward, walk_tag, g.rt[t_cover]._get(), true, 0, g.stat_forward);
+	if (g.rt[t_cover_ids])
+		run_walk(list, style_forward, walk_id, g.rt[t_cover_ids]._get(), true, 0, g.stat_forward);
+	if (g_r5_bus_layer && g.rt[t_cover_layer])
+		run_walk(list, style_forward, walk_layer, g.rt[t_cover_layer]._get(), false, g_r5_bus_layer,
+		         g.stat_forward);
+
+	replay_end();
 	list.clear();
 }
 
@@ -412,9 +591,13 @@ void teardown(bool lanes_off)
 		rt.destroy();
 	g.hidden_depth.destroy();
 	drop_draw_resources();
-	g.ps_mask = ref_ps();
+	for (ref_ps& ps : g.ps)
+		ps = ref_ps();
 	g.world.clear();
 	g.hud_list.clear();
+	g.forward.clear();
+	g.forward_hud.clear();
+	g.cam_list.clear();
 	g.exist = 0;
 	g.cleared = 0;
 	g.live = g.layer = g.hidden = g.forward = 0;
@@ -427,6 +610,7 @@ void teardown(bool lanes_off)
 	g_r5_bus_hud = false;
 	g_r5_bus_live = 0;
 	g_r5_bus_layer = 0;
+	g_r5_bus_forward = 0;
 }
 } // namespace
 
@@ -489,13 +673,13 @@ void r5_bus_mask_update()
 	g.width = ready ? T->rt_Depth->dwWidth : 0;
 	g.height = ready ? T->rt_Depth->dwHeight : 0;
 
-	if (ready && !g.ps_mask)
-		g.ps_mask = DEV->_CreatePS("bus_mask");
+	if (ready && !g.ps[mk_plain])
+		g.ps[mk_plain] = DEV->_CreatePS(k_mask_ps_names[mk_plain]);
 
 	// the id target follows the mask target while a bit is live and a shader reads the ids; the layer
 	// target while a bit is on the layer; the coverage targets while a forward or hidden bit is live
 	// and a pass samples them; the particle target while a pass samples the particle tags
-	const bool need_mask = ready && g.ps_mask;
+	const bool need_mask = ready && g.ps[mk_plain];
 	const bool need_ids = need_mask && ids && world;
 	const bool need_layer = need_mask && layer;
 	const bool need_cover = need_mask && cover && (hidden | forward);
@@ -503,6 +687,13 @@ void r5_bus_mask_update()
 	const bool need_cover_layer = need_cover && (cover & ShaderBus::cover_layer) && (layer & (hidden | forward));
 	const bool need_particle = need_mask && particles && world;
 	const bool need_hidden = need_cover && hidden;
+
+	// the variants that mask by base alpha are for forward and hidden meshes, which the coverage
+	// targets hold
+	if (need_cover)
+		for (u32 k = mk_cutout; k < mk_count; ++k)
+			if (!g.ps[k])
+				g.ps[k] = DEV->_CreatePS(k_mask_ps_names[k]);
 
 	u32 created = 0;
 	created |= want_target(t_mask, need_mask);
@@ -562,9 +753,11 @@ void r5_bus_mask_update()
 			g.stat_next_log = Device.dwTimeGlobal + 10000;
 			if (g.exist)
 				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-				    "VK bus mask: world %u draws, hud %u, ids %u, layer %u (pso new %u)", g.stat_world, g.stat_hud,
-				    g.stat_ids, g.stat_layer, g.stat_derived_new);
-			g.stat_world = g.stat_hud = g.stat_ids = g.stat_layer = g.stat_derived_new = 0;
+				    "VK bus mask: world %u draws, hud %u, cam %u, forward %u, ids %u, layer %u (pso new %u)",
+				    g.stat_world, g.stat_hud, g.stat_cam, g.stat_forward, g.stat_ids, g.stat_layer,
+				    g.stat_derived_new);
+			g.stat_world = g.stat_hud = g.stat_cam = g.stat_forward = g.stat_ids = g.stat_layer =
+			    g.stat_derived_new = 0;
 		}
 	}
 }
@@ -575,10 +768,14 @@ void r5_bus_mask_frame(bool svp_frame)
 		return;
 	g.world.clear();
 	g.hud_list.clear();
+	g.forward.clear();
+	g.forward_hud.clear();
+	g.cam_list.clear();
 	g_r5_bus_live = g.live;
 	g_r5_bus_hud = g.hud && !svp_frame;
 	g_r5_bus_mask_on = g.live != 0 && !svp_frame;
 	g_r5_bus_layer = g_r5_bus_mask_on ? g.layer : 0;
+	g_r5_bus_forward = g_r5_bus_mask_on ? g.forward : 0;
 }
 
 u32 r5_bus_mask_tag(const IRenderable* object)
@@ -593,8 +790,8 @@ bool r5_bus_mask_layer_bypass_slow(const IRenderable* object)
 	return (object->renderable.bus_mask & g_r5_bus_layer) || ShaderBus::layer_root(object);
 }
 
-void r5_bus_mask_capture(bool hud, dxRender_Visual* v, ShaderElement* e, const Fmatrix& xform, IRenderable* obj,
-                         float lod, float fov, u32 tag)
+void r5_bus_mask_capture(R5BusMaskList list, dxRender_Visual* v, ShaderElement* e, const Fmatrix& xform,
+                         IRenderable* obj, float lod, float fov, u32 tag)
 {
 	R5BusMaskDraw d;
 	d.v = v;
@@ -604,19 +801,38 @@ void r5_bus_mask_capture(bool hud, dxRender_Visual* v, ShaderElement* e, const F
 	d.lod = lod;
 	d.fov = fov;
 	d.tag = tag;
-	(hud ? g.hud_list : g.world).push_back(d);
+	xr_vector<R5BusMaskDraw>* lists[] = {&g.world, &g.hud_list, &g.forward, &g.forward_hud, &g.cam_list};
+	lists[list]->push_back(d);
 }
 
 void r5_bus_mask_replay_world()
 {
 	if (!g.world.empty())
-		replay(g.world, false);
+		replay_opaque(g.world, style_opaque, true, g.stat_world);
 }
 
 void r5_bus_mask_replay_hud()
 {
 	if (!g.hud_list.empty())
-		replay(g.hud_list, true);
+		replay_opaque(g.hud_list, style_opaque, false, g.stat_hud);
+}
+
+void r5_bus_mask_replay_cam()
+{
+	if (!g.cam_list.empty())
+		replay_opaque(g.cam_list, style_opaque_first_pass, false, g.stat_cam);
+}
+
+void r5_bus_mask_replay_forward()
+{
+	if (!g.forward.empty())
+		replay_forward(g.forward);
+}
+
+void r5_bus_mask_replay_forward_hud()
+{
+	if (!g.forward_hud.empty())
+		replay_forward(g.forward_hud);
 }
 
 void r5_bus_mask_flush()
