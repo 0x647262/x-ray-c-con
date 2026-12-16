@@ -41,6 +41,7 @@
 #include "r5_create_shader.h"
 #include "r5_corpus_shader.h"
 #include "r5_rendertarget.h"
+#include "r5_bus_buffers.h"
 #include "r5_bus_textures.h"
 #include "r5_bus_targets.h"
 #include "r5_bus_passes.h"
@@ -4227,6 +4228,7 @@ class CRenderDeviceRenderR5 : public IRenderDeviceRender
 		//	The bus passes and targets are dropped too and rebuilt, cleared, at the next
 		//	Begin(): the target CRTs are registered with the resource manager, whose
 		//	reset_begin/reset_end below would otherwise recreate them with undefined contents.
+		r5_bus_buffers_release();
 		r5_bus_textures_release();
 		r5_bus_passes_release();
 		r5_bus_targets_release();
@@ -4350,6 +4352,7 @@ public:
 
 		//	Shader bus texture aliases and their lane-texture references, before
 		//	the resource manager they are registered in goes away.
+		r5_bus_buffers_destroy();
 		r5_bus_textures_destroy();
 		r5_bus_passes_release();
 		r5_bus_targets_release();
@@ -4514,12 +4517,18 @@ public:
 		g_ResourcesR5->OnDeviceCreate(shName);
 		::Render->create();
 		Device.Statistic->OnDeviceCreate();
-		//	Shader bus: script render targets and pixel passes run on R5 (r5_bus_targets.h,
-		//	r5_bus_passes.h). Compute passes, readbacks, buffer lanes and masks do not, so
-		//	enable_gpu_lanes/enable_buffers/enable_mask stay uncalled and scripts that ask
-		//	(gpu_lanes(), masks()) are told no.
+		//	Shader bus: script render targets, pixel and compute passes and buffer lanes run on R5
+		//	(r5_bus_targets.h, r5_bus_passes.h, r5_bus_buffers.h). Readbacks and masks do not, so
+		//	enable_gpu_lanes (which is what advertises readback; compute passes take their own
+		//	enable_compute_passes until the readback ring lands) and enable_mask stay uncalled, and
+		//	scripts that ask (gpu_lanes(), masks()) are told no.
 		ShaderBus::set_enable_targets(true);
-		ShaderBus::set_pass_slots(CBackend::mtMaxPixelShaderTextures);
+		if (r5_bus_buffers_supported())
+			ShaderBus::enable_buffers();
+		//	Compute passes write storage images and, into buffer lanes, storage texel buffers with atomics.
+		if (r5_bus_buffers_supported() && r5_bus_buffers_gpu_supported())
+			ShaderBus::enable_compute_passes();
+		ShaderBus::set_pass_slots(_min(CBackend::mtMaxPixelShaderTextures, CBackend::mtMaxComputeShaderTextures));
 	}
 
 	static void SelectResolution(HWND hWnd, u32& dwWidth, u32& dwHeight)
@@ -4866,8 +4875,10 @@ public:
 		//	residency tick (a published candidate may have replaced a surface) and
 		//	after any reset bracket above (render targets may be new). Targets go
 		//	first: a texture lane that points at a target created or resized this
-		//	tick must see the new surface, not last frame's. (The buffers update goes
-		//	ahead of the textures update when it is added.)
+		//	tick must see the new surface, not last frame's. Buffer lanes go before
+		//	both (r5_bus_buffers.h: their fills and uploads are transfers recorded
+		//	with no rendering scope open).
+		r5_bus_buffers_update();
 		r5_bus_targets_update();
 		r5_bus_textures_update();
 		r5_bus_passes_update();
