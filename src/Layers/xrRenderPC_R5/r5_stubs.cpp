@@ -194,6 +194,32 @@ bool r5_texture_ram_first_enabled()
 }
 
 
+//	Derives o.dx11_hdr10 from the live swapchain and reports a change. Called by
+//	r5_setup_shader_options and by CRender::reset_end (after the swapchain of a
+//	full reset bracket exists, before the new CRenderTarget reads the field).
+//	Logs when the (requested, active) pair changes, so a request the display
+//	could not honour is visible once per state instead of silent.
+void r5_refresh_hdr10_option()
+{
+	const u32 active = HWVK.hdr10_active() ? 1u : 0u;
+	r5_o.dx11_hdr10 = active;
+
+	static int s_last_state = -1;
+	const int state = (ps_r4_hdr10_on ? 2 : 0) | int(active);
+	if (state == s_last_state)
+		return;
+	s_last_state = state;
+	if (active)
+		VkLog(ELogCategory::Presentation, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
+		    "VK: HDR10 output active - o.dx11_hdr10 = 1 (swapchain format %d, color space %d): FP16 scene chain, "
+		    "PQ output shaders, 16-bit PNG screenshots",
+		    int(HWVK.swapchain_format), int(HWVK.swapchain_color_space));
+	else if (ps_r4_hdr10_on)
+		VkLog(ELogCategory::Presentation, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+		    "r4_hdr10_on requested but the swapchain did not negotiate HDR10 (needs an HDR display with Windows "
+		    "HDR enabled) - o.dx11_hdr10 = 0, rendering stays SDR");
+}
+
 void r5_setup_shader_options()
 {
 	R5_ShaderOptions& o = r5_o;
@@ -348,22 +374,23 @@ void r5_setup_shader_options()
 	o.dx10_msaa_opt = FALSE;
 	o.dx10_msaa_alphatest = R5_MSAA_ATEST_NONE;
 
-	//	R4 derives this from the same shared console var (o.dx11_hdr10 =
-	//	!!ps_r4_hdr10_on) and drives its whole HDR10 output family off it. R5 has
-	//	no such family, so the field is pinned here rather than left at its
-	//	declaration default: the pin is what makes the decision greppable next to
-	//	the MSAA pins, and it stops a later reader from mistaking a default for a
-	//	derivation. Anything that needs the user's request reads ps_r4_hdr10_on
-	//	directly, as the screenshot guards and rt_Color's format choice already do.
-	o.dx11_hdr10 = 0;
+	//	R4 derives this from the shared console var (o.dx11_hdr10 =
+	//	!!ps_r4_hdr10_on). R5 derives it from the swapchain instead: it is set
+	//	ONLY when VK_HW::CreateSwapchain actually negotiated
+	//	A2B10G10R10_UNORM_PACK32 + HDR10_ST2084_EXT (HWVK.hdr10_active()), never
+	//	from the raw cvar, so a request the display cannot honour leaves every
+	//	target, pass and output path exactly as it is with the cvar off. The
+	//	swapchain exists before this runs (boot: CreateDevice precedes both
+	//	calls); a vid_restart / resize / surface loss rebuilds it and re-derives
+	//	the field in CRender::reset_end, before the new CRenderTarget is made.
+	r5_refresh_hdr10_option();
 
-	//	The two requests pinned off above are live, settable console vars on
-	//	this build (xrRender_console.cpp registers r3_msaa and r4_hdr10_on
-	//	unconditionally) and both persist by name in user.ltx, so a
-	//	user can be running with either set and get silence. Unlike the HBAO
-	//	case above this must NOT normalize them away: these are the same shared
-	//	vars R4 reads, so clearing them here would rewrite the config the DX
-	//	renderer boots from. Report instead.
+	//	r3_msaa is a live, settable console var on this build (xrRender_console.cpp
+	//	registers it unconditionally) and persists by name in user.ltx, so a user
+	//	can be running with it set and get silence. Unlike the HBAO case above
+	//	this must NOT normalize it away: it is the same shared var R4 reads, so
+	//	clearing it here would rewrite the config the DX renderer boots from.
+	//	Report instead.
 	//	Once per launch, not once per call: this function is deliberately
 	//	re-runnable and IS re-run from CRender::create, and the guard is the only
 	//	thing that keeps the count at one. Boot-path only, single-threaded, so a
@@ -378,12 +405,6 @@ void r5_setup_shader_options()
 			    "attachment and no per-sample pipeline variants exist, so rendering stays at 1 sample. "
 			    "Use r2_smaa for antialiasing instead",
 			    ps_r3_msaa, 1u << ps_r3_msaa, ps_r3_msaa_atest);
-		if (ps_r4_hdr10_on)
-			VkLog(ELogCategory::Presentation, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
-			    "r4_hdr10_on requested - HDR10 output is unsupported on R5: the swapchain negotiation is "
-			    "latched to SDR and no hdr10 tonemap/bloom/lens-flare pass exists. The scene target is "
-			    "still allocated FP16, and Screenshot/TakeScreenshot refuse to write while it is set ("
-			    "ScreenshotAsyncEnd is unguarded on both R4 and R5) - set r4_hdr10_on 0");
 	}
 
 	// min/max shadow map: derived from the cvar exactly like R4. The sun-shadow
@@ -454,9 +475,10 @@ void r5_setup_shader_options()
 	o.ssfx_glass = FS.exist(fn, "$game_shaders$", "r3\\ssfx_glass", ".ps") ? 1 : 0;
 
 	VkLog(ELogCategory::Device, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-	    "VK: shader options: smap %u, msaa %u, ssao %u (hbao %u hdao %u), minmax_sm %u, tess %u, vendor %04X",
+	    "VK: shader options: smap %u, msaa %u, ssao %u (hbao %u hdao %u), minmax_sm %u, tess %u, vendor %04X, "
+	    "dx11_hdr10 = %u",
 	    o.smapsize, o.dx10_msaa ? o.dx10_msaa_samples : 0, ps_r_ssao,
-	    o.ssao_hbao, o.ssao_hdao, o.dx10_minmax_sm, o.dx11_enable_tessellation, vendor);
+	    o.ssao_hbao, o.ssao_hdao, o.dx10_minmax_sm, o.dx11_enable_tessellation, vendor, o.dx11_hdr10);
 	//	`branches` and `blood` were probed at :402-403 but omitted from this
 	//	census, so their resolved values were unobservable on R5 while R4 prints
 	//	its own at r4.cpp:526 ("SSS BRANCHES SHADER INSTALLED %i", which the

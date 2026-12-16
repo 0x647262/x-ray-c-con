@@ -1497,6 +1497,11 @@ void CRender::reset_begin()
 
 void CRender::reset_end()
 {
+	//	The reset bracket's CreateSwapchain just re-decided HDR10 (it re-reads
+	//	r4_hdr10_on on a full rebuild), so re-derive o.dx11_hdr10 BEFORE the new
+	//	CRenderTarget reads it: every target format, the hdr10 targets and the
+	//	pp_begin claim all key on it.
+	r5_refresh_hdr10_option();
 	//	Two-step as in create(): Create() reads the post-reset
 	//	Device.dwWidth/dwHeight, which is the point of the exercise.
 	Target = xr_new<CRenderTarget>();

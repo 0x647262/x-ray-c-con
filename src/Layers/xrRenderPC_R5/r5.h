@@ -3614,3 +3614,7 @@ private:
 
 extern CRender RImplementation;
 extern R5_ShaderOptions& r5_o; // alias of RImplementation.o
+// Sets r5_o.dx11_hdr10 from HWVK.hdr10_active() (the negotiated swapchain, never the raw
+// ps_r4_hdr10_on). r5_setup_shader_options calls it; CRender::reset_end calls it again after a
+// full reset bracket rebuilt the swapchain and before the new CRenderTarget reads the field.
+void r5_refresh_hdr10_option();
