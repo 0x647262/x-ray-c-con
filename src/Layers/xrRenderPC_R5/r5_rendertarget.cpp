@@ -20350,7 +20350,7 @@ BOOL CRenderTarget::pp_begin()
 	//	HDR10: combine_2 leaves extended-gamma HDR and does NOT encode PQ - HDR10_ToDisplay_World()
 	//	runs only in postprocess.ps / postprocess_cm.ps (R4 reaches them through PP_Complex |=
 	//	o.dx11_hdr10). So with o.dx11_hdr10 phase_pp must run on EVERY frame, and the hdr10 bloom /
-	//	lens flare (r5_hdr10_post_wanted) need the image in rt_pp as well.
+	//	lens flare need the image in rt_pp as well.
 	if (!rt_pp || r__vkdebug_gbuffer ||
 	    !(r5_pp_needed() || r5_bus_post_needs_image() || RImplementation.o.dx11_hdr10))
 		return FALSE;

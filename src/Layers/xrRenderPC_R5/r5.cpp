@@ -13172,8 +13172,10 @@ void CRender::Render()
 			//	overlay is GRADED along with the scene under it. R5 drew it on
 			//	the swapchain after phase_combine_final, i.e. an ungraded
 			//	overlay on a graded scene. Safe as a plain move: rt_scene (R5's
-			//	rt_Generic_0) and the swapchain carry the same VkFormat
-			//	(vkSH_RT.cpp:r5_d3dfmt_to_vk maps both to B8G8R8A8_UNORM), so
+			//	rt_Generic_0) and the swapchain carry the same VkFormat in SDR
+			//	(vkSH_RT.cpp:r5_d3dfmt_to_vk maps both to B8G8R8A8_UNORM; under
+			//	HDR10 they differ, which the pipeline cache absorbs because it
+			//	keys on the bound colour format), so
 			//	nothing about the UI's own drawing changes. The one difference
 			//	is that a depth attachment is bound here and was not on the
 			//	swapchain - which the format-keyed pipeline cache absorbs by

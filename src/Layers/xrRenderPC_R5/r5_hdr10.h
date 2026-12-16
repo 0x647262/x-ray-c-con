@@ -12,8 +12,8 @@
 //    CaptureFrameHistory, so overwriting it with the post-combine image would feed those a
 //    different image.
 //  - Both phases only run on a frame whose image is in rt_pp (CRenderTarget::PostImageInPP()).
-//    The wiring must therefore make pp_begin claim the frame while r5_hdr10_post_wanted() is
-//    true; a frame that is not claimed is skipped (one log line per session).
+//    The wiring must therefore make pp_begin claim the frame while o.dx11_hdr10 is set; a frame
+//    that is not claimed is skipped (one log line per session).
 //
 // Shaders (r3\, compiled through CBlender_Compile over stub_screen_space, element rule of R4):
 //   bloom:  hdr10_bloom_downsample, hdr10_bloom_blur, hdr10_bloom_upsample
@@ -26,11 +26,6 @@
 #pragma once
 
 class CRenderTarget;
-
-// True when an HDR10 post effect wants the frame's image in rt_pp: HWVK.hdr10_active() and
-// (ps_r4_hdr10_bloom_on or ps_r4_hdr10_flare_on) and the targets exist. CRenderTarget::pp_begin
-// must treat it like r5_pp_needed() / r5_bus_post_needs_image().
-bool r5_hdr10_post_wanted();
 
 // Creates rt_HDR10_HalfRes[2] (`$user$hdr10_halfres0/1`, width/2 x height/2, A16B16G16R16F) and
 // the full-size scratch copy of rt_pp. Call from the HDR10-on branch of target init, AFTER

@@ -315,12 +315,6 @@ void run_phase(CRenderTarget& t, hdr10_family f)
 }
 } // namespace
 
-bool r5_hdr10_post_wanted()
-{
-	return HWVK.hdr10_active() && (ps_r4_hdr10_bloom_on || ps_r4_hdr10_flare_on) && g_hdr10.half[0]._get() &&
-	    g_hdr10.half[1]._get() && g_hdr10.scene._get();
-}
-
 void r5_hdr10_create_targets(CRenderTarget& t)
 {
 	r5_hdr10_destroy_targets(t);

@@ -2814,6 +2814,9 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 		swapchain_images.clear();
 		swapchain_views.clear();
 		swapchain_extent = VkExtent2D{0, 0};
+		//	No live swapchain means no negotiated HDR10; a stale TRUE would make
+		//	hdr10_active() answer for a swapchain that does not exist.
+		hdr10_negotiated = FALSE;
 		return FALSE;
 	}
 	swapchain_format = chosen.format;

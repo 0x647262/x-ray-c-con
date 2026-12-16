@@ -313,7 +313,7 @@ public:
 	// var, because it also recreates the render targets that read it; the
 	// in-place same-shape rebuild (RebuildSwapchainSameShape) keeps targets
 	// and therefore keeps this value, so toggling the cvar only takes effect
-	// on a restart, as in R4.
+	// on the next full rebuild (vid_restart, resize or surface loss), as in R4.
 	BOOL hdr10_requested = FALSE;
 	// TRUE only while the live swapchain actually negotiated
 	// A2B10G10R10_UNORM_PACK32 + HDR10_ST2084_EXT. FALSE when HDR10 was not
