@@ -41,6 +41,7 @@
 #include "r5_create_shader.h"
 #include "r5_corpus_shader.h"
 #include "r5_rendertarget.h"
+#include "r5_hdr10_screenshot.h" // r5_hdr10_encode_png16 / r5_hdr10_to_sdr_bgra - HDR10 screenshots
 #include "r5_bus_buffers.h"
 #include "r5_bus_readback.h"
 #include "r5_bus_textures.h"
@@ -3028,8 +3029,15 @@ void r5_screenshot_service_pending(BOOL submitted)
 //	inside the batch submit), fully decoupled from the frame loop's own submission:
 //	the mirror image is never touched by anything else, so this can run at
 //	any point in the frame, matching R4's synchronous call-time semantics.
-bool r5_screenshot_read_mirror(R5_ScreenshotMirror& m, xr_vector<u8>& out, u32& w, u32& h, u32& src_frame)
+//
+//	`hdr10` reports what `out` holds. FALSE: the normalised B,G,R,A bytes described below.
+//	TRUE: the mirror is the HDR10 swapchain (A2B10G10R10_UNORM_PACK32 carrying ST.2084 codes), and
+//	`out` is its raw packed u32 pixels, untouched (R bits 0..9, G 10..19, B 20..29, A 30..31) -
+//	the input r5_hdr10_encode_png16 / r5_hdr10_to_sdr_bgra take.
+bool r5_screenshot_read_mirror(R5_ScreenshotMirror& m, xr_vector<u8>& out, u32& w, u32& h, u32& src_frame,
+    bool& hdr10)
 {
+	hdr10 = false;
 	if (!m.valid || VK_NULL_HANDLE == m.image)
 		return false;
 	if (!FrameLoopVK.m_ready || m.sync_epoch != FrameLoopVK.timeline_epoch)
@@ -3063,18 +3071,22 @@ bool r5_screenshot_read_mirror(R5_ScreenshotMirror& m, xr_vector<u8>& out, u32& 
 
 	//	Every downstream consumer (BGRA normalize, PNG/JPG/TGA/DDS encode, MP
 	//	wire format) assumes 4 bytes/pixel; the mirror inherits the swapchain
-	//	format, which r5_select_swapchain_format pins to a known 4-byte SDR
-	//	pair on every branch EXCEPT the risky formats[0] last resort - a wide
-	//	format there would overrun a w*h*4 staging buffer in the copy below.
-	//	Refuse loudly instead; the pixels would be wrong-encoded anyway.
+	//	format, which r5_select_swapchain_format pins to a known 4-byte pair on
+	//	every branch EXCEPT the risky formats[0] last resort: the SDR 8888 pairs,
+	//	or A2B10G10R10_UNORM_PACK32 when HDR10 was negotiated (also 4 bytes per
+	//	pixel). A wide format from that last resort would overrun a w*h*4 staging
+	//	buffer in the copy below. Refuse loudly instead; the pixels would be
+	//	wrong-encoded anyway.
+	const bool is_hdr10_fmt = VK_FORMAT_A2B10G10R10_UNORM_PACK32 == m.format;
 	if (VK_FORMAT_B8G8R8A8_UNORM != m.format && VK_FORMAT_R8G8B8A8_UNORM != m.format &&
-	    VK_FORMAT_B8G8R8A8_SRGB != m.format && VK_FORMAT_R8G8B8A8_SRGB != m.format)
+	    VK_FORMAT_B8G8R8A8_SRGB != m.format && VK_FORMAT_R8G8B8A8_SRGB != m.format && !is_hdr10_fmt)
 	{
 		static bool s_warned = false;
 		if (!s_warned)
 		{
 			VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
-			    "VK screenshot: mirror format %d is not an 8888 pair, screenshots disabled", int(m.format));
+			    "VK screenshot: mirror format %d is neither an 8888 pair nor A2B10G10R10, screenshots disabled",
+			    int(m.format));
 			s_warned = true;
 		}
 		return false;
@@ -3148,6 +3160,14 @@ bool r5_screenshot_read_mirror(R5_ScreenshotMirror& m, xr_vector<u8>& out, u32& 
 	out.resize(size_t(bytes));
 	memcpy(out.data(), ai.pMappedData, size_t(bytes));
 	vmaDestroyBuffer(HWVK.vma_allocator, staging, staging_alloc);
+
+	//	HDR10: hand the packed 10-bit pixels over as read. No byte swap applies -
+	//	the A2B10G10R10 layout is what the HDR10 encoders consume.
+	if (is_hdr10_fmt)
+	{
+		hdr10 = true;
+		return true;
+	}
 
 	//	Everything downstream wants Windows byte order (B,G,R,A): TGA 24-bit
 	//	reads p[0..2] as BGR, CxImage's/PNG's 24bpp storage want the same
@@ -3315,16 +3335,54 @@ BOOL r5_write_png(IWriter& fs, const u8* bgra, u32 w, u32 h)
 	fs.w(out.data(), u32(out.size()));
 	return TRUE;
 }
+
+//	HDR10 F12 screenshot, R4's HDR10SavePNG: the raw PQ codes as a 16-bit RGB PNG tagged with a
+//	cICP chunk (BT.2020 / PQ / RGB / full range), written under $screenshots$. R4's name rule is
+//	reproduced exactly: always ".png", whatever ps_r_screenshot_token says, because the file is
+//	only meaningful as that PNG (a JPG or TGA of PQ codes would be wrong-looking, not just wide).
+//	`a2b10g10r10` is the mirror readback with hdr10 TRUE.
+BOOL r5_write_hdr10_png(const u32* a2b10g10r10, u32 w, u32 h, u32 src_frame)
+{
+	xr_vector<u8> png;
+	if (!r5_hdr10_encode_png16(a2b10g10r10, w, h, png))
+	{
+		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+		    "VK screenshot: HDR10 PNG encode failed (%ux%u)", w, h);
+		return FALSE;
+	}
+	string64 t_stemp;
+	string_path buf;
+	xr_sprintf(buf, sizeof(buf), "ss_%s_%s_(%s).png", Core.UserName, timestamp(t_stemp),
+	           g_pGameLevel ? g_pGameLevel->name().c_str() : "mainmenu");
+	IWriter* fs = FS.w_open("$screenshots$", buf);
+	if (!fs)
+	{
+		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+		    "VK screenshot: cannot open $screenshots$\\%s", buf);
+		return FALSE;
+	}
+	fs->w(png.data(), u32(png.size()));
+	FS.w_close(fs);
+	VkLog(ELogCategory::Resource, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
+	    "VK screenshot: %s (%ux%u, HDR10 16-bit PQ), source frame %u", buf, w, h, src_frame);
+	return TRUE;
+}
+
+//	HDR10 -> SDR for every output that is an 8-bit image: in place, packed A2B10G10R10 in, BGRA
+//	(0xAARRGGBB, the order the A8R8G8B8 DDS / TGA / MP writers expect) out, at full size. The
+//	later resize is the SDR path's own imf_Process. SDR white / peak come from the same shared
+//	cvars R4's HDR10ToSDR reads (ps_r4_hdr10_ui_nits, ps_r4_hdr10_whitepoint_nits). R4 averages a
+//	4x4 grid of taps while it downsizes; this converts first and lets imf_Process (lanczos3) do the
+//	filtering, the same resampler the SDR thumbnail uses.
+void r5_hdr10_mirror_to_sdr(xr_vector<u8>& pixels, u32 w, u32 h)
+{
+	u32* px = (u32*)pixels.data();
+	r5_hdr10_to_sdr_bgra(px, w, h, px, ps_r4_hdr10_ui_nits, ps_r4_hdr10_whitepoint_nits);
+}
 } // namespace
 
 void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* memory_writer)
 {
-	//	R4's own guard, verbatim: screenshots are disabled while HDR is enabled.
-	//	ps_r4_hdr10_on is the same shared console var every renderer reads; this
-	//	only reads the flag, as R4 does.
-	if (ps_r4_hdr10_on)
-		return;
-
 	if (!r5_screenshot_mirror_is_current())
 	{
 		//	Not mirroring this frame: queue the request, End() records the copy.
@@ -3347,11 +3405,25 @@ void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* me
 
 	xr_vector<u8> bgra;
 	u32 w = 0, h = 0, src_frame = 0;
-	if (!r5_screenshot_read_mirror(s_mirror_pregrade, bgra, w, h, src_frame))
+	bool hdr10 = false;
+	if (!r5_screenshot_read_mirror(s_mirror_pregrade, bgra, w, h, src_frame, hdr10))
 	{
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
 		    "VK screenshot: no frame captured yet (mode %d)", int(mode));
 		return;
+	}
+	if (hdr10)
+	{
+		//	R4's split (r__screenshot.cpp, HDR10 back buffer): F12 keeps the raw PQ codes as a
+		//	16-bit PNG; every other mode wants an 8-bit image and gets the SDR conversion. R4
+		//	writes nothing for level-map/cubemap/MP modes under HDR10; here they take the same
+		//	SDR conversion, which costs nothing and leaves them working.
+		if (IRender_interface::SM_NORMAL == mode)
+		{
+			r5_write_hdr10_png((const u32*)bgra.data(), w, h, src_frame);
+			return;
+		}
+		r5_hdr10_mirror_to_sdr(bgra, w, h);
 	}
 	u8* px8 = bgra.data();
 	u32* px = (u32*)px8;
@@ -3547,10 +3619,6 @@ void CRender::Screenshot(ScreenshotMode mode, CMemoryWriter& memory_writer)
 //	own comment).
 void CRender::TakeScreenshot(LPCSTR path, Fvector2 dimensions, DxEncoding encoding)
 {
-	//	R4's own guard, verbatim: HDR disables screenshots.
-	if (ps_r4_hdr10_on)
-		return;
-
 	if (!r5_screenshot_mirror_is_current())
 	{
 		//	Not mirroring this frame: queue the request, End() records the copy.
@@ -3566,12 +3634,17 @@ void CRender::TakeScreenshot(LPCSTR path, Fvector2 dimensions, DxEncoding encodi
 
 	xr_vector<u8> bgra;
 	u32 sw = 0, sh = 0, src_frame = 0;
-	if (!r5_screenshot_read_mirror(s_mirror_pregrade, bgra, sw, sh, src_frame))
+	bool hdr10 = false;
+	if (!r5_screenshot_read_mirror(s_mirror_pregrade, bgra, sw, sh, src_frame, hdr10))
 	{
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
 		    "VK screenshot: TakeScreenshot('%s') - no frame captured yet", path);
 		return;
 	}
+	//	R4 (DX11): HDR10ToSDR(src, 0) - the whole frame to an 8-bit image, then the ordinary
+	//	resize/encode below.
+	if (hdr10)
+		r5_hdr10_mirror_to_sdr(bgra, sw, sh);
 
 	string_path fname;
 	if (0 == strext(path))
@@ -3656,6 +3729,7 @@ void CRender::ScreenshotAsyncEnd(CMemoryWriter& memory_writer)
 
 	xr_vector<u8> bgra;
 	u32 w = 0, h = 0, src_frame = 0;
+	bool hdr10 = false;
 	if (s_async_latch_pending)
 	{
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
@@ -3663,12 +3737,17 @@ void CRender::ScreenshotAsyncEnd(CMemoryWriter& memory_writer)
 		return;
 	}
 	s_async_pending = false;
-	if (!r5_screenshot_read_mirror(s_mirror_async_latch, bgra, w, h, src_frame))
+	if (!r5_screenshot_read_mirror(s_mirror_async_latch, bgra, w, h, src_frame, hdr10))
 	{
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
 		    "VK screenshot: ScreenshotAsyncEnd - no frame latched yet");
 		return;
 	}
+	//	The wire format is 8-bit pixels the MP caller decodes itself, so an HDR10 frame goes
+	//	out as its SDR conversion (R4 leaves ScreenshotAsyncEnd unguarded and ships whatever
+	//	10-bit pixels the copy holds).
+	if (hdr10)
+		r5_hdr10_mirror_to_sdr(bgra, w, h);
 	//	R4's wire format exactly (r__screenshot.cpp): width, height, then raw
 	//	32-bit pixels with alpha killed - no container format, the MP caller
 	//	decodes the header itself.
