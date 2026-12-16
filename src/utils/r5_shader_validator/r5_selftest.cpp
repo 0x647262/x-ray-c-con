@@ -37,6 +37,7 @@
 #include <atomic>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -642,6 +643,17 @@ void RunHdr10Cases(Checker& c)
         r5_hdr10_to_sdr_bgra(&hi, 1, 1, &o[1], 200.f, 1000.f);
         c.expect((o[0] & 0xFF) < (o[1] & 0xFF) && (o[1] & 0xFF) >= 254,
                  "hdr10 sdr: 200/1000-nit roll-off keeps a 350-nit pixel below the 1000-nit peak instead of clipping both");
+    }
+
+    // A NaN whitepoint fails the roll-off comparison and must fall back to SDR white (no roll-off),
+    // not poison the LUT index: the output equals the whitepoint-equals-white result exactly.
+    {
+        const uint32_t hi = A2B10(769, 769, 769);
+        uint32_t nan_out = 0, white_out = 0;
+        r5_hdr10_to_sdr_bgra(&hi, 1, 1, &nan_out, 200.f, std::numeric_limits<float>::quiet_NaN());
+        r5_hdr10_to_sdr_bgra(&hi, 1, 1, &white_out, 200.f, 200.f);
+        c.expect(nan_out == white_out && (nan_out >> 24) == 0xFF,
+                 "hdr10 sdr: a NaN whitepoint behaves as SDR white (no roll-off, opaque output)");
     }
 
     // The screenshot path converts in place (input and output are the same buffer): it must match the separate-buffer result.
