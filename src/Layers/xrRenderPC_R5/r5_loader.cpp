@@ -566,6 +566,202 @@ static void r5_collect_model_leaves(dxRender_Visual* V, xr_vector<dxRender_Visua
 	}
 }
 
+//	Every attachment set the warm walks draw into, each read off the same targets
+//	the owning phase binds. A scope whose target is missing stays !ok and warms
+//	nothing.
+struct R5WarmScopes
+{
+	R5WarmScope gbuf, shadow, fwd, fwd_water, wmark, accum, bloom_emissive;
+};
+
+//	False when the G-buffer or its depth does not exist (nothing can be warmed).
+static bool r5_build_warm_scopes(CRender& R, R5WarmScopes& s)
+{
+	CRenderTarget* const Target = R.Target;
+	if (!Target)
+		return false;
+
+	//	The scene phase's attachment set, read off the same targets
+	//	CRenderTarget::phase_scene_begin binds, in the same slot order - the scope
+	//	takes its formats from exactly these views, VK_RenderScope::Set calling
+	//	RenderTargetsVK.FormatOf on each.
+	u32 gcount = 0;
+	ref_rt* gbuf_rts[4] = {&Target->rt_Position, &Target->rt_Color, &Target->rt_Heat,
+	                       &Target->rt_MotionVectors};
+	for (ref_rt* rt : gbuf_rts)
+	{
+		//	continue, not break: the scope packs its colour attachments
+		//	contiguously from 0 and skips nulls, so this has to skip them too or
+		//	a missing middle target would produce a key with the wrong count.
+		if (!*rt || !(*rt)->pRT)
+			continue;
+		s.gbuf.color[gcount++] = RenderTargetsVK.FormatOf((VkImageView)(*rt)->pRT);
+	}
+	if (!gcount || !Target->rt_Depth || !Target->rt_Depth->pZRT)
+		return false;
+	s.gbuf.count = gcount;
+	s.gbuf.depth = RenderTargetsVK.FormatOf((VkImageView)Target->rt_Depth->pZRT);
+	s.gbuf.ok = true;
+	const VkFormat gdepth = s.gbuf.depth;
+
+	//	The shadow phase: zero colour attachments and the cascade's own depth
+	//	(phase_smap_begin). All three cascades and the rain map share a format, so
+	//	one warm covers every shadow scope.
+	s.shadow.depth = (Target->rt_smap[0] && Target->rt_smap[0]->pZRT)
+		? RenderTargetsVK.FormatOf((VkImageView)Target->rt_smap[0]->pZRT)
+		: VK_FORMAT_UNDEFINED;
+	s.shadow.ok = VK_FORMAT_UNDEFINED != s.shadow.depth;
+
+	//	phase_forward_begin: LDR image at slot 0 (rt_scene when the bloom set is
+	//	alive, else the swapchain - same VkFormat, vkSH_RT's r5_d3dfmt_to_vk),
+	//	rt_Heat at slot 1 for the forward set (with_heat TRUE; a hole for the
+	//	water draw, fwd_water), rt_MotionVectors at slot 2, a hole at slot 3,
+	//	rt_Depth. Kept in lockstep with phase_forward_begin's own slot ladder:
+	//	the scope's per-index formats are part of the PSO key.
+	if (Target->rt_scene && Target->rt_scene->pRT)
+	{
+		const VkFormat f0 = RenderTargetsVK.FormatOf((VkImageView)Target->rt_scene->pRT);
+		const bool have_mv = Target->rt_MotionVectors && Target->rt_MotionVectors->pRT;
+		const bool have_heat = Target->rt_Heat && Target->rt_Heat->pRT;
+		s.fwd.color[0] = s.fwd_water.color[0] = f0;
+		s.fwd.count = s.fwd_water.count = 1;
+		if (have_mv)
+		{
+			s.fwd.color[2] = s.fwd_water.color[2] =
+				RenderTargetsVK.FormatOf((VkImageView)Target->rt_MotionVectors->pRT);
+			s.fwd.count = s.fwd_water.count = 3;
+		}
+		if (have_heat)
+		{
+			s.fwd.color[1] = RenderTargetsVK.FormatOf((VkImageView)Target->rt_Heat->pRT);
+			if (s.fwd.count < 2)
+				s.fwd.count = 2;
+		}
+		s.fwd.depth = s.fwd_water.depth = gdepth;
+		s.fwd.ok = s.fwd_water.ok = true;
+	}
+	//	phase_wallmarks: rt_Color alone (r5_set_single_RT) with the scene depth.
+	s.wmark = r5_single_color_scope(Target->rt_Color, gdepth);
+	//	render_scene_emissive: the accumulator, and rt_ssfx_bloom_emissive ahead
+	//	of it when ssfx_bloom is on - both single colour + the scene depth.
+	s.accum = r5_single_color_scope(Target->rt_Accumulator, gdepth);
+	if (R.o.ssfx_bloom)
+		s.bloom_emissive = r5_single_color_scope(Target->rt_ssfx_bloom_emissive, gdepth);
+	return true;
+}
+
+//	One dynamic mesh leaf routed the way add_Dynamic routes it: forward when the
+//	priority half or strict-B2F says so, else the G-buffer (wallmark elements to
+//	the wallmark scope, emissive ones also to the accumulator), plus
+//	E[SE_R2_SHADOW] in the shadow scope. `warm(ShaderElement*, decl, scope)` is
+//	the caller's per-element action. Shared by pass 4a and r5_prewarm_model.
+template <class WarmFn>
+static void r5_route_dynamic_leaf(dxRender_Visual* V, const R5WarmScopes& s, WarmFn&& warm)
+{
+	if (!V->shader)
+		return;
+	const SDeclaration* decl = r5_mesh_decl(V);
+	if (!decl)
+		return;
+	//	rimp_select_sh_dynamic's two PHASE_NORMAL picks; dynamics never get E[3].
+	static const int dynamic_ids[2] = {SE_R2_NORMAL_HQ, SE_R2_NORMAL_LQ};
+	for (int id : dynamic_ids)
+	{
+		ShaderElement* E = V->shader->E[id]._get();
+		if (!E || E->flags.iScopeLense)
+			continue;
+		if (E->flags.iPriority / 2 != 0 || E->flags.bStrictB2F)
+		{
+			warm(E, decl, s.fwd);
+			continue;
+		}
+		if (E->flags.bEmissive)
+		{
+			ShaderElement* Ee = V->shader->E[4]._get();
+			warm(Ee, decl, s.accum);
+			warm(Ee, decl, s.bloom_emissive);
+		}
+		warm(E, decl, E->flags.bWmark ? s.wmark : s.gbuf);
+	}
+	warm(V->shader->E[SE_R2_SHADOW]._get(), decl, s.shadow);
+}
+
+//	State of the per-model warm below: armed once the level's own PrewarmPipelines
+//	has run (before that the pool is still filling and pass 4a covers it), disarmed
+//	on unload. `seen` outlives the calls so a model that is created over and over
+//	costs key hashing only; keys name uid-stamped state/declaration objects that
+//	are never reused, so a stale entry can only suppress a warm, never mis-warm.
+static bool s_model_warm_armed = false;
+static R5WarmSeen* s_model_warm_seen = nullptr;
+
+static void r5_model_warm_arm(bool on)
+{
+	s_model_warm_armed = on;
+	if (!on)
+		xr_delete(s_model_warm_seen);
+}
+
+//	Builds, on the prewarm worker path, the pipelines a model created after the
+//	level load will draw with (a weapon's HUD model is first created at its first
+//	equip; its deffer_model_hud_* x deffer_base_hud_* pipelines otherwise compile
+//	inside the frame that first draws it - 10-62 ms on the main thread in the
+//	recorded runs). Same routing, input checks and counters as pass 4a: a
+//	declaration that contradicts the VS is skipped and counted, never built.
+//	Main thread only (reads engine state like the walk does); the main thread
+//	waits for the drain, which on a warm VkPipelineCache is a cache-hit build per
+//	pipeline. r__vk_prewarm_ms is both the on/off switch and the per-call budget.
+//	Called by CRender::model_Create (r5.cpp) with the visual it just returned.
+void r5_prewarm_model(IRenderVisual* iv)
+{
+	extern int r__vk_prewarm_ms;
+	if (!iv || !s_model_warm_armed || r__vk_prewarm_ms <= 0)
+		return;
+	if (::GetCurrentThreadId() != Device.main_thread_id.load(std::memory_order_relaxed))
+		return;
+	R5WarmScopes scopes;
+	if (!r5_build_warm_scopes(RImplementation, scopes))
+		return;
+	xr_vector<dxRender_Visual*> leaves;
+	r5_collect_model_leaves((dxRender_Visual*)iv, leaves, 0);
+	if (leaves.empty())
+		return;
+	if (!s_model_warm_seen)
+		s_model_warm_seen = xr_new<R5WarmSeen>();
+
+	R5WarmQueue queue;
+	u32 skipped_decl = 0;
+	auto warm = [&](ShaderElement* E, const SDeclaration* decl, const R5WarmScope& sc)
+	{
+		if (!E || !decl || !sc.ok)
+			return;
+		for (u32 p = 0; p < E->passes.size(); ++p)
+		{
+			if (!E->passes[p])
+				continue;
+			r5_warm_pass(*E->passes[p], decl, sc.count, sc.color, sc.depth, *s_model_warm_seen, true, queue,
+			             R5W_DYNAMIC, &skipped_decl);
+		}
+	};
+	for (dxRender_Visual* V : leaves)
+		r5_route_dynamic_leaf(V, scopes, warm);
+	if (queue.items.empty())
+		return;
+
+	CTimer t;
+	t.Start();
+	const u32 misses_before = PipelineManagerVK.misses;
+	u32 executed[R5W_COUNT] = {};
+	r5_warm_run(queue.items, t, u32(r__vk_prewarm_ms), std::min<u32>(8u, std::max<u32>(1u, CPU::ID.n_threads)),
+	            executed);
+	//	Only a call that actually had something to compile is worth a line.
+	const u32 built = PipelineManagerVK.misses - misses_before;
+	static volatile LONG s_lines = 0;
+	if (built && ::InterlockedIncrement(&s_lines) <= 64)
+		VkLog(ELogCategory::Pipeline, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
+		    "VK prewarm hud: %u pipelines, %.1f ms (model '%s', %u skipped for a declaration mismatch)", built,
+		    t.GetElapsed_ms_f(), ((dxRender_Visual*)iv)->dbg_name.c_str(), skipped_decl);
+}
+
 void CRender::PrewarmPipelines()
 {
 	//	Budget AND A/B switch, in milliseconds of load time; 0 is off. A pre-warm
@@ -578,33 +774,17 @@ void CRender::PrewarmPipelines()
 	if (r__vk_prewarm_ms <= 0 || !Target || Visuals.empty())
 		return;
 
-	//	The scene phase's attachment set, read off the same targets
-	//	CRenderTarget::phase_scene_begin binds, in the same slot order - the scope
-	//	takes its formats from exactly these views, VK_RenderScope::Set calling
-	//	RenderTargetsVK.FormatOf on each.
-	VkFormat gcolor[4] = {};
-	u32 gcount = 0;
-	ref_rt* gbuf_rts[4] = {&Target->rt_Position, &Target->rt_Color, &Target->rt_Heat,
-	                       &Target->rt_MotionVectors};
-	for (ref_rt* rt : gbuf_rts)
-	{
-		//	continue, not break: the scope packs its colour attachments
-		//	contiguously from 0 and skips nulls, so this has to skip them too or
-		//	a missing middle target would produce a key with the wrong count.
-		if (!*rt || !(*rt)->pRT)
-			continue;
-		gcolor[gcount++] = RenderTargetsVK.FormatOf((VkImageView)(*rt)->pRT);
-	}
-	if (!gcount || !Target->rt_Depth || !Target->rt_Depth->pZRT)
+	//	The scopes every pass below draws into (r5_build_warm_scopes has the
+	//	phase-by-phase derivation); nothing to warm without a G-buffer.
+	R5WarmScopes scopes;
+	if (!r5_build_warm_scopes(*this, scopes))
 		return;
-	const VkFormat gdepth = RenderTargetsVK.FormatOf((VkImageView)Target->rt_Depth->pZRT);
-
-	//	The shadow phase: zero colour attachments and the cascade's own depth
-	//	(phase_smap_begin). All three cascades and the rain map share a format, so
-	//	one warm covers every shadow scope.
-	const VkFormat sdepth = (Target->rt_smap[0] && Target->rt_smap[0]->pZRT)
-		? RenderTargetsVK.FormatOf((VkImageView)Target->rt_smap[0]->pZRT)
-		: VK_FORMAT_UNDEFINED;
+	const R5WarmScope& gbuf = scopes.gbuf;
+	const VkFormat* const gcolor = gbuf.color;
+	const u32 gcount = gbuf.count;
+	const VkFormat gdepth = gbuf.depth;
+	const R5WarmScope& shadow = scopes.shadow;
+	const VkFormat sdepth = shadow.depth;
 
 	//	Every element rimp_select_sh_static can hand back in PHASE_NORMAL: HQ, LQ
 	//	and E[3], the far-terrain element the landscape arm selects past 240 m.
@@ -613,56 +793,11 @@ void CRender::PrewarmPipelines()
 	//	rimp_select_sh_dynamic's two PHASE_NORMAL picks; dynamics never get E[3].
 	static const int dynamic_elements[2] = {SE_R2_NORMAL_HQ, SE_R2_NORMAL_LQ};
 
-	//	The scopes passes 2-4 draw into, each from the same targets the owning
-	//	phase binds. A scope whose target is missing (bloom set unavailable,
-	//	ssfx_bloom off) stays !ok and warms nothing.
-	R5WarmScope gbuf;
-	gbuf.count = gcount;
-	for (u32 i = 0; i < gcount; ++i)
-		gbuf.color[i] = gcolor[i];
-	gbuf.depth = gdepth;
-	gbuf.ok = true;
-
-	R5WarmScope shadow;
-	shadow.depth = sdepth;
-	shadow.ok = VK_FORMAT_UNDEFINED != sdepth;
-
-	//	phase_forward_begin: LDR image at slot 0 (rt_scene when the bloom set is
-	//	alive, else the swapchain - same VkFormat, vkSH_RT's r5_d3dfmt_to_vk),
-	//	rt_Heat at slot 1 for the forward set (with_heat TRUE; a hole for the
-	//	water draw, fwd_water), rt_MotionVectors at slot 2, a hole at slot 3,
-	//	rt_Depth. Kept in lockstep with phase_forward_begin's own slot ladder:
-	//	the scope's per-index formats are part of the PSO key.
-	R5WarmScope fwd, fwd_water;
-	if (Target->rt_scene && Target->rt_scene->pRT)
-	{
-		const VkFormat f0 = RenderTargetsVK.FormatOf((VkImageView)Target->rt_scene->pRT);
-		const bool have_mv = Target->rt_MotionVectors && Target->rt_MotionVectors->pRT;
-		const bool have_heat = Target->rt_Heat && Target->rt_Heat->pRT;
-		fwd.color[0] = fwd_water.color[0] = f0;
-		fwd.count = fwd_water.count = 1;
-		if (have_mv)
-		{
-			fwd.color[2] = fwd_water.color[2] =
-				RenderTargetsVK.FormatOf((VkImageView)Target->rt_MotionVectors->pRT);
-			fwd.count = fwd_water.count = 3;
-		}
-		if (have_heat)
-		{
-			fwd.color[1] = RenderTargetsVK.FormatOf((VkImageView)Target->rt_Heat->pRT);
-			if (fwd.count < 2)
-				fwd.count = 2;
-		}
-		fwd.depth = fwd_water.depth = gdepth;
-		fwd.ok = fwd_water.ok = true;
-	}
-	//	phase_wallmarks: rt_Color alone (r5_set_single_RT) with the scene depth.
-	const R5WarmScope wmark = r5_single_color_scope(Target->rt_Color, gdepth);
-	//	render_scene_emissive: the accumulator, and rt_ssfx_bloom_emissive ahead
-	//	of it when ssfx_bloom is on - both single colour + the scene depth.
-	const R5WarmScope accum = r5_single_color_scope(Target->rt_Accumulator, gdepth);
-	const R5WarmScope bloom_emissive = o.ssfx_bloom
-		? r5_single_color_scope(Target->rt_ssfx_bloom_emissive, gdepth) : R5WarmScope();
+	const R5WarmScope& fwd = scopes.fwd;
+	const R5WarmScope& fwd_water = scopes.fwd_water;
+	const R5WarmScope& wmark = scopes.wmark;
+	const R5WarmScope& accum = scopes.accum;
+	const R5WarmScope& bloom_emissive = scopes.bloom_emissive;
 
 	CTimer t;
 	t.Start();
@@ -869,30 +1004,9 @@ void CRender::PrewarmPipelines()
 		{
 			if (over_budget())
 				break;
-			if (!V->shader)
-				continue;
-			const SDeclaration* decl = r5_mesh_decl(V);
-			if (!decl)
-				continue;
-			for (int id : dynamic_elements)
-			{
-				ShaderElement* E = V->shader->E[id]._get();
-				if (!E || E->flags.iScopeLense)
-					continue;
-				if (E->flags.iPriority / 2 != 0 || E->flags.bStrictB2F)
-				{
-					warm_element(E, decl, fwd, R5W_DYNAMIC);
-					continue;
-				}
-				if (E->flags.bEmissive)
-				{
-					ShaderElement* Ee = V->shader->E[4]._get();
-					warm_element(Ee, decl, accum, R5W_DYNAMIC);
-					warm_element(Ee, decl, bloom_emissive, R5W_DYNAMIC);
-				}
-				warm_element(E, decl, E->flags.bWmark ? wmark : gbuf, R5W_DYNAMIC);
-			}
-			warm_element(V->shader->E[SE_R2_SHADOW]._get(), decl, shadow, R5W_DYNAMIC);
+			r5_route_dynamic_leaf(V, scopes,
+			    [&](ShaderElement* E, const SDeclaration* decl, const R5WarmScope& sc)
+			    { warm_element(E, decl, sc, R5W_DYNAMIC); });
 		}
 	}
 
@@ -1208,6 +1322,9 @@ void CRender::level_Load(IReader* fs)
 		//	Persist what the warm-up just taught the driver: a kill after load
 		//	would otherwise lose it, since Destroy() is the only other writer.
 		PipelineManagerVK.SaveDiskCache();
+		//	From here a model created in play is warmed as it is created
+		//	(r5_prewarm_model, called by model_Create).
+		r5_model_warm_arm(true);
 	}
 
 	//	Sectors/portals. Outside the !g_dedicated_server block above, matching
@@ -1332,6 +1449,9 @@ void CRender::level_Unload()
 	r5_bus_passes_release();
 	r5_bus_targets_release();
 	r5_bus_mask_release();
+
+	//	The per-model warm names this level's shaders and declarations.
+	r5_model_warm_arm(false);
 
 	//	MapTextures[0..3] point into the terrain blenders' name buffers, which die with this
 	//	level's shaders: the module drops its copy and zeroes them while they are still valid.
