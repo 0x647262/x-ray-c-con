@@ -5118,12 +5118,19 @@ public:
 		//	r5_vk_stats_end_frame below - the LAST call in End() - can see
 		//	whether this frame actually reached the GPU.
 		t0 = r5_diag_qpc(dbg);
+		//	EndFrame clears m_offscreen_active; latch it first. A suppressed (SVP)
+		//	frame submits but never refreshes the screenshot mirror, so it must
+		//	neither invalidate the last presented mirror nor count against the
+		//	pending-shot timeout. The bus readback needs no such mask: its capture
+		//	already skips offscreen frames, so there is nothing for its commit to stamp.
+		const BOOL was_offscreen = FrameLoopVK.m_offscreen_active;
 		const BOOL submitted = FrameLoopVK.EndFrame();
 		s_rfe_ticks[RFE_EndFrame] += r5_diag_qpc(dbg) - t0;
-	r5_screenshot_mirror_commit(submitted);
+		const BOOL mirror_submitted = submitted && !was_offscreen;
+		r5_screenshot_mirror_commit(mirror_submitted);
 		r5_bus_readback_commit(submitted);
 		r5_screenshot_mirror_collect_retired(false);
-		r5_screenshot_service_pending(submitted);
+		r5_screenshot_service_pending(mirror_submitted);
 
 		// Heartbeat: a pulse of what actually reached the GPU, so "nothing on
 		// screen" can be told apart from "nothing submitted" without a debugger
