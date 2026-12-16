@@ -2873,6 +2873,10 @@ void r5_screenshot_mirror_update_pregrade()
 {
 	if (!FrameLoopVK.m_frame_valid)
 		return;   // no frame this tick (minimized); mirror stays at its last valid content
+	// Presentation suppressed (SVP / camera-latched): this frame's target is the
+	// scope view, which must never become the screenshot source.
+	if (FrameLoopVK.m_offscreen_active)
+		return;
 	if (!r5_screenshot_mirror_wanted())
 		return;   // nobody will read this frame; skip the full-screen copy
 	r5_screenshot_mirror_update_one(s_mirror_pregrade, FrameLoopVK.ActiveColorImage());
@@ -2890,6 +2894,8 @@ void r5_screenshot_mirror_latch_async()
 {
 	if (!FrameLoopVK.m_frame_valid)
 		return;   // no frame this tick (minimized, or BeginFrame failed) - frames[i].cmd is not in the recording state
+	if (FrameLoopVK.m_offscreen_active)
+		return;   // suppressed frame: the pregrade mirror was not refreshed, nothing to latch
 	if (!s_async_latch_pending || !s_mirror_pregrade.copy_recorded)
 		return;
 	if (!r5_screenshot_mirror_ensure_one(s_mirror_async_latch, s_mirror_pregrade.extent, s_mirror_pregrade.format))
