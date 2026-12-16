@@ -56,9 +56,11 @@ thread_local xr_vector<SamplerSlotRecord>* t_sampler_recording = nullptr;
 
 // Re-resolves one state's slots at `generation`. A handle the state stops
 // using lands in `replaced`; a failed create keeps the old handle, which then
-// stays current.
+// stays current. `unpublished` is a state not yet in the registry: a sweep
+// could not see it, so its old handle may already be retired, and a failed
+// create clears the slot instead (the draw then binds the fallback sampler).
 void ResolveSlots(vkState& state, StateSamplerRecord& record, u32 generation,
-                  xr_vector<VkSampler>& replaced)
+                  xr_vector<VkSampler>& replaced, bool unpublished)
 {
 	for (const SamplerSlotRecord& s : record.slots)
 	{
@@ -69,6 +71,11 @@ void ResolveSlots(vkState& state, StateSamplerRecord& record, u32 generation,
 			if (VK_NULL_HANDLE != held)
 				replaced.push_back(held);
 			held = fresh;
+		}
+		else if (VK_NULL_HANDLE == fresh && unpublished && VK_NULL_HANDLE != held)
+		{
+			replaced.push_back(held);
+			held = VK_NULL_HANDLE;
 		}
 	}
 	record.generation = generation;
@@ -168,7 +175,7 @@ vkState* vkState::Create(SimulatorStates& state_code)
 		// otherwise the state stays one generation stale until the next bump.
 		xr_vector<VkSampler> replaced;
 		for (u32 gen = SamplerCacheVK.Generation(); gen != record.generation; gen = SamplerCacheVK.Generation())
-			ResolveSlots(*state, record, gen, replaced);
+			ResolveSlots(*state, record, gen, replaced, true);
 		reg.map[state] = std::move(record);
 		RetireReplaced(replaced, reg);
 	}
@@ -197,7 +204,7 @@ void VK_RefreshStateSamplers(u32 generation)
 	xr_vector<VkSampler> replaced;
 	for (auto& kv : reg.map)
 		if (kv.second.generation != generation)
-			ResolveSlots(*kv.first, kv.second, generation, replaced);
+			ResolveSlots(*kv.first, kv.second, generation, replaced, false);
 	RetireReplaced(replaced, reg);
 }
 

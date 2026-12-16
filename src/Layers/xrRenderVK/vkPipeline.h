@@ -639,7 +639,7 @@ private:
 	//	`ids` (zeros ignored) may still be published: nothing cleared the layout
 	//	table meanwhile (m_reset_epoch) and none of those modules was purged
 	//	since the miss (m_recent_purges). `purge_epoch`/`reset_epoch` are the
-	//	values read under the lock at the miss. Caller holds m_guard.
+	//	values read before the module identities were. Caller holds m_guard.
 	bool BuildStillValid(const u64* ids, u32 count, u64 purge_epoch, u64 reset_epoch) const;
 
 	//	Layout cache identity. The table pointer alone is not an identity: a
@@ -690,6 +690,13 @@ private:
 	//	See PurgeEpoch(). Written under m_guard, read lock-free on the draw path.
 	std::atomic<u64> m_purge_epoch{0};
 	//	See LockBuildGate(). Shared-held by BuildScope for one create.
+	//	Lock order (outermost first):
+	//	  m_build_gate -> { VK_HW::m_module_records_guard,
+	//	                    m_guard (-> VK_SamplerCache::m_canon_guard),
+	//	                    VK_HW::m_retired_modules_guard }
+	//	The gate is shared for every build and unique only for the forced flush
+	//	of retired shader modules. The braced locks are siblings: none is held
+	//	while another is taken. m_cache_rw, where used, precedes m_guard.
 	std::shared_mutex m_build_gate;
 	//	Bumped (under m_guard) only by Invalidate/Destroy: unlike m_purge_epoch it
 	//	says "m_layouts was cleared", which is what makes a build that straddled
@@ -698,7 +705,7 @@ private:
 	//	The module uid retired by purge-epoch bump number N (slot N % size), 0
 	//	for a bump that retired no single module (Invalidate). Lets a build that
 	//	straddled bumps tell "some other module died" from "mine did" without
-	//	calling into VK_HW (whose lock must never nest with m_guard). Written
+	//	calling into VK_HW (see the lock order at m_build_gate). Written
 	//	and read under m_guard only.
 	enum { k_recent_purges = 64 };
 	u64 m_recent_purges[k_recent_purges] = {};
