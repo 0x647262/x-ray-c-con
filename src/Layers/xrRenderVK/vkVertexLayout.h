@@ -15,8 +15,9 @@ public:
     //   MissingOptional  the pipeline is still valid Vulkan, but a VS input is
     //                    unfed (or reflection/declaration is empty on one side):
     //                    R4 tolerates the same. Each unfed input is still given a
-    //                    placeholder attribute (its reflected format, offset 0 of a
-    //                    stream the declaration uses): Vulkan rejects a pipeline
+    //                    placeholder attribute (one 32-bit component of its base
+    //                    type, offset 0 of a stream the declaration uses with a
+    //                    stride of at least 4 bytes): Vulkan rejects a pipeline
     //                    whose VS has a Location with no attribute description
     //                    (VUID-VkGraphicsPipelineCreateInfo-Input-07904). The input
     //                    then reads that stream's data, not its own. Logged.
