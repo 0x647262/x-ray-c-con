@@ -56,6 +56,13 @@ void SetQuietLog(bool quiet)
 }
 } // namespace r5v
 
+// r5_selftest.cpp: the --bus-mask-compat report (kept beside the reflection helpers it shares)
+namespace r5v
+{
+int RunBusMaskCompat(const DxcShared* dxc, const Vfs& vfs, const DefineList& defines, int threads, int optLevel,
+                     const std::string& corpusFilter, bool verbose);
+}
+
 using namespace r5v;
 
 namespace
@@ -71,6 +78,7 @@ struct Options
     std::string preset = "gamma-sss23";
     std::string jsonPath;
     std::string filter;
+    std::string busMaskCompat; // gamedata directory holding shaders\r3\bus_mask*.ps
     DefineList userDefines;
     int threads = 0;
     int opt = 3;
@@ -105,6 +113,11 @@ void PrintUsage()
         "  --strict             warnings fail the run\n"
         "  -v, --verbose        list every warning and shim rule that fired\n"
         "  --selftest           run the built-in shim, binding and reflection checks\n"
+        "  --bus-mask-compat <gamedata dir>\n"
+        "                       report only: compile every r3\\bus_mask*.ps found there (layered over --base/--vfs/--overlay)\n"
+        "                       and check its texture/sampler slots are a subset of the corpus pixel shaders' at the same\n"
+        "                       slots (the Option-A pixel-shader-swap precondition). --filter narrows the corpus.\n"
+        "                       exit 0 unless a bus_mask*.ps fails to compile (1) or the setup is unusable (2)\n"
         "\n"
         "exit code: 0 pass, 1 failures, 2 usage or setup error\n",
         stdout);
@@ -175,6 +188,11 @@ bool ParseArgs(int argc, char** argv, Options& o, std::string& err)
         else if (a == "--json")
         {
             if (!value(o.jsonPath))
+                return false;
+        }
+        else if (a == "--bus-mask-compat")
+        {
+            if (!value(o.busMaskCompat))
                 return false;
         }
         else if (a == "--filter")
@@ -366,7 +384,7 @@ int main(int argc, char** argv)
         fprintf(stderr, "error: %s\n", err.c_str());
         return 2;
     }
-    if (opt.base.empty())
+    if (opt.base.empty() && opt.busMaskCompat.empty())
     {
         fprintf(stderr, "error: --base is required\n\n");
         PrintUsage();
@@ -378,7 +396,7 @@ int main(int argc, char** argv)
     // ---- VFS
     Vfs vfs;
     VfsStats st;
-    if (!vfs.AddBase(opt.base, st, err))
+    if (!opt.base.empty() && !vfs.AddBase(opt.base, st, err))
     {
         fprintf(stderr, "error: %s\n", err.c_str());
         UnloadDxc(dxc);
@@ -409,6 +427,13 @@ int main(int argc, char** argv)
             return 2;
         }
     }
+    // the mask shaders come last so they win over any same-named file below
+    if (!opt.busMaskCompat.empty() && !vfs.AddOverlay(opt.busMaskCompat, st, err))
+    {
+        fprintf(stderr, "error: %s\n", err.c_str());
+        UnloadDxc(dxc);
+        return 2;
+    }
 
     std::vector<Preset> presets;
     if (!BuildPresets(opt.preset, presets, err))
@@ -419,6 +444,14 @@ int main(int argc, char** argv)
     }
     for (Preset& p : presets)
         p.defines = MergeDefines(p.defines, opt.userDefines);
+
+    if (!opt.busMaskCompat.empty())
+    {
+        // one preset: the first the selector names (the default gamma-sss23 compiles what R5 ships)
+        const int rc = RunBusMaskCompat(dxc, vfs, presets[0].defines, opt.threads, opt.opt, opt.filter, opt.verbose);
+        UnloadDxc(dxc);
+        return rc;
+    }
 
     const auto tStart = std::chrono::steady_clock::now();
 

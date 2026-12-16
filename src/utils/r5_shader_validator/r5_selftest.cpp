@@ -13,6 +13,11 @@
 //      interface and binding windows the validator reports on.
 //   4. Cross-stage: a pixel input with no vertex output is the
 //      VUID-...-Input-08743 failure.
+//   5. Shader bus object masks (S2.5): the r3 bus_mask*.ps / bus_hidden_resolve.ps sources the
+//      mask renderer binds - shim rules 4/5 leave them alone, the SV_Depth-only resolve and the
+//      #define-main particle shaders compile and reflect, the register(t0)/(s0) cutout and
+//      blend shaders bind where the mask code assumes. RunBusMaskCompat (the --bus-mask-compat
+//      report) lives here too: it shares the reflection helpers.
 //
 // The expected texts were derived by hand from each rule's contract and the
 // DXC accept/reject results were confirmed offline with dxc.exe and
@@ -25,8 +30,13 @@
 
 #include <spirv_reflect.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <filesystem>
+#include <mutex>
+#include <set>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -54,6 +64,90 @@ struct Checker
 // ---------------------------------------------------------------------------
 // 1. shim rules
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// The shader bus mask sources (dev-mt gamedata\shaders\r3), comments trimmed, otherwise verbatim:
+// the shim cases below feed them to CShaderShimVK::Apply as-is and the live cases compile them.
+// ---------------------------------------------------------------------------
+const char kBusMaskPs[] =
+    "float main() : SV_Target\n"
+    "{\n"
+    "\treturn 1.0;\n"
+    "}\n";
+const char kBusMaskBlendPs[] =
+    "Texture2D s_base : register(t0);\n"
+    "SamplerState smp_base : register(s0);\n"
+    "\n"
+    "float4 main(float2 tc : TEXCOORD0) : SV_Target\n"
+    "{\n"
+    "\tif (s_base.Sample(smp_base, tc).a <= 0)\n"
+    "\t\tdiscard;\n"
+    "\treturn 1.0;\n"
+    "}\n";
+const char kBusMaskCutoutPs[] =
+    "#include \"common_defines.h\"\n"
+    "\n"
+    "Texture2D s_base : register(t0);\n"
+    "SamplerState smp_base : register(s0);\n"
+    "\n"
+    "float4 main(float2 tc : TEXCOORD0) : SV_Target\n"
+    "{\n"
+    "\tclip(s_base.Sample(smp_base, tc).a - def_aref);\n"
+    "\treturn 1.0;\n"
+    "}\n";
+const char kBusMaskParticlePs[] =
+    "// the particle shader's soft fade, clip and fog run unchanged\n"
+    "#define main bus_particle_main\n"
+    "#include \"particle.ps\"\n"
+    "#undef main\n"
+    "\n"
+    "float main(v2p I) : SV_Target\n"
+    "{\n"
+    "\tclip(bus_particle_main(I).a - 0.5);\n"
+    "\treturn 1.0;\n"
+    "}\n";
+const char kBusMaskParticleAddPs[] =
+    "#define main bus_particle_main\n"
+    "#include \"particle.ps\"\n"
+    "#undef main\n"
+    "\n"
+    "float main(v2p I) : SV_Target\n"
+    "{\n"
+    "\tfloat4 c = bus_particle_main(I);\n"
+    "#ifdef BUS_ADD_ALPHA\n"
+    "\tc.rgb *= c.a;\n"
+    "#endif\n"
+    "\tif (max(c.r, max(c.g, c.b)) < 0.4 / 255)\n"
+    "\t\tdiscard;\n"
+    "\treturn 1.0;\n"
+    "}\n";
+const char kBusMaskParticleAlphaAddPs[] =
+    "#define BUS_ADD_ALPHA\n"
+    "#include \"bus_mask_particle_add.ps\"\n";
+const char kBusHiddenResolvePs[] =
+    "#include \"common.h\"\n"
+    "\n"
+    "float main(p_screen I) : SV_Depth\n"
+    "{\n"
+    "\tconst float4 p = mul(m_P, float4(0, 0, s_position.Load(int3(I.hpos.xy, 0)).z, 1));\n"
+    "\treturn p.w == 0 ? 1 : p.z / p.w;\n"
+    "}\n";
+
+// Stand-ins for what those sources include. The real headers need the unpacked shaders.db0 tree, which the
+// selftest does not have; these declare the same names with the shapes the mask shaders use. The corpus
+// declares s_base/smp_base without a register; the explicit t0/s0 here is the stand-in's choice, and
+// --bus-mask-compat is what measures the real corpus.
+const char kStandInCommonH[] =
+    "struct p_screen { float4 hpos : SV_Position; float2 tc0 : TEXCOORD0; };\n"
+    "struct v2p { float4 hpos : SV_Position; float2 tc0 : TEXCOORD0; };\n"
+    "cbuffer dynamic_transforms { float4x4 m_P; };\n"
+    "Texture2D s_base : register(t0);\n"
+    "SamplerState smp_base : register(s0);\n"
+    "Texture2D s_position : register(t1);\n";
+const char kStandInCommonDefinesH[] = "#define def_aref (200.h/255.h)\n";
+const char kStandInParticlePs[] =
+    "#include \"common.h\"\n"
+    "float4 main(v2p I) : SV_Target { return s_base.Sample(smp_base, I.tc0); }\n";
+
 struct ShimCase
 {
     const char* name;
@@ -311,6 +405,24 @@ const ShimCase kShimCases[] =
     {"R7 an include (not top level) is annotated too", "r3/bus_lanes.h", false,
      "RWBuffer<uint> bus_c;\n",
      "[[vk::image_format(\"r32ui\")]] RWBuffer<uint> bus_c;\n", true},
+
+    // ---- S2.5 bus object masks: no rule fires on any of the sources the mask renderer binds
+    {"S2.5 bus_mask.ps (float main() : SV_Target) is untouched", "r3/bus_mask.ps", true,
+     kBusMaskPs, kBusMaskPs, false},
+    {"S2.5 bus_mask_blend.ps: a lone TEXCOORD0 parameter is not a duplicate (rule 4)", "r3/bus_mask_blend.ps", true,
+     kBusMaskBlendPs, kBusMaskBlendPs, false},
+    {"S2.5 bus_mask_cutout.ps: explicit register(t0)/(s0) survive, no rule fires", "r3/bus_mask_cutout.ps", true,
+     kBusMaskCutoutPs, kBusMaskCutoutPs, false},
+    {"S2.5 bus_mask_particle.ps: `#define main` + include, rule 4 reads only the real main(v2p) - a struct parameter",
+     "r3/bus_mask_particle.ps", true, kBusMaskParticlePs, kBusMaskParticlePs, false},
+    {"S2.5 bus_mask_particle_add.ps: same shape, a local named c is not an entry parameter",
+     "r3/bus_mask_particle_add.ps", true, kBusMaskParticleAddPs, kBusMaskParticleAddPs, false},
+    {"S2.5 bus_mask_particle_alpha_add.ps: a define and an include, no main of its own",
+     "r3/bus_mask_particle_alpha_add.ps", true, kBusMaskParticleAlphaAddPs, kBusMaskParticleAlphaAddPs, false},
+    {"S2.5 bus_hidden_resolve.ps: a one-argument Load is not rule 1's offset form", "r3/bus_hidden_resolve.ps", true,
+     kBusHiddenResolvePs, kBusHiddenResolvePs, false},
+    {"S2.5 the particle shader the mask includes is an include: rules 4/5 never edit it", "r3/particle.ps", false,
+     kStandInParticlePs, kStandInParticlePs, false},
 };
 
 void RunShimCases(Checker& c)
@@ -338,6 +450,14 @@ void RunShimCases(Checker& c)
     }
     c.expect(CShaderShimVK::IsDepthOnlyCasterPs("r3/shadow_direct_base_aref.ps"), "IsDepthOnlyCasterPs by name");
     c.expect(!CShaderShimVK::IsDepthOnlyCasterPs("r3/dumb.ps"), "IsDepthOnlyCasterPs rejects other names");
+    // rule 5 is name-gated: none of the mask shaders may ever land in the gate (it strips SV_Target)
+    static const char* const kMaskNames[] = {"r3/bus_mask.ps", "r3/bus_mask_blend.ps", "r3/bus_mask_cutout.ps",
+                                             "r3/bus_mask_particle.ps", "r3/bus_mask_particle_add.ps",
+                                             "r3/bus_mask_particle_alpha_add.ps", "r3/bus_hidden_resolve.ps"};
+    bool gated = false;
+    for (const char* n : kMaskNames)
+        gated = gated || CShaderShimVK::IsDepthOnlyCasterPs(n);
+    c.expect(!gated, "S2.5 no bus mask shader is in rule 5's depth-only caster gate");
 }
 
 // ---------------------------------------------------------------------------
@@ -536,15 +656,11 @@ struct ReflectedBinding
     std::string name;
     SpvReflectDescriptorType type;
     SpvImageFormat format;
+    uint32_t binding;
 };
 
-bool ReflectedBindings(DxcWorker& worker, const Vfs& vfs, const char* name, const char* source, const char* target,
-                       std::vector<ReflectedBinding>& out, std::string& err)
+bool ReflectBindingsOfSpirv(const std::vector<uint8_t>& spirv, std::vector<ReflectedBinding>& out, std::string& err)
 {
-    std::vector<uint8_t> spirv;
-    const DefineList none;
-    if (worker.Compile(vfs, name, source, target, none, 1, spirv, err) != DxcWorker::COMPILED)
-        return false;
     SpvReflectShaderModule module;
     if (spvReflectCreateShaderModule(spirv.size(), spirv.data(), &module) != SPV_REFLECT_RESULT_SUCCESS)
     {
@@ -558,9 +674,90 @@ bool ReflectedBindings(DxcWorker& worker, const Vfs& vfs, const char* name, cons
         spvReflectEnumerateDescriptorBindings(&module, &count, bindings.data());
     for (const SpvReflectDescriptorBinding* b : bindings)
         if (b && b->name)
-            out.push_back({b->name, b->descriptor_type, b->image.image_format});
+            out.push_back({b->name, b->descriptor_type, b->image.image_format, b->binding});
     spvReflectDestroyShaderModule(&module);
     return true;
+}
+
+bool ReflectedBindings(DxcWorker& worker, const Vfs& vfs, const char* name, const char* source, const char* target,
+                       std::vector<ReflectedBinding>& out, std::string& err)
+{
+    std::vector<uint8_t> spirv;
+    const DefineList none;
+    if (worker.Compile(vfs, name, source, target, none, 1, spirv, err) != DxcWorker::COMPILED)
+        return false;
+    return ReflectBindingsOfSpirv(spirv, out, err);
+}
+
+// Mirror of r5_spirv_has_discard (vkHW.cpp, behind HWVK.ModuleHasDiscard): whether a module can discard a
+// fragment (OpKill / OpTerminateInvocation / OpDemoteToHelperInvocation) or writes depth (BuiltIn FragDepth).
+// The pipeline layer drops the pixel stage of a zero-colour-attachment draw unless this is true, so a mask or
+// resolve shader that has to run in a depth-only scope must answer true. vkHW.cpp cannot be compiled here (it
+// needs the engine); if its criterion changes, change this too.
+struct SpirvDepthEffect
+{
+    bool discards = false;
+    bool fragDepth = false;
+    bool kept() const { return discards || fragDepth; }
+};
+
+SpirvDepthEffect ScanSpirvDepthEffect(const std::vector<uint8_t>& spirv)
+{
+    SpirvDepthEffect r;
+    if (spirv.size() < 20)
+        return r;
+    const uint32_t* words = reinterpret_cast<const uint32_t*>(spirv.data());
+    const size_t total = spirv.size() / 4;
+    size_t i = 5;
+    while (i < total)
+    {
+        const uint32_t opcode = words[i] & 0xFFFFu;
+        const uint32_t count = words[i] >> 16;
+        if (count == 0)
+            break;
+        if (opcode == 252 || opcode == 4416 || opcode == 5380)
+            r.discards = true;
+        if (opcode == 71 && count >= 4 && i + 3 < total && words[i + 2] == 11 && words[i + 3] == 22)
+            r.fragDepth = true;
+        i += count;
+    }
+    return r;
+}
+
+// A compiled pixel shader as the mask code sees it.
+struct PsBuild
+{
+    StageInfo info;
+    std::vector<ReflectedBinding> bindings;
+    SpirvDepthEffect depth;
+    std::string err;
+};
+
+bool CompilePsFromVfs(DxcWorker& worker, const Vfs& vfs, const std::string& key, PsBuild& out)
+{
+    std::string source;
+    if (!vfs.Read(key, source))
+    {
+        out.err = "not in the VFS: " + key;
+        return false;
+    }
+    std::vector<uint8_t> spirv;
+    const DefineList none;
+    if (worker.Compile(vfs, key, source, "ps_5_0", none, 1, spirv, out.err) != DxcWorker::COMPILED)
+        return false;
+    out.info.compiled = true;
+    if (!ReflectSpirv(spirv, R5_VK_STAGE_PIXEL, out.info, out.err))
+        return false;
+    out.depth = ScanSpirvDepthEffect(spirv);
+    return ReflectBindingsOfSpirv(spirv, out.bindings, out.err);
+}
+
+const ReflectedBinding* FindBinding(const std::vector<ReflectedBinding>& v, const char* name)
+{
+    for (const ReflectedBinding& b : v)
+        if (b.name == name)
+            return &b;
+    return nullptr;
 }
 
 // The shader bus buffer lanes and UAV outputs (B2b / B4a): sources shaped like the lane shaders a script
@@ -639,6 +836,129 @@ bool HasSeverity(const std::vector<Issue>& issues, Severity sev)
         if (i.sev == sev)
             return true;
     return false;
+}
+
+// S2.5: the bus mask shaders through the live DXC path, with the includes they need staged in a temp VFS.
+void RunBusMaskLiveCases(Checker& c, DxcWorker& worker)
+{
+    std::error_code ec;
+    const fs::path root = fs::temp_directory_path(ec) / ("r5v_selftest_busmask_" + std::to_string(GetCurrentProcessId()));
+    fs::remove_all(root, ec);
+    struct File { const char* name; const char* text; };
+    const File files[] = {
+        {"bus_mask.ps", kBusMaskPs},
+        {"bus_mask_blend.ps", kBusMaskBlendPs},
+        {"bus_mask_cutout.ps", kBusMaskCutoutPs},
+        {"bus_mask_particle.ps", kBusMaskParticlePs},
+        {"bus_mask_particle_add.ps", kBusMaskParticleAddPs},
+        {"bus_mask_particle_alpha_add.ps", kBusMaskParticleAlphaAddPs},
+        {"bus_hidden_resolve.ps", kBusHiddenResolvePs},
+        {"common.h", kStandInCommonH},
+        {"common_defines.h", kStandInCommonDefinesH},
+        {"particle.ps", kStandInParticlePs},
+    };
+    bool staged = true;
+    for (const File& f : files)
+        staged = WriteTextFile(root / "base" / "r3" / f.name, f.text) && staged;
+    Vfs vfs;
+    VfsStats st;
+    std::string err;
+    staged = staged && vfs.AddBase((root / "base").string(), st, err);
+    c.expect(staged, "S2.5 live: staged the bus mask sources in a temp VFS" + (staged ? std::string() : ": " + err));
+    if (!staged)
+    {
+        fs::remove_all(root, ec);
+        return;
+    }
+
+    auto build = [&](const char* key, PsBuild& b, const char* what) {
+        const bool ok = CompilePsFromVfs(worker, vfs, key, b);
+        c.expect(ok, std::string("S2.5 live: ") + what + " compiles and reflects" + (ok ? "" : ": " + b.err));
+        c.expect(ok && b.info.drops == 0 && !HasSeverity(b.info.issues, SEV_FAIL),
+                 std::string("S2.5 live: ") + what + " reflects with no window drop or failure");
+        return ok;
+    };
+    auto expectBinding = [&](const PsBuild& b, const char* name, SpvReflectDescriptorType type, uint32_t binding,
+                             const char* what) {
+        const ReflectedBinding* hit = FindBinding(b.bindings, name);
+        c.expect(hit && hit->type == type && hit->binding == binding,
+                 std::string("S2.5 live: ") + what + ": '" + name + "' reflects at binding " + std::to_string(binding) +
+                     (hit ? " (got " + std::to_string(hit->binding) + ")" : " (missing)"));
+    };
+    // R5_VK_STAGE_PIXEL window bases, as r5_vk_binding.h states them: t0 = 512, s0 = 1280
+    const uint32_t t0 = r5_vk_resource_binding_base(R5_VK_RESOURCE_TEXTURE, R5_VK_STAGE_PIXEL);
+    const uint32_t s0 = r5_vk_resource_binding_base(R5_VK_RESOURCE_SAMPLER, R5_VK_STAGE_PIXEL);
+
+    // (a) the hidden depth resolve: no colour output, SV_Depth only. The pipeline layer keeps a zero-colour
+    // pixel stage only when the module discards or carries BuiltIn FragDepth; this one is the latter.
+    {
+        PsBuild b;
+        if (build("r3/bus_hidden_resolve.ps", b, "bus_hidden_resolve.ps (SV_Depth only)"))
+        {
+            c.expect(b.info.svTargets == 0 && b.info.outputs.empty(),
+                     "S2.5 live: bus_hidden_resolve.ps writes no colour location");
+            c.expect(b.depth.fragDepth, "S2.5 live: bus_hidden_resolve.ps carries BuiltIn FragDepth");
+            c.expect(b.depth.kept(),
+                     "S2.5 live: bus_hidden_resolve.ps' pixel stage is kept in a zero-colour scope (ModuleHasDiscard)");
+            const ReflectedBinding* pos = FindBinding(b.bindings, "s_position");
+            c.expect(pos && pos->type == SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                     "S2.5 live: bus_hidden_resolve.ps reflects s_position as a sampled image");
+        }
+    }
+
+    // the plain colour mask: one SV_Target, nothing bound, and no depth-visible effect - which is why a mask
+    // draw must never be routed into a zero-colour scope (the stage would be dropped)
+    {
+        PsBuild b;
+        if (build("r3/bus_mask.ps", b, "bus_mask.ps"))
+        {
+            c.expect(b.info.svTargets == 1 && b.bindings.empty(),
+                     "S2.5 live: bus_mask.ps writes SV_Target0 and binds nothing");
+            c.expect(!b.depth.kept(),
+                     "S2.5 live: bus_mask.ps has no discard / FragDepth, so a zero-colour scope omits its stage");
+        }
+    }
+
+    // (c) explicit register(t0) / register(s0): the cutout and blend masks bind slot 0 whatever the source
+    // pass's own slots are
+    {
+        static const struct { const char* key; const char* what; } kSlot0[] = {
+            {"r3/bus_mask_cutout.ps", "bus_mask_cutout.ps"},
+            {"r3/bus_mask_blend.ps", "bus_mask_blend.ps"},
+        };
+        for (const auto& k : kSlot0)
+        {
+            PsBuild b;
+            if (!build(k.key, b, k.what))
+                continue;
+            expectBinding(b, "s_base", SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLED_IMAGE, t0, k.what);
+            expectBinding(b, "smp_base", SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLER, s0, k.what);
+            c.expect(b.bindings.size() == 2 && b.info.svTargets == 1 && b.depth.discards,
+                     std::string("S2.5 live: ") + k.what + " binds exactly t0 + s0, writes SV_Target0 and discards");
+        }
+    }
+
+    // (b) #define main bus_particle_main + #include "particle.ps": compiles, the entry stays `main`, the
+    // included shader's bindings come through, one SV_Target
+    {
+        static const struct { const char* key; const char* what; } kParticle[] = {
+            {"r3/bus_mask_particle.ps", "bus_mask_particle.ps"},
+            {"r3/bus_mask_particle_add.ps", "bus_mask_particle_add.ps"},
+            {"r3/bus_mask_particle_alpha_add.ps", "bus_mask_particle_alpha_add.ps (include chain + BUS_ADD_ALPHA)"},
+        };
+        for (const auto& k : kParticle)
+        {
+            PsBuild b;
+            if (!build(k.key, b, k.what))
+                continue;
+            c.expect(b.info.svTargets == 1, std::string("S2.5 live: ") + k.what + " writes SV_Target0");
+            expectBinding(b, "s_base", SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLED_IMAGE, t0, k.what);
+            expectBinding(b, "smp_base", SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLER, s0, k.what);
+            c.expect(b.depth.discards, std::string("S2.5 live: ") + k.what + " can discard (clip / threshold)");
+        }
+    }
+
+    fs::remove_all(root, ec);
 }
 
 void RunLiveCases(Checker& c, const DxcShared* dxc)
@@ -888,6 +1208,8 @@ void RunLiveCases(Checker& c, const DxcShared* dxc)
             }
         }
     }
+
+    RunBusMaskLiveCases(c, worker);
 }
 
 } // namespace
@@ -920,6 +1242,236 @@ int RunSelfTest(const DxcShared* dxc)
     printf("selftest: %d checks, %d failed - %s\n", c.checks, c.failed, c.failed == 0 ? "PASS" : "FAIL");
     SetQuietLog(false);
     return c.failed;
+}
+
+// ---------------------------------------------------------------------------
+// --bus-mask-compat: does each bus_mask*.ps fit the descriptor layout of the pass it would replace?
+//
+// R5 builds a draw's descriptor layout from the constant table bound with the pixel shader (the source pass's
+// table), and D3D11-style "swap only the pixel shader" (Option A in the S2.5 design) is valid only when
+// the mask shader's texture / sampler bindings are a subset of that table at the SAME binding numbers. This
+// compiles every bus_mask*.ps and every other r3 pixel shader of the VFS and reports, per mask shader, how
+// many corpus shaders it is a subset of. The "relevant" column narrows the corpus to the shaders the mask
+// is meant to replace (cutout: *_aref, particle masks: *particle*, others: everything). A report: it exits
+// 0 whatever the counts say, and 1 only when a bus_mask*.ps itself fails to compile.
+// ---------------------------------------------------------------------------
+namespace
+{
+typedef std::set<uint32_t> BindSet; // (class << 16) | slot; class 0 = t, 1 = s, 3 = outside every window
+
+BindSet SlotsOf(const std::vector<ReflectedBinding>& bindings)
+{
+    BindSet s;
+    for (const ReflectedBinding& b : bindings)
+    {
+        int cls = -1;
+        switch (b.type)
+        {
+        case SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLER:
+            cls = 1;
+            break;
+        case SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+        case SPV_REFLECT_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+        case SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+            cls = 0;
+            break;
+        default:
+            break;
+        }
+        if (cls < 0)
+            continue;
+        const uint32_t base = r5_vk_resource_binding_base(cls == 0 ? R5_VK_RESOURCE_TEXTURE : R5_VK_RESOURCE_SAMPLER,
+                                                          R5_VK_STAGE_PIXEL);
+        if (b.binding >= base && b.binding < base + R5_VK_RESOURCE_SLOT_COUNT)
+            s.insert((uint32_t(cls) << 16) | (b.binding - base));
+        else
+            s.insert((3u << 16) | b.binding);
+    }
+    return s;
+}
+
+std::string SlotsText(const BindSet& s)
+{
+    if (s.empty())
+        return "nothing";
+    std::string t;
+    for (uint32_t v : s)
+    {
+        const uint32_t cls = v >> 16;
+        t += (t.empty() ? "" : " ");
+        t += cls == 0 ? "t" : cls == 1 ? "s" : "?";
+        t += std::to_string(v & 0xFFFFu);
+    }
+    return t;
+}
+
+struct CompatJob
+{
+    std::string key;
+    bool mask = false;
+    bool compiled = false;
+    bool blank = false;
+    std::string error;
+    BindSet slots;
+};
+} // namespace
+
+int RunBusMaskCompat(const DxcShared* dxc, const Vfs& vfs, const DefineList& defines, int threads, int optLevel,
+                     const std::string& corpusFilter, bool verbose)
+{
+    static const char* const psExt[] = {".ps"};
+    std::vector<CompatJob> jobs;
+    size_t maskCount = 0;
+    for (const std::string& key : vfs.KeysWithExt(psExt, 1))
+    {
+        if (key.compare(0, 3, "r3/") != 0)
+            continue;
+        CompatJob j;
+        j.key = key;
+        if (key.compare(0, 11, "r3/bus_mask") == 0)
+        {
+            j.mask = true;
+            ++maskCount;
+        }
+        else if (key.compare(0, 7, "r3/bus_") == 0 || key.find("_msaa") != std::string::npos ||
+                 (!corpusFilter.empty() && key.find(corpusFilter) == std::string::npos))
+            continue; // the bus helpers are not a pass to replace; R5 pins MSAA off
+        jobs.push_back(std::move(j));
+    }
+    if (!maskCount)
+    {
+        fprintf(stderr, "error: no r3/bus_mask*.ps in the VFS - pass the gamedata directory that holds them\n");
+        return 2;
+    }
+    if (jobs.size() == maskCount)
+    {
+        fprintf(stderr, "error: no corpus pixel shaders to compare against - add --base <unpacked shaders.db0 tree>\n");
+        return 2;
+    }
+
+    std::atomic<size_t> next(0);
+    std::atomic<bool> initFailed(false);
+    std::string initError;
+    std::mutex errMutex;
+    int n = threads > 0 ? threads : int(std::thread::hardware_concurrency());
+    n = std::max(1, std::min(n, 64));
+    n = int(std::min<size_t>(size_t(n), jobs.size()));
+    auto work = [&]() {
+        DxcWorker worker;
+        std::string werr;
+        if (!worker.Init(dxc, werr))
+        {
+            std::lock_guard<std::mutex> lock(errMutex);
+            initError = werr;
+            initFailed = true;
+            return;
+        }
+        std::vector<uint8_t> spirv;
+        for (;;)
+        {
+            const size_t i = next.fetch_add(1);
+            if (i >= jobs.size())
+                break;
+            CompatJob& j = jobs[i];
+            std::string source;
+            if (!vfs.Read(j.key, source))
+            {
+                j.error = "unreadable";
+                continue;
+            }
+            spirv.clear();
+            const DxcWorker::Result r = worker.Compile(vfs, j.key, source, "ps_5_0", defines, optLevel, spirv, j.error);
+            if (r == DxcWorker::BLANK)
+            {
+                j.blank = true;
+                continue;
+            }
+            if (r != DxcWorker::COMPILED)
+                continue;
+            std::vector<ReflectedBinding> bindings;
+            if (!ReflectBindingsOfSpirv(spirv, bindings, j.error))
+                continue;
+            j.compiled = true;
+            j.slots = SlotsOf(bindings);
+        }
+    };
+    std::vector<std::thread> pool;
+    for (int i = 0; i < n; ++i)
+        pool.emplace_back(work);
+    for (std::thread& t : pool)
+        t.join();
+    if (initFailed)
+    {
+        fprintf(stderr, "error: %s\n", initError.c_str());
+        return 2;
+    }
+
+    size_t corpusOk = 0, corpusFailed = 0;
+    for (const CompatJob& j : jobs)
+        if (!j.mask)
+        {
+            if (j.compiled)
+                ++corpusOk;
+            else if (!j.blank)
+                ++corpusFailed;
+        }
+
+    printf("bus-mask-compat: %zu mask shader(s) against %zu corpus pixel shader(s) (%zu failed to compile and are skipped)\n",
+           maskCount, corpusOk, corpusFailed);
+    printf("  a mask shader is Option-A safe (pixel-shader swap) for a pass when its texture/sampler slots are a subset of "
+           "that pass's pixel shader's\n\n");
+
+    int maskFailures = 0;
+    size_t unsafeMasks = 0;
+    for (const CompatJob& m : jobs)
+    {
+        if (!m.mask)
+            continue;
+        const std::string shortName = m.key.substr(3);
+        if (!m.compiled)
+        {
+            printf("FAIL %-34s does not compile%s\n%s", shortName.c_str(), m.blank ? " (blank source)" : "",
+                   m.error.empty() ? "" : ("      " + m.error.substr(0, m.error.find('\n')) + "\n").c_str());
+            ++maskFailures;
+            continue;
+        }
+        const char* relevant = m.key.find("cutout") != std::string::npos ? "_aref"
+                               : m.key.find("particle") != std::string::npos ? "particle" : "";
+        size_t allSubset = 0, allTotal = 0, relSubset = 0, relTotal = 0;
+        std::vector<const CompatJob*> relBad;
+        for (const CompatJob& p : jobs)
+        {
+            if (p.mask || !p.compiled)
+                continue;
+            const bool subset = std::includes(p.slots.begin(), p.slots.end(), m.slots.begin(), m.slots.end());
+            ++allTotal;
+            allSubset += subset;
+            if (!*relevant || p.key.find(relevant) != std::string::npos)
+            {
+                ++relTotal;
+                relSubset += subset;
+                if (!subset)
+                    relBad.push_back(&p);
+            }
+        }
+        const bool safe = relTotal > 0 && relSubset == relTotal;
+        if (!safe)
+            ++unsafeMasks;
+        printf("%s %-34s needs %-12s subset of %zu/%zu corpus; relevant (%s) %zu/%zu%s\n", safe ? "ok  " : "WARN",
+               shortName.c_str(), SlotsText(m.slots).c_str(), allSubset, allTotal, *relevant ? relevant : "all",
+               relSubset, relTotal, relTotal == 0 ? "  (no relevant shader in the corpus)" : "");
+        const size_t show = verbose ? relBad.size() : std::min<size_t>(relBad.size(), 5);
+        for (size_t i = 0; i < show; ++i)
+            printf("       not a subset of %-40s which binds %s\n", relBad[i]->key.substr(3).c_str(),
+                   SlotsText(relBad[i]->slots).c_str());
+        if (show < relBad.size())
+            printf("       ... %zu more (-v lists all)\n", relBad.size() - show);
+    }
+
+    printf("\nbus-mask-compat summary: %zu mask shader(s), %d compile failure(s), %zu with relevant passes it does not fit "
+           "(those need the merged (src_vs, mask_ps) constant table, Option B-light)\n",
+           maskCount, maskFailures, unsafeMasks);
+    return maskFailures ? 1 : 0;
 }
 
 } // namespace r5v
