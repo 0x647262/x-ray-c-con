@@ -33,9 +33,9 @@
 bool r5_bus_buffers_supported();
 
 // True when compute passes can write the lanes: STORAGE_TEXEL_BUFFER on both four wide formats and
-// on R32_UINT, and atomics on R32_UINT (InterlockedAdd on a RWBuffer<uint>). False means the
-// caller must not call ShaderBus::enable_gpu_lanes() for buffer-writing passes and must fail
-// such a pass with a status reason instead.
+// on R32_UINT, and atomics on R32_UINT (InterlockedAdd on a RWBuffer<uint>). False means a
+// pass that writes a buffer lane is failed with a status reason (r5_bus_passes.cpp); enable_gpu_lanes
+// does not depend on it.
 bool r5_bus_buffers_gpu_supported();
 
 // Once per frame from CRenderDeviceRenderR5::Begin(), after the frame slot is acquired and before
@@ -69,3 +69,13 @@ VkBuffer r5_bus_buffer_args(const shared_str& id, const shared_str& owner, u32 r
 // Moves on every create of the lane's buffer, 0 for a lane with no buffer. Compare it to restart
 // a pass' pass_time counters (r5_bus_target_clears falls back to it for a buffer lane id).
 u32 r5_bus_buffer_creates(const shared_str& id);
+
+// The row count and kind (ShaderBus::kind_float / kind_uint) of a lane's built buffer, false for a
+// lane with none or one not yet zeroed. For a readback (r5_bus_readback.h) to size its copy.
+bool r5_bus_buffer_info(const shared_str& id, u32& rows, u8& kind);
+
+// Records the copy of rows first .. first + count - 1 of a lane's buffer into the start of `dst`
+// (TRANSFER_DST usage, count * 16 bytes) on `cmd`, ordered after every earlier compute and transfer
+// write of the buffer and before any later use of it. False with nothing recorded when the lane has
+// no ready buffer or the rows are not all inside it. No rendering scope may be open.
+bool r5_bus_buffer_copy_rows(VkCommandBuffer cmd, const shared_str& id, u32 first, u32 count, VkBuffer dst);

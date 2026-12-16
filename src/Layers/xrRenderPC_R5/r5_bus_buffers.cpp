@@ -508,3 +508,40 @@ u32 r5_bus_buffer_creates(const shared_str& id)
 	const bus_buffer_slot* s = find_slot(id);
 	return s ? s->creates : 0;
 }
+
+bool r5_bus_buffer_info(const shared_str& id, u32& rows, u8& kind)
+{
+	const bus_buffer_slot* s = find_slot(id);
+	if (!slot_ready(s))
+		return false;
+	rows = s->rows;
+	kind = s->kind;
+	return true;
+}
+
+bool r5_bus_buffer_copy_rows(VkCommandBuffer cmd, const shared_str& id, u32 first, u32 count, VkBuffer dst)
+{
+	const bus_buffer_slot* s = find_slot(id);
+	if (VK_NULL_HANDLE == cmd || VK_NULL_HANDLE == dst || !slot_ready(s) || !count || first >= s->rows ||
+	    count > s->rows - first)
+		return false;
+
+	// every earlier write of the buffer (compute passes of this and the frames in flight, a fill or an
+	// upload) against the transfer read
+	buffer_barrier(cmd, s->buffer, consumer_stages() | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+	               VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+	               VK_ACCESS_2_TRANSFER_READ_BIT);
+
+	VkBufferCopy region{};
+	region.srcOffset = VkDeviceSize(first) * k_row_bytes;
+	region.dstOffset = 0;
+	region.size = VkDeviceSize(count) * k_row_bytes;
+	vkCmdCopyBuffer(cmd, s->buffer, dst, 1, &region);
+
+	// the read finishes before any later write or read of the buffer starts; no data moves, so the
+	// source access is the transfer read alone
+	buffer_barrier(cmd, s->buffer, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, consumer_stages(),
+	               VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_READ_BIT |
+	                   VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+	return true;
+}
