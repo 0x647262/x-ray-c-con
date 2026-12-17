@@ -132,25 +132,6 @@ extern u32 g_point_smap_static_considered;
 extern u32 g_point_smap_static_draws;
 extern u32 g_point_smap_static_ssa_rejected;
 extern bool g_point_smap_detail_ran;
-//	Per-face point-light camera cull census (r5.cpp, -dxdebug window) that this
-//	file's six-face loop feeds.
-extern u32 g_point_face_cull_tested;
-extern u32 g_point_face_cull_hits;
-extern u32 g_point_light_cull_tested;
-extern u32 g_point_light_cull_all;
-extern u32 g_point_face_failed;
-extern u32 g_point_light_cull_exempt;
-//	Occlusion-query census (r5.cpp, whose declaration comment has the
-//	definitions): written by phase_occq and by phase_accumulate's two shadowed
-//	render sites below. -dxdebug only.
-extern u32 g_occq_faces_eligible;
-extern u32 g_occq_faces_queried;
-extern u32 g_occq_faces_exempt;
-extern u32 g_occq_shadowed_rendered;
-extern u32 g_occq_would_hide;
-extern u32 g_occq_pop_resets;
-extern u32 g_occq_gated_faces;
-extern u32 g_occq_gated_lights;
 //	The five-branch sector admission census - defined and incremented in
 //	CRender::light_visible_from_sectors (r5_sectors.cpp); printed here
 //	alongside the admitted/rejected line the sector gate's call site

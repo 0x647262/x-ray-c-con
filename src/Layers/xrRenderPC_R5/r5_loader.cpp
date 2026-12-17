@@ -1394,7 +1394,6 @@ void CRender::level_Unload()
 	//	and the next level's first render_scene_static rebuild can read a stale
 	//	index count against a Visuals[] that no longer matches it.
 	m_sun_castable.clear();
-	m_sun_castable_excluded = 0;
 
 	for (I = 0; I < Visuals.size(); I++)
 	{

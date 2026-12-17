@@ -242,7 +242,7 @@ struct R5PhaseScope
 
 // ---------------------------------------------------------------------------
 // ScopedStepTick: a per-loop-iteration RAII step timer for loops that need a finer split than one phase slot (the
-// walk/admit split, the static-caster walk, the sorted draw loop). A guard constructed at the top of a loop body accounts
+// walk/admit split). A guard constructed at the top of a loop body accounts
 // every exit of that iteration (`continue`, `break`, fall-through) into the active accumulator, because the destructor
 // runs on each of them; no loop early-exit changes. Switch() advances the accumulator where the caller knows which step
 // comes next. Gated on RenderDebug::Enabled(): the shipping path pays for the branch only, never a QPC call.
@@ -265,10 +265,10 @@ struct ScopedStepTick
 
 // Which shadow-map kind a shared caster-walk call
 // (gather_sector_casters/render_smap_static/render_smap_static_cached) is
-// currently serving, so its gather/cull/resolve/draw ticks land in the right
-// kind's bucket. Sun cascades have no shared caster-walk call -
+// currently serving (the rain walk skips strict and secondary-priority
+// leaves). Sun cascades have no shared caster-walk call -
 // render_scene_smap runs its own inline sector walk - so they are NOT a member
-// here; sun gets its own dedicated, non-indexed counter set.
+// here.
 enum ESmapSplitKind
 {
 	SMAP_SPLIT_SPOT = 0,
@@ -502,8 +502,7 @@ struct R5_WalkScratch
 //	element's passes (all of them, one for a strict-B2F element, none for a
 //	passless one) so the replay can group by pass. `pass`/`geom` are read from
 //	E/V while the worker still holds them: `pass` is E->passes[iPass], `geom`
-//	the visual's rm_geom for MT_NORMAL/MT_PROGRESSIVE and nullptr otherwise
-//	(and nullptr whenever r__vk_shadow_mdi is 0, where nothing reads it).
+//	the visual's rm_geom for MT_NORMAL/MT_PROGRESSIVE and nullptr otherwise.
 struct R5SunDraw
 {
 	dxRender_Visual* V;
@@ -529,12 +528,10 @@ struct R5CascadeWork
 	xr_vector<R5SunDraw> draws;
 	SectorTraverseStats trav;
 	u32 sectors_visited_cb = 0; // TraverseSectors' visitor count
-	u64 cpu_ticks = 0; // worker wall time for this cascade's cull
 	//	Counters (reduced into render_scene_smap's frame totals).
 	struct Counters
 	{
 		u32 considered = 0, no_sector = 0, unreached = 0, frustum_culled = 0, ssa_rejected = 0;
-		u32 no_element = 0, resolved = 0, strict_multipass = 0, forward_multipass = 0;
 		u32 flora_considered = 0, flora_admitted = 0, flora_no_sector = 0, flora_unreached = 0;
 		u32 flora_frustum = 0, flora_ssa = 0, flora_no_element = 0;
 	} n;
@@ -565,12 +562,8 @@ struct R5LightWalkJob
 	R5_WalkScratch scratch;
 	SectorTraverseStats trav;
 	bool outdoor_reached = false;
-	u32 gathered = 0; // casters.size(), the g_smap_split_gathered column
 	u32 considered = 0, ssa_rejected = 0;
 	bool forward_seen = false;
-	u32 strict_multipass = 0, forward_multipass = 0;
-	u32 flora_considered = 0, flora_admitted = 0, flora_rej_type_filter = 0, flora_rej_frustum = 0;
-	u32 flora_rej_ssa = 0, flora_rej_no_element = 0;
 };
 
 //	-noshadows/-r4_dev suppression of local/static shadows. R4 derives `o.noshadows = -noshadows || -r4_dev` once at boot and
@@ -588,23 +581,15 @@ extern float r_ssaGLOD_start, r_ssaGLOD_end;
 
 //	(async per-light occlusion queries).
 //	r__vk_light_occq: 0 = off (no query issued, no state touched). 1 = GATE: issue
-//	+ harvest + census, and a shadowed spot / point face whose stored verdict is
+//	+ harvest, and a shadowed spot / point face whose stored verdict is
 //	not visible is skipped (shadow render and accumulation) - see
-//	CRender::light_occq_visible. 2 = measure only: issue + harvest + census,
+//	CRender::light_occq_visible. 2 = measure only: issue + harvest,
 //	nothing gated, render nothing differently.
 //	r__vk_light_occq_hysteresis: consecutive hidden results before a face is
 //	marked not visible (1..8). Both defined in r5.cpp, console only, never saved.
 extern int r__vk_light_occq;
 extern int r__vk_light_occq_hysteresis;
 extern int r__vk_light_occq_precise; // A/B: 1 = VK_QUERY_CONTROL_PRECISE_BIT on light occlusion queries (r5.cpp)
-//	(shadow static multi-draw-indirect), console only, never saved.
-//	r__vk_shadow_mdi: 0 = per-draw replay, 1 (default) = the sun-cascade and
-//	frozen local-light static replays are ordered by (SPass*, SGeometry*) and
-//	submitted one group per pair (CBackend::RenderGroupVK).
-//	r__vk_shadow_mdi_indirect: 1 (default) lets a group of two or more draws
-//	use vkCmdDrawIndexedIndirect; 0 forces the direct-loop fallback so the
-//	ring's own contribution can be A/B'd. Read by vkDraw.cpp. Declared in
-//	vkDevTools.h.
 //	A face that is not visible and has had no result for MORE than this many frames is treated as visible again: its hull
 //	was off-screen or culled and never re-queried, so its old `false` is stale. Used by CRender::light_occq_state_visible
 //	(read-only) and CRenderTarget::phase_occq (which writes the reset).
@@ -764,11 +749,11 @@ private:
 	mutable u32 m_static_caster_gen = 0;
 	mutable xr_vector<CachedStaticCasterDraw> m_static_caster_cache[6];
 	//	1 = this slot's cache is currently in (SPass*, SGeometry*) order,
-	//	0 = the legacy (E, iPass, V) order every writer produces. Cleared at
+	//	0 = the (E, iPass, V) order every writer produces. Cleared at
 	//	the ONE clear site, render_smap_static_cached's fresh branch, because
 	//	every rewrite of m_static_caster_cache happens inside that branch; a new
 	//	writer anywhere else must clear it too. The frozen replay re-sorts in
-	//	place whenever this differs from r__vk_shadow_mdi != 0.
+	//	place once per freeze while this is 0.
 	mutable u8 m_static_caster_mdi_order[6] = {};
 
 	//	R4's is_sector_visible(pOutdoorSector) answer for THIS slot's walk, cached like m_static_caster_cache: refreshed only on
@@ -2195,10 +2180,7 @@ public:
 	//	Built ONCE per level in the same rebuild block as the walk tables below (identical g_pGameLevel/size-mismatch gate), so it
 	//	cannot go stale independently: Visuals[] has exactly three mutation sites (LoadVisuals' push_back, level_Unload's two
 	//	clears), each of which invalidates this gate. The sun loop iterates THIS list and must not re-run the gate.
-	//	m_sun_castable_excluded = Visuals.size() - m_sun_castable.size() at the last rebuild, so the skipped work stays visible
-	//	in the census.
 	xr_vector<u32> m_sun_castable;
-	u32 m_sun_castable_excluded = 0;
 
 	//	Hierarchical static walk tables, rebuilt in the same per-level block as m_sun_castable and read-only for the rest of the
 	//	level, so concurrent shadow-cull workers share them without synchronisation. CSR child lists indexed by Visuals[] index:
@@ -2530,13 +2512,13 @@ public:
 	//	Sun-cascade cull fan-out. sun_cull_begin (render thread, called
 	//	from render_scene_static once the per-level tables are current) runs
 	//	build_sun_xform for ALL cascades serially (it chains
-	//	m_sun_rays/m_smap_center_prev between cascades) and, when
-	//	r__vk_mt_smap_cull is on, spawns one pure-CPU cull task per cascade on
+	//	m_sun_rays/m_smap_center_prev between cascades) and spawns one
+	//	pure-CPU cull task per cascade on
 	//	m_smap_tasks so the cull overlaps the camera walk. sun_cull_join (always
 	//	safe, idempotent) waits for them; render_scene_smap calls it before
 	//	anything else. sun_cascade_collect is the cull itself: traverse + walk +
 	//	SSA/element/LOD resolve into `W`, no RCache/Vulkan call, no shared state
-	//	written - the same function runs inline for r__vk_mt_smap_cull 0.
+	//	written - the same function runs inline when no worker was spawned.
 	void sun_prepare_xforms();
 	void sun_cull_begin();
 	void sun_cull_join();
@@ -2683,7 +2665,7 @@ public:
 	void build_point_xform(CLight_R5* L, u32 face, Fmatrix& xform, CFrustum& frustum,
 	                       Fvector& out_center, float& out_radius);
 
-	//	r__vk_point_face_cull: TRUE if face `face`'s whole lit wedge lies
+	//	TRUE if face `face`'s whole lit wedge lies
 	//	outside `cam`, so neither its shadow map nor its wedge accumulate draw
 	//	can reach the image. `cam` is the CURRENT frame's Device.mFullTransform
 	//	frustum, LRTB + far and no near plane, built by the caller. This is the
@@ -2781,7 +2763,6 @@ public:
 		OCCQ_D_SHADOW_BAD = 2,   //	shadow_hash != wvp_hash: set_c did not leave the matrix in the shadow
 		OCCQ_D_RING_READ = 4,    //	ring_hash is valid
 		OCCQ_D_RING_BAD = 8,     //	ring_hash != shadow_hash: the ring slice does not hold the shadow's bytes
-		OCCQ_D_PUSH_ELIDED = 16, //	the draw's descriptor push was skipped as identical to the previous draw's
 		OCCQ_D_STALE_FRAME = 32  //	the ring offset belongs to an earlier engine frame
 	};
 	struct OccqIssueDiag

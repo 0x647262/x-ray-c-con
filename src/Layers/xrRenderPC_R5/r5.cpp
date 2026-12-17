@@ -11,8 +11,6 @@
 #include "r5_stubs.h"
 #include "r5_vk_demand.h"
 #include "../xrRender/FBasicVisual.h"
-#include "../xrRender/FVisual.h" // Fvisual::m_fast/rm_geom (MDI legal-key probe)
-#include "../xrRender/FProgressive.h" // FProgressive::vk_resolve_draw (R5MdiReplay)
 #include "../xrRender/DetailManager.h"
 #include "../xrRender/DetailModel.h"
 #include "r5_rendertarget.h"
@@ -187,22 +185,6 @@ static class cl_LOD : public R_constant_setup
 
 //	Console controls, defined here and registered in r5_scene.cpp (r5-only) rather
 //	than in the shared xrRender_console.cpp, so the DX11 build never sees them.
-//	  r__vk_mt_smap_cull 1 (default) = sun-cascade and local-light static
-//	                    caster culls run on worker tasks; 0 = the same code runs
-//	                    serially on the render thread (A/B switch).
-//	  r__vk_point_face_cull 1 (default) = a face whose wedge bounding box lies
-//	                    wholly outside the CURRENT frame's camera frustum
-//	                    (Device.mFullTransform, no near plane) is not rendered
-//	                    or accumulated; volumetric and HUD lights are never
-//	                    culled. 0 = every face of a shadowed point light
-//	                    renders (the -dxdebug probe still counts would-cull
-//	                    faces). See CRender::point_face_camera_culled.
-//	Both are bisect switches: live variables only under R5_DEV_TOOLS
-//	(vkDevTools.h), constants otherwise.
-#ifdef R5_DEV_TOOLS
-int r__vk_mt_smap_cull = 1;
-int r__vk_point_face_cull = 1;
-#endif
 //	  r__vk_light_occq  async per-light occlusion queries (CRender::
 //	                    occq_*, CRenderTarget::phase_occq). 0 = off: no
 //	                    query issued, no state touched, one branch per frame.
@@ -212,9 +194,8 @@ int r__vk_point_face_cull = 1;
 //	                    (CRender::light_occq_visible). Volumetric, HUD and
 //	                    player-torch lights, lights with get_occq_mode() cleared,
 //	                    never-queried lights and SVP/scope frames are never gated.
-//	                    2 = measure only: issue + harvest + keep state + the
-//	                    -dxdebug 'VK light occq:' census; nothing is gated, what
-//	                    is rendered does not change.
+//	                    2 = measure only: issue + harvest + keep state; nothing
+//	                    is gated, what is rendered does not change.
 //	  r__vk_light_occq_hysteresis  consecutive Hidden results (1..8, default 4)
 //	                    before a face's stored verdict becomes not-visible.
 int r__vk_light_occq = 1;
@@ -227,19 +208,6 @@ int r__vk_light_occq_hysteresis = 4;
 //	                    while real counts only appear with precise on).
 //	                    Read at every vkCmdBeginQuery, so it toggles live.
 int r__vk_light_occq_precise = 1;
-//	  r__vk_smap_dyn_apply  shadow-caster dynamic draws only;
-//	                    the scene walk is untouched. 0 = apply_object then
-//	                    apply_lmaterial, as before. 1 (default) = ROS pump only
-//	                    (CROS_impl::update_smooth), apply_lmaterial skipped - the
-//	                    hemi/material outputs it writes are not read by any
-//	                    shadow element shader. Live toggle, no restart.
-//	See the declaration comment in r5.h. Default 1 = grouped static shadow replay
-//	(0 = the per-draw replay).
-#ifdef R5_DEV_TOOLS
-int r__vk_smap_dyn_apply = 1;
-int r__vk_shadow_mdi = 1;
-int r__vk_shadow_mdi_indirect = 1;
-#endif
 
 //	R4's R_LOD::set_LOD(float), ported (R_Backend_LOD.cpp verbatim curve).
 //	Every walk that draws a leaf visual calls this immediately before
@@ -1178,33 +1146,9 @@ u64 g_r5_scenebegin_admitted = 0;
 //	declaration comment.
 u32 g_r5_smap_resizes = 0;
 
-static R5MdiProbe s_mdi_probe;
-R5MdiProbe& r5_mdi_probe()
-{
-	return s_mdi_probe;
-}
-
-//	Decided once per frame, at the first site that asks.
-bool r5_mdi_key_frame()
-{
-	R5MdiProbe& P = s_mdi_probe;
-	if (P.frame_stamp != Device.dwFrame + 1)
-	{
-		P.frame_stamp = Device.dwFrame + 1;
-		P.sample = !P.window_has_key || 0 == (++P.counter & 63u);
-		if (P.sample)
-		{
-			P.window_has_key = true;
-			++P.keyframes;
-		}
-	}
-	return P.sample;
-}
-
 //	Does this pass bind the cl_LOD ('triLOD') binder? Exactly the constants
 //	CBackend::set_Constants hands to a handler on bind, so exactly the passes
-//	whose set_LOD writes a per-draw value. One answer per constant table, kept
-//	for the report window (a table address can be reused after a level unload).
+//	whose set_LOD writes a per-draw value.
 bool r5_mdi_table_has_lod(R_constant_table* t)
 {
 	for (R_constant_table::c_table::iterator c = t->table.begin(); c != t->table.end(); ++c)
@@ -1214,56 +1158,6 @@ bool r5_mdi_table_has_lod(R_constant_table* t)
 			return true;
 	}
 	return false;
-}
-
-bool r5_mdi_pass_has_lod(SPass* p)
-{
-	R_constant_table* t = p ? p->constants._get() : nullptr;
-	if (!t)
-		return false;
-	xr_unordered_map<const R_constant_table*, bool>::const_iterator it = s_mdi_probe.lod_cache.find(t);
-	if (it != s_mdi_probe.lod_cache.end())
-		return it->second;
-	const bool has = r5_mdi_table_has_lod(t);
-	s_mdi_probe.lod_cache.emplace(t, has);
-	return has;
-}
-
-//	'VK mdi probe:' once per window that held a key frame, then reset. tot/
-//	elig/tree/lod are per census frame; contig/sorted/elim are per key frame
-//	(elim = elig_s - sorted, both per key frame - exactly the draws a key-
-//	ordered static MDI would remove on a sampled frame). `other` (type not
-//	MDI-capable) is tot - elig - tree - lod.
-void r5_mdi_probe_flush(u32 census_frames)
-{
-	R5MdiProbe& P = s_mdi_probe;
-	if (P.keyframes && census_frames)
-	{
-		const double f = 1.0 / double(census_frames);
-		const double kf = 1.0 / double(P.keyframes);
-		const R5MdiSite& n = P.site[0];
-		const R5MdiSite& s = P.site[1];
-		const R5MdiSite& l = P.site[2];
-		const R5MdiSite& r = P.site[3];
-		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-		    "VK mdi probe: normal[tot=%.0f elig=%.0f tree=%.0f lod=%.0f contig=%.0f sorted=%.0f elim=%.0f] "
-		    "sun[tot=%.0f elig=%.0f contig=%.0f sorted=%.0f elim=%.0f] "
-		    "local[tot=%.0f elig=%.0f contig=%.0f sorted=%.0f elim=%.0f] "
-		    "rain[tot=%.0f elig=%.0f contig=%.0f sorted=%.0f elim=%.0f] | keyframes=%u elig_s=%.0f/%.0f/%.0f/%.0f",
-		    double(n.tot) * f, double(n.elig) * f, double(n.tree) * f, double(n.lod) * f, double(n.contig) * kf,
-		    double(n.sorted) * kf, (double(n.elig_s) - double(n.sorted)) * kf, double(s.tot) * f,
-		    double(s.elig) * f, double(s.contig) * kf, double(s.sorted) * kf,
-		    (double(s.elig_s) - double(s.sorted)) * kf, double(l.tot) * f, double(l.elig) * f,
-		    double(l.contig) * kf, double(l.sorted) * kf, (double(l.elig_s) - double(l.sorted)) * kf,
-		    double(r.tot) * f, double(r.elig) * f, double(r.contig) * kf, double(r.sorted) * kf,
-		    (double(r.elig_s) - double(r.sorted)) * kf, P.keyframes, double(n.elig_s) * kf,
-		    double(s.elig_s) * kf, double(l.elig_s) * kf, double(r.elig_s) * kf);
-	}
-	for (R5MdiSite& x : P.site)
-		x = R5MdiSite{};
-	P.keyframes = 0;
-	P.window_has_key = false;
-	P.lod_cache.clear();
 }
 
 
