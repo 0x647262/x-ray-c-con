@@ -1,7 +1,8 @@
 // vkDStreams.h : VMA-backed storage behind _VertexStream / _IndexStream.
 //
-// Shared R_DStreams.cpp keeps the ring logic - position, discard id, flush vs
-// append - and calls in here for the buffer itself. The two backends differ in
+// vkDStreams.cpp keeps the ring logic - position, discard id, flush vs
+// append - on top of this buffer; the DX renderers' copy of it is
+// xrRender/R_DStreams.cpp, which R5 does not compile. The two backends differ in
 // how "discard" is made safe:
 //
 //   D3D11 asks the driver: MAP_WRITE_DISCARD hands back fresh storage and the

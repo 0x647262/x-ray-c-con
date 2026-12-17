@@ -184,10 +184,6 @@ public:
 	ID3DIndexBuffer* QuadIB;
 	ID3DIndexBuffer* old_QuadIB;
 	ID3DIndexBuffer* CuboidIB;
-#if defined(USE_VK)
-	//	Owns QuadIB's allocation; QuadIB above is its VkBuffer.
-	VK_DynBuffer QuadIBvk;
-#endif
 	R_xforms xforms;
 	R_hemi hemi;
 	R_bus_object bus_object;
@@ -239,50 +235,6 @@ public:
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	D3D_PRIMITIVE_TOPOLOGY m_PrimitiveTopology;
 #endif
-#if defined(USE_VK)
-	//	R5's replacement for the m_a*Constants arrays above: an active
-	//	pointer per (stage, block index), reseated by set_Constants
-	//	(vkR_Backend_Runtime.h) to name the CURRENTLY bound R_constant_table's
-	//	OWN persistent CPU shadow for that slot - see R_constant_table::
-	//	vk_block_record (r_constants.h), which owns the actual storage. Null
-	//	means the bound table declares no block at that (stage, index): two
-	//	shaders that both use, say, pixel block 2 each keep their own bytes in
-	//	their own table, and this array only ever points at whichever one is
-	//	currently bound - it never holds the storage itself, so there is
-	//	nothing here for two tables to alias.
-	VK_ConstantBufferShadow* m_aStageConstants[R_constants::BT_COUNT][MaxCBuffers];
-
-	//	Reflected inputs of the bound VS, borrowed from SVS::signature. D3D11
-	//	keeps an ID3DBlob here (m_pInputSignature) and hands it to
-	//	CreateInputLayout; the VK pipeline builder matches semantics instead.
-	const xr_vector<VK_VertexInput>* m_pVSSignature;
-
-	//	Scissor is dynamic pipeline state in Vulkan, so unlike blend or depth it
-	//	really is set per draw rather than baked.
-	Irect m_scissor;
-	bool m_scissor_enabled;
-
-	//	Which call site last wrote m_scissor - a string literal, so no
-	//	lifetime to manage. Read by PrepareDrawVK's clamp attribution to name
-	//	the producer instead of it being inferred after the fact. Defaults to
-	//	"?" for any caller that reaches the one-arg set_Scissor overload below
-	//	(callers outside the VK layer, such as the shared UI renderer, keep
-	//	using it).
-	LPCSTR m_scissor_who;
-
-	//	Reduced-resolution parity (AO/IL/SSR): PrepareDrawVK derives the
-	//	viewport from the bound render target's own extent every draw. This
-	//	overrides that for exactly the draws that set it, so a build pass can
-	//	rasterize into only the top-left w x h sub-rect of a full-size target -
-	//	R4's reduced-viewport trick, reproduced through Vulkan's own dynamic
-	//	viewport instead of the D3D9 TL-vertex rescale R4's mechanism depends
-	//	on. (0,0) means disabled (use the scope's own extent) -
-	//	callers MUST pair set_ViewportSizeOverride with
-	//	reset_ViewportSizeOverride before their next unrelated draw, the
-	//	same one-shot-then-clear discipline rmNear/rmNormal use for depth
-	//	range.
-	Fvector2 m_viewport_size_override = {0.f, 0.f};
-#endif
 private:
 	// Render-targets
 	ID3DRenderTargetView* pRT[4];
@@ -325,12 +277,6 @@ private:
 	LPCSTR							ps_name;
 	LPCSTR							vs_name;
 #endif
-#if defined(USE_VK)
-	//	Set by set_PS(ref_ps&) from SPS::vk_compile_failed. A PS that failed to
-	//	compile has no module, and a null module reads as a valid VS-only depth
-	//	pipeline, so PrepareDrawVK skips the draw while this is set.
-	bool							ps_compile_failed = false;
-#endif
 //	The remaining stages stay DEBUG-only: nothing in the VK diagnostics prints
 //	them, and widening the members without widening their assignments below
 //	would leave them uninitialised.
@@ -353,14 +299,6 @@ private:
 	u32 stencil_pass;
 	u32 stencil_zfail;
 	u32 colorwrite_mask;
-#if defined(USE_VK)
-	//	1 while colorwrite_mask is an explicit set_ColorWriteEnable, 0 while it
-	//	is seeded from vkState::write_mask[0] at set_States. The pipeline
-	//	builder cannot tell the two apart from the value - an override equal
-	//	to the seeded mask is still an override - so the distinction travels
-	//	as state, not as a value comparison.
-	u32 colorwrite_override;
-#endif
 	u32 fill_mode;
 	u32 cull_mode;
 	u32 z_enable;
@@ -384,16 +322,6 @@ private:
 	CTexture* textures_ds [mtMaxDomainShaderTextures]; // 4 vs
 	CTexture* textures_cs [mtMaxComputeShaderTextures]; // 4 vs
 	u32 textures_cs_used; // compute stages from here up are empty
-#	if defined(USE_VK)
-	//	Storage images (u#) are a resource class of their own, not a second view
-	//	of the sampled arrays above. The engine resource index a blender binds
-	//	by names class, stage and local slot (vkConstantTable.h), so within one
-	//	stage a sampled t0 and a storage u0 are two live resources: routing both
-	//	through textures_cs[0] would let whichever was recorded last overwrite
-	//	the other. Same width and stage order as the sampled arrays, indexed by
-	//	R5_VK_StageOrdinal.
-	CTexture* textures_uav [mtMaxUAVStages][mtMaxComputeShaderTextures];
-#	endif
 #	endif
 #endif	//	USE_DX10
 
@@ -439,9 +367,6 @@ private:
 	SlotOccupancy occupied_hs;
 	SlotOccupancy occupied_ds;
 	SlotOccupancy occupied_cs;
-#	if defined(USE_VK)
-	SlotOccupancy occupied_uav [mtMaxUAVStages];
-#	endif
 #	endif
 #endif	//	USE_DX10
 #ifdef _EDITOR
@@ -932,12 +857,86 @@ private:
 	void ApplyPrimitieTopology(D3D_PRIMITIVE_TOPOLOGY Topology);
 
 	bool m_bChangedRTorZB;
+#endif	//	USE_DX10
+
 #if defined(USE_VK)
+	//	Every VK-only data member lives in this one block so that the layout of
+	//	every other configuration stays as it was.
+public:
+	//	Owns QuadIB's allocation; QuadIB above is its VkBuffer.
+	VK_DynBuffer QuadIBvk;
+
+	//	R5's replacement for the m_a*Constants arrays above: an active
+	//	pointer per (stage, block index), reseated by set_Constants
+	//	(vkR_Backend_Runtime.h) to name the CURRENTLY bound R_constant_table's
+	//	OWN persistent CPU shadow for that slot - see R_constant_table::
+	//	vk_block_record (r_constants.h), which owns the actual storage. Null
+	//	means the bound table declares no block at that (stage, index): two
+	//	shaders that both use, say, pixel block 2 each keep their own bytes in
+	//	their own table, and this array only ever points at whichever one is
+	//	currently bound - it never holds the storage itself, so there is
+	//	nothing here for two tables to alias.
+	VK_ConstantBufferShadow* m_aStageConstants[R_constants::BT_COUNT][MaxCBuffers];
+
+	//	Reflected inputs of the bound VS, borrowed from SVS::signature. D3D11
+	//	keeps an ID3DBlob here (m_pInputSignature) and hands it to
+	//	CreateInputLayout; the VK pipeline builder matches semantics instead.
+	const xr_vector<VK_VertexInput>* m_pVSSignature;
+
+	//	Scissor is dynamic pipeline state in Vulkan, so unlike blend or depth it
+	//	really is set per draw rather than baked.
+	Irect m_scissor;
+	bool m_scissor_enabled;
+
+	//	Which call site last wrote m_scissor - a string literal, so no
+	//	lifetime to manage. Read by PrepareDrawVK's clamp attribution to name
+	//	the producer instead of it being inferred after the fact. Defaults to
+	//	"?" for any caller that reaches the one-arg set_Scissor overload below
+	//	(callers outside the VK layer, such as the shared UI renderer, keep
+	//	using it).
+	LPCSTR m_scissor_who;
+
+	//	Reduced-resolution parity (AO/IL/SSR): PrepareDrawVK derives the
+	//	viewport from the bound render target's own extent every draw. This
+	//	overrides that for exactly the draws that set it, so a build pass can
+	//	rasterize into only the top-left w x h sub-rect of a full-size target -
+	//	R4's reduced-viewport trick, reproduced through Vulkan's own dynamic
+	//	viewport instead of the D3D9 TL-vertex rescale R4's mechanism depends
+	//	on. (0,0) means disabled (use the scope's own extent) -
+	//	callers MUST pair set_ViewportSizeOverride with
+	//	reset_ViewportSizeOverride before their next unrelated draw, the
+	//	same one-shot-then-clear discipline rmNear/rmNormal use for depth
+	//	range.
+	Fvector2 m_viewport_size_override = {0.f, 0.f};
+
+private:
+	//	Set by set_PS(ref_ps&) from SPS::vk_compile_failed. A PS that failed to
+	//	compile has no module, and a null module reads as a valid VS-only depth
+	//	pipeline, so PrepareDrawVK skips the draw while this is set.
+	bool							ps_compile_failed = false;
+
+	//	1 while colorwrite_mask is an explicit set_ColorWriteEnable, 0 while it
+	//	is seeded from vkState::write_mask[0] at set_States. The pipeline
+	//	builder cannot tell the two apart from the value - an override equal
+	//	to the seeded mask is still an override - so the distinction travels
+	//	as state, not as a value comparison.
+	u32 colorwrite_override;
+
+	//	Storage images (u#) are a resource class of their own, not a second view
+	//	of the sampled arrays above. The engine resource index a blender binds
+	//	by names class, stage and local slot (vkConstantTable.h), so within one
+	//	stage a sampled t0 and a storage u0 are two live resources: routing both
+	//	through textures_cs[0] would let whichever was recorded last overwrite
+	//	the other. Same width and stage order as the sampled arrays, indexed by
+	//	R5_VK_StageOrdinal.
+	CTexture* textures_uav [mtMaxUAVStages][mtMaxComputeShaderTextures];
+
+	SlotOccupancy occupied_uav [mtMaxUAVStages];
+
 	//	Staged counterpart of pRT/pZB for the rendering scope's layer count -
 	//	see set_RT_Layers. Reset to 1 by Invalidate() alongside pRT.
 	u32 m_rt_layers = 1;
 #endif
-#endif	//	USE_DX10
 };
 #pragma warning(pop)
 
