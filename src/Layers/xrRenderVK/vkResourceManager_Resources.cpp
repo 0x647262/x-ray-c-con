@@ -23,6 +23,7 @@
 #include "vkSH_Texture.h"
 #include "../xrRender/dxRenderDeviceRender.h" // DEV - r5_texture_prefetch_adopt's deferred-load check
 #include "vkResidency.h" // r5_vk_residency_below_content
+#include "vkVertexDecl.h" // r5_decl_length / r5_decl_vertex_size defaults and R5_DECL_CAPACITY
 #include "../../xrEngine/x_ray.h"
 #include "../../xrEngine/shader_bus.h" // ShaderBus::count_pass_texture
 
