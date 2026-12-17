@@ -5771,7 +5771,7 @@ BOOL VK_FrameLoop::EndFrame()
 		                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
 		                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
 		                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-		                 VK_PIPELINE_STAGE_2_NONE, 0);
+		                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0);
 	}
 
 	//	Last recorded command before the buffer closes, so the whole-frame
@@ -5859,8 +5859,14 @@ BOOL VK_FrameLoop::EndFrame()
 	//	signal - there is no WSI handoff this submit needs to participate in.
 	if (!m_offscreen_active)
 	{
+		//	render_done only hands the swapchain image to the presentation engine. Its sole
+		//	writers are colour-attachment output and transfer (clear/blit/copy): the image has
+		//	no STORAGE usage (k_swapchain_image_usage), so no shader can write it. The
+		//	PRESENT_SRC barrier above ends in COLOR_ATTACHMENT_OUTPUT so the layout transition
+		//	sits inside this signal's first scope. The timeline value below stays at
+		//	ALL_COMMANDS: it gates reuse of everything the frame recorded.
 		signal[0].semaphore = render_done[image_index];
-		signal[0].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+		signal[0].stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT;
 		si.waitSemaphoreInfoCount = 1;
 		si.pWaitSemaphoreInfos = &wait;
 		si.signalSemaphoreInfoCount = 2;

@@ -395,6 +395,9 @@ struct VK_PipelineBuildInfo
 	VkShaderStageFlags stages = 0;
 };
 
+//	C4324: the counters below are cache-line aligned on purpose, which pads the class.
+#pragma warning(push)
+#pragma warning(disable : 4324)
 class VK_PipelineManager
 {
 public:
@@ -503,7 +506,11 @@ public:
 	// reset) and by CRender::PrewarmPipelines' caller once the warm-up is done.
 	void SaveDiskCache();
 
-	std::atomic<u32> builds{0};
+	//	Cache-line groups: the four counters below are bumped by whichever thread
+	//	takes a lookup (prewarm workers included), the build-time histogram
+	//	(build_main_stats) only by main-thread builds, so each group starts its own
+	//	64-byte line and a worker's increment never invalidates the main thread's line.
+	alignas(64) std::atomic<u32> builds{0};
 	std::atomic<u32> hits{0};
 	std::atomic<u32> failures{0};
 	//	Every GetGraphics call whose initial cache lookup did not find the key
@@ -537,8 +544,9 @@ public:
 	//	not sampled. Main-thread builds (Device.main_thread_id) get a
 	//	histogram in us with over_a = above 2 ms, over_b = above 8 ms; every
 	//	other thread (prewarm workers, loaders) is only counted.
-	SLog2UsStats build_main_stats{2000, 8000};
-	std::atomic<u32> build_other_count{0};
+	alignas(64) SLog2UsStats build_main_stats{2000, 8000};
+	//	Written by the non-main build threads: its own line, apart from the histogram above.
+	alignas(64) std::atomic<u32> build_other_count{0};
 
 	//	VkPipelineCreationFeedback telemetry (core 1.3; counted only on a 1.3+
 	//	device, graphics and compute creates alike): creates for which the
@@ -746,5 +754,6 @@ private:
 	ULONGLONG m_oom_retry_after_ms = 0;
 	xrCriticalSection m_guard;
 };
+#pragma warning(pop)
 
 extern VK_PipelineManager PipelineManagerVK;

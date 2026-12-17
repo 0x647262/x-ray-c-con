@@ -2754,6 +2754,12 @@ struct VK_DescWayHeader
 	u32 last_frame = 0;
 };
 
+//	Field-wise VkDescriptorImageInfo compare (the struct has 4 padding bytes).
+static inline bool r5_image_info_equal(const VkDescriptorImageInfo& a, const VkDescriptorImageInfo& b)
+{
+	return a.imageView == b.imageView && a.sampler == b.sampler && a.imageLayout == b.imageLayout;
+}
+
 struct VK_DescAssemblyCache
 {
 	//	The list itself: storage the cached VkWriteDescriptorSet entries'
@@ -4684,6 +4690,8 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	else
 	{
 		++DrawStatsVK.descriptor_full_assembles_avoided;
+		//	Image entries need no refresh on a hit: each was validated above (a stale one
+		//	was re-resolved or forced the full rebuild), so only the reused count moves.
 		//	Refresh every buffer entry in place. dc.writes[i].pBufferInfo
 		//	already points at dc.buffers[i] - set once, the draw this entry
 		//	was first appended - so overwriting this struct's contents is
@@ -4693,15 +4701,10 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 		//	exactly - same upload-or-not branch, same MarkDrawn cadence - so
 		//	a refreshed entry is byte-identical to what a full assemble() of
 		//	this same live state would have produced.
-		for (u32 i = 0; i < dc.write_count; ++i)
+		DrawStatsVK.descriptor_image_entries_reused += (dc.write_count - buffer_entry_count) - stale_count;
+		for (u32 i = 0; i < buffer_entry_count; ++i)
 		{
 			VK_DescAssemblyCache::Entry& e = dc.entries[i];
-			if (!e.is_buffer)
-			{
-				if (0 == ((stale_mask >> i) & 1))
-					++DrawStatsVK.descriptor_image_entries_reused;
-				continue;
-			}
 			//	A palette set for this draw (vkSkinBones.h) is bound in place of the shadow.
 			if (const VK_SkinBind* skin = vk_skin_pending_for(e.shadow))
 			{
@@ -4803,7 +4806,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 			}
 			else if (s_verify_writes[i].pImageInfo)
 			{
-				if (0 != memcmp(&s_verify_images[i], &dc.images[i], sizeof(VkDescriptorImageInfo)))
+				if (!r5_image_info_equal(s_verify_images[i], dc.images[i]))
 				{
 					mismatch = TRUE;
 					bad_index = i;
@@ -4848,7 +4851,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 						stream_race = FALSE;
 					continue;
 				}
-				if (!lw.pImageInfo || 0 == memcmp(&s_verify_images[i], &dc.images[i], sizeof(VkDescriptorImageInfo)))
+				if (!lw.pImageInfo || r5_image_info_equal(s_verify_images[i], dc.images[i]))
 					continue;
 				any_image_diff = TRUE;
 				const VkDescriptorImageInfo& ci = dc.images[i];
@@ -5716,7 +5719,9 @@ void vk_mdi_window_take(VkMdiWindow& out)
 // assembling and pushing every time is the right amount of machinery here.
 // ---------------------------------------------------------------------------
 //	Collects the image barriers one dispatch needs into a single
-//	vkCmdPipelineBarrier2 (VK-09/VK-10) instead of one call per image. Each Add
+//	vkCmdPipelineBarrier2 (VK-09/VK-10) instead of one call per image; the final
+//	Flush also carries the dispatch's buffer barriers, so a dispatch records one
+//	barrier call before and one after. Each Add
 //	asks both registries for the barrier(s) it would have recorded (neither
 //	records anything, and each ignores an image it does not own or that already
 //	rests in the wanted layout) and queues them; Flush emits the lot. An image
@@ -5732,11 +5737,16 @@ struct R5_ComputeBarrierBatch
 	u32 count = 0;
 	u32 queued_count = 0;
 
-	void Flush(VkCommandBuffer cmd)
+	void Flush(VkCommandBuffer cmd, const VkBufferMemoryBarrier2* buffer_barriers = nullptr, u32 buffer_count = 0,
+	           const VkMemoryBarrier2* memory_barrier = nullptr)
 	{
-		if (!count)
+		if (!count && !buffer_count && !memory_barrier)
 			return;
 		VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+		di.memoryBarrierCount = memory_barrier ? 1u : 0u;
+		di.pMemoryBarriers = memory_barrier;
+		di.bufferMemoryBarrierCount = buffer_count;
+		di.pBufferMemoryBarriers = buffer_barriers;
 		di.imageMemoryBarrierCount = count;
 		di.pImageMemoryBarriers = barriers;
 		vkCmdPipelineBarrier2(cmd, &di);
@@ -5764,6 +5774,40 @@ struct R5_ComputeBarrierBatch
 			queued[queued_count++] = image;
 	}
 };
+
+//	Compute chain (vk_compute_chain_begin/end): the dispatches of one multi-run pass bind the
+//	same storage images every run, so they stay in GENERAL between runs instead of bouncing to
+//	SHADER_READ_ONLY and back. `images` are the ones left in GENERAL (restored at the end);
+//	while any is held, the next dispatch needs an explicit compute-to-compute barrier where
+//	the layout round trip used to order the two.
+static struct R5_ComputeChain
+{
+	bool active = false;
+	u32 count = 0;
+	VkImage images[R5_ComputeBarrierBatch::Cap];
+} s_compute_chain;
+
+void vk_compute_chain_begin()
+{
+	s_compute_chain.active = true;
+	s_compute_chain.count = 0;
+}
+
+void vk_compute_chain_end()
+{
+	R5_ComputeChain& c = s_compute_chain;
+	c.active = false;
+	if (!c.count)
+		return;
+	//	Same restore the per-dispatch path records, now once after the last run: the source
+	//	scope is the GENERAL one (compute storage write|read), which covers every run.
+	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
+	R5_ComputeBarrierBatch restore;
+	for (u32 i = 0; i < c.count; ++i)
+		restore.Add(cmd, c.images[i], FALSE);
+	restore.Flush(cmd);
+	c.count = 0;
+}
 
 //	One buffer barrier for a live shader bus texel buffer a dispatch binds.
 //	`pre` (a buffer the dispatch writes): every earlier reader and writer of any
@@ -6136,18 +6180,14 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 		}
 	}
 
-	//	Every layout transition the walk above queued, before anything reads or
-	//	writes the images (the push below only names them).
-	pre_barriers.Flush(cmd);
-
 	//	Buffer barriers before the dispatch: each written live buffer against
 	//	everything that touched it before (see r5_texel_buffer_barrier), and an
 	//	indirect args buffer made visible to INDIRECT_COMMAND_READ - a compute
 	//	write or a transfer (a CPU row upload) of it is the source.
+	VkBufferMemoryBarrier2 pre[MaxWrites + 1];
+	u32 pre_count = 0;
 	if (set_ready)
 	{
-		VkBufferMemoryBarrier2 pre[MaxWrites + 1];
-		u32 pre_count = 0;
 		for (u32 i = 0; i < live_count; ++i)
 			if (live_written[i])
 				r5_texel_buffer_barrier(pre[pre_count++], live_buffers[i], FALSE);
@@ -6165,14 +6205,22 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 			a.offset = 0;
 			a.size = VK_WHOLE_SIZE;
 		}
-		if (pre_count)
-		{
-			VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-			di.bufferMemoryBarrierCount = pre_count;
-			di.pBufferMemoryBarriers = pre;
-			vkCmdPipelineBarrier2(cmd, &di);
-		}
 	}
+	//	A later run of a compute chain: the images are still in GENERAL from the run before
+	//	(their transitions above were no-ops), so order that run's storage writes and reads
+	//	against this one's. The pair of layout transitions this replaces gave the same
+	//	dependency: compute storage write|read before compute storage read|write.
+	VkMemoryBarrier2 chain_barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+	chain_barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+	chain_barrier.srcAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+	chain_barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+	chain_barrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+	const bool chain_follows = set_ready && s_compute_chain.active && s_compute_chain.count;
+
+	//	Every layout transition the walk above queued, with those buffer barriers,
+	//	in one call before anything reads or writes the resources (the push below
+	//	only names them).
+	pre_barriers.Flush(cmd, pre, pre_count, chain_follows ? &chain_barrier : nullptr);
 
 	//	pso.set0 (3.5C-3): a kernel whose Set 0 exceeds maxPushDescriptors takes
 	//	an allocated set (write it, bind it) instead of the push. The UAV
@@ -6205,6 +6253,8 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 		HWVK.vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pso.layout, R5_SET_COMPUTE_DRAW,
 		                            write_count, writes);
 
+	VkBufferMemoryBarrier2 post[MaxWrites];
+	u32 post_count = 0;
 	if (set_ready)
 	{
 		if (indirect)
@@ -6215,27 +6265,37 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 		//	The storage writes of this dispatch against every later consumer of
 		//	each written live buffer - the next dispatch of a multi-run pass, the
 		//	draws that read the lane, a readback copy, an indirect args read.
-		VkBufferMemoryBarrier2 post[MaxWrites];
-		u32 post_count = 0;
 		for (u32 i = 0; i < live_count; ++i)
 			if (live_written[i])
 				r5_texel_buffer_barrier(post[post_count++], live_buffers[i], TRUE);
-		if (post_count)
-		{
-			VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-			di.bufferMemoryBarrierCount = post_count;
-			di.pBufferMemoryBarriers = post;
-			vkCmdPipelineBarrier2(cmd, &di);
-		}
 	}
 
 	//	Restore every UAV to the layout the graphics path assumes, so the draw
 	//	that reads this dispatch's output next needs no special case for it.
 	//	Both calls are no-ops on a surface their own registry did not create.
+	//	The buffer barriers above go out in the same call.
+	//	Inside a compute chain the restore waits for the chain's end (a full list restores
+	//	immediately, as outside a chain).
 	R5_ComputeBarrierBatch post_barriers;
 	for (u32 i = 0; i < uav_count; ++i)
+	{
+		if (s_compute_chain.active)
+		{
+			R5_ComputeChain& c = s_compute_chain;
+			u32 k = 0;
+			while (k < c.count && c.images[k] != uav_images[i])
+				++k;
+			if (k < c.count)
+				continue;
+			if (c.count < u32(R5_ComputeBarrierBatch::Cap))
+			{
+				c.images[c.count++] = uav_images[i];
+				continue;
+			}
+		}
 		post_barriers.Add(cmd, uav_images[i], FALSE);
-	post_barriers.Flush(cmd);
+	}
+	post_barriers.Flush(cmd, post, post_count);
 
 	if (set_ready)
 		++DrawStatsVK.dispatches;
