@@ -2272,12 +2272,21 @@ void VK_RenderScope::SetFrameTarget(VkCommandBuffer cmd, VkImageView view, VkExt
 	//	a freshly acquired image is still the frame loop's own barrier
 	//	(BeginFrame, vkHW.cpp), recorded before this call runs.
 	//
-	//	No outgoing transition: every caller either already ran the outgoing
+	//	No outgoing colour transition (depth is handled below): every caller either already ran the outgoing
 	//	half through Set(nulls) (set_RT_present, via ApplyRTandZB) or is
 	//	reopening the SAME view it just raw-End()ed (the PDA/SVP/screenshot/
 	//	output-grade reopen paths, and BeginFrame's own frame-to-frame case,
 	//	where a still-suppressed run rebinds the identical offscreen view).
 	RenderTargetsVK.Transition(cmd, view, TRUE, discard);
+
+	//	The frame target opens with no depth. A depth view still recorded from the
+	//	scope that was just ended (a frame whose last scope kept one attached, e.g.
+	//	the full-resolution HUD depth when the post chain was skipped) is handed
+	//	back to its readable layout here, outside any scope; Transition no-ops
+	//	when it is already there, and a later Set() re-attaches from the tracked
+	//	layout either way.
+	if (m_zb)
+		RenderTargetsVK.Transition(cmd, m_zb, FALSE, FALSE);
 
 	for (u32 i = 0; i < 4; ++i)
 	{
