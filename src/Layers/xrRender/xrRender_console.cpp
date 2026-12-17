@@ -1012,7 +1012,8 @@ public:
 
 #if defined(USE_VK)
 //	On/off switch taking 1/0, on/off and true/false (CCC_Mask takes no true/false and
-//	CCC_Integer no words). Saved to user.ltx as on/off like CCC_Mask.
+//	CCC_Integer no words). Never saved: it backs a dev-only switch that must not
+//	persist, and user.ltx is shared with renderers that do not register it.
 class CCC_VkBool : public IConsole_Command
 {
 	int* value;
@@ -1031,6 +1032,7 @@ public:
 	}
 
 	virtual void Status(TStatus& S) { xr_strcpy(S, *value ? "on" : "off"); }
+	virtual void Save(IWriter*) {}
 	virtual void Info(TInfo& I) { xr_strcpy(I, "'on/off', 'true/false' or '1/0'"); }
 
 	virtual void fill_tips(vecTips& tips, u32 mode)
@@ -1056,8 +1058,10 @@ public:
 
 #if !defined(USE_VK)
 //	Stands in for a VK-only command on other renderers: does nothing and is never saved.
-//	A command R5 never saves (vk_residency, a one-shot action) must not appear in
-//	the file either.
+//	A command R5 never saves (vk_residency, a one-shot action; r5_fsr_native_aa, a
+//	non-persistent dev switch) must not appear in the file either; registering it
+//	here also lets a line left behind by an older R5 session load without an
+//	"Unknown command" error.
 class CCC_VkOnlyInert : public IConsole_Command
 {
 public:
@@ -2129,8 +2133,9 @@ void xrRender_initconsole()
 	CMD2(CCC_VkBool, "r5_fsr_native_aa", &r5_fsr_native_aa);
 #else
 	//	Inert here: an R4 session sharing user.ltx would otherwise print "Unknown
-	//	command" for the VK-only monitor.
+	//	command" for the VK-only monitor and the VK-only FSR switch.
 	CMD1(CCC_VkOnlyInert, "vk_residency");
+	CMD1(CCC_VkOnlyInert, "r5_fsr_native_aa");
 #endif
 	//	Persistent R5 tuning, registered in EVERY renderer EXE: R4 and R5 share
 	//	appdata/user.ltx, and an EXE that does not know a command prints
@@ -2411,9 +2416,12 @@ void xrRender_initconsole()
     CMD4(CCC_Float, "ssfx_upscaler_sharp", &ps_ssfx_upscaler_sharp, 0.0f, 2.0f);
     CMD4(CCC_Integer, "ssfx_upscaler_automipmap", &ps_ssfx_upscaler_automipmap, 0, 1);
 #else
-    //	Inert on this renderer (ssfx_effective_upscaler() is NONE here), registered
-    //	only so a user.ltx shared with R4 keeps these lines instead of dropping them
-    //	on save and printing "Unknown command" on load.
+    //	Registered so a user.ltx shared with R4 keeps these lines instead of dropping
+    //	them on save and printing "Unknown command" on load. ssfx_dlss_preset,
+    //	ssfx_upscaler_resolution, ssfx_upscaler and ssfx_upscaler_automipmap are inert
+    //	on this renderer (ssfx_effective_upscaler() is NONE here). ssfx_upscaler_sharp
+    //	is live on R5 as the FSR native AA RCAS sharpness (r5_fsr_native_aa), where
+    //	the [0..2] range kept for R4 parity is clamped to [0..1].
     CMD3(CCC_Token, "ssfx_dlss_preset", &ps_r_dlsspreset_token, dlsspreset_token);
     CMD3(CCC_Token, "ssfx_upscaler_resolution", &ps_r_upscaler_qual_token, upscaler_qual_token);
     CMD3(CCC_Token, "ssfx_upscaler", &ps_r_upscaler_token, upscaler_token);
