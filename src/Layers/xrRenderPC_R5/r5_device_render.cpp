@@ -1089,6 +1089,15 @@ public:
 			VkLog(ELogCategory::Validation, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
 			    "VK: validation layers off - timings are representative");
 		R_ASSERT2(HWVK.CreateDevice(hWnd, dwWidth, dwHeight), "Vulkan device creation failed");
+		//	A missing or SPIR-V-less dxcompiler.dll (e.g. a Windows SDK copy shadowing the Vulkan SDK one) is
+		//	reported here, at startup, instead of as a failure on the first shader compile.
+		if (!ShaderCompilerVK.Initialize())
+		{
+			const xr_string why = ShaderCompilerVK.InitFailureMessage();
+			R_ASSERT2(0, why.empty() ? "DXC shader compiler unavailable: dxcompiler.dll is missing or has no SPIR-V "
+			                           "support - see the log"
+			                         : why.c_str());
+		}
 		R_ASSERT(FrameLoopVK.Create());
 		//	16 MB per frame in flight. A single $Globals block is ~7.6 KB and a
 		//	frame issues thousands of draws, so a slice sized for the menu runs
