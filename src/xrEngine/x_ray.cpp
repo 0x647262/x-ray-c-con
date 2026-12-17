@@ -1127,10 +1127,6 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 		xrLogger::RendererSinkEnable("r5", "R5 Vulkan");
 #endif
 
-	if (g_vkdebug_deprecated_used)
-		RendererLog(ELogCategory::Control, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-			"-vkdebug is deprecated; aliased to -dxdebug");
-
 	//	No gate-only marker here. Every DirectX generation now opens its own
 	//	device-context record instead - "R1 context:"/"R2 context:" from
 	//	CHW::CreateDevice (Layers/xrRender/HW.cpp) and "R3 context:"/"R4

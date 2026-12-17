@@ -1,9 +1,6 @@
 #include "stdafx.h"
 #include "RenderDebug.h"
 
-//	Registered as a cvar by the renderer's console table; see RenderDebug.h.
-int r__debug_verbose = 0;
-
 namespace RenderDebug
 {
 	std::atomic<u32> g_flags{ 0 };
@@ -12,7 +9,7 @@ namespace RenderDebug
 	{
 		const auto& p = Core.ParamsData;
 		const bool debug = p.test(ECoreParams::dxdebug);
-		const bool validate = p.test(ECoreParams::dxvalidate) || p.test(ECoreParams::dxgi_dbg);
+		const bool validate = p.test(ECoreParams::dxgi_dbg);
 
 		u32 f = kInit;
 		if (debug)
@@ -156,7 +153,7 @@ namespace RenderDebug
 
 		if (log_it && emit)
 		{
-			//	PreferDedicated: -dxvalidate does not imply -dxdebug, so the dedicated
+			//	PreferDedicated: -dxgi-dbg does not imply -dxdebug, so the dedicated
 			//	log may not be open; a validation message must still land somewhere.
 			Log(ELogCategory::Validation, BucketSeverity(bucket), ERendererLogVisibility::PreferDedicated,
 				"validation %s id=%u scope=\"%s\" copy %u/%u: %s",
