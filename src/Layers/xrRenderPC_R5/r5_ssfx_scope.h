@@ -16,6 +16,11 @@ class CRT;
 // target failed to create (everything stays a no-op then).
 bool r5_ssfx_scope_create(u32 w, u32 h, D3DFORMAT scene_fmt);
 
+// True when this install's 3DSS reticle shaders bind `$user$scene_final` (the SSS24 signature;
+// SSS23 packs share o.ssfx_core but still sample `$user$generic2` / `$user$generic_temp`).
+// Cached content probe, cheap per call. False without o.ssfx_core.
+bool r5_ssfx_scope_has_scene_final();
+
 // From CRenderTarget::Destroy, after the textures that bind these targets are released.
 void r5_ssfx_scope_destroy();
 

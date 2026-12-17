@@ -15180,7 +15180,10 @@ void CRenderTarget::phase_3DSSReticle()
 	if (RImplementation.m_scope_reticle.empty())
 		return;
 
-	if (RImplementation.o.ssfx_core)
+	//	SSS24 packs only: SSS23 packs also set o.ssfx_core but their reticle
+	//	shaders still sample generic2/generic_temp, which the classic steps
+	//	below refresh.
+	if (RImplementation.o.ssfx_core && r5_ssfx_scope_has_scene_final())
 	{
 		phase_3DSSReticle_sss();
 		return;
