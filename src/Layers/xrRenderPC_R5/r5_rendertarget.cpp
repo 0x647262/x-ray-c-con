@@ -4802,6 +4802,10 @@ static void r5_composite_shutdown()
 	r5_spot_shadow_probe_shutdown();
 	r5_spot_map_stats_shutdown();
 	r5_mv_probe_shutdown();
+
+	//	Reflection shared by the fullscreen vertex shader and the composite
+	//	pixel bodies; release before the device does.
+	g_comp_table.clear();
 }
 
 //////////////////////////////////////////////////////////////////////////

@@ -1277,6 +1277,8 @@ void r5_ssfxbloom_shutdown()
 	r5_release_state(g_ssfxbloom_flares_state);
 	r5_release_state(g_ssfxbloom_downsample_state);
 	r5_release_state(g_ssfxbloom_upsample_state);
+	for (ref_texture& t : g_ssfxbloom_asset_tex)
+		t.destroy();
 }
 
 BOOL CRenderTarget::ssfxbloom_init()
@@ -1855,6 +1857,9 @@ void r5_ssfxssr_shutdown()
 	r5_release_state(g_ssfxssr_blur_state);
 	r5_release_state(g_ssfxssr_combine_state);
 	r5_release_state(g_ssfxssr_gloss_state);
+	g_ssfxssr_sky0.destroy();
+	g_ssfxssr_sky1.destroy();
+	g_ssfxssr_blue_noise.destroy();
 }
 
 BOOL CRenderTarget::ssfxssr_init()
@@ -3320,6 +3325,7 @@ void r5_ssfxwater_shutdown()
 	r5_release_state(g_ssfxwater_blur_state);
 	r5_release_state(g_ssfxwater_noblur_state);
 	r5_release_state(g_ssfxwater_waves_state);
+	g_ssfxwater_height.destroy();
 }
 
 BOOL CRenderTarget::ssfxwater_init()

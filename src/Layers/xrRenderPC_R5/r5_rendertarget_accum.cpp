@@ -3337,6 +3337,8 @@ void r5_vol_spot_shutdown()
 	//	combine back up instead of inheriting the old device's verdict.
 	g_vol_combine_ready = FALSE;
 	g_vol_combine_failed = FALSE;
+	//	The texture lists that held it are gone above, so this drops the last ref.
+	g_vol_spot_lmap.destroy();
 }
 
 //	Retires the accum_volumetric_lv pass: modules, state, lists, table. Also the
