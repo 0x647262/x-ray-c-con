@@ -7983,6 +7983,11 @@ void CRender::render_scene_water(bool ice)
 		if (Target->s_ssfx_water._get())
 			ssfx_e = &*Target->s_ssfx_water->E[0];
 	}
+	//	R4 sorts mapWater ascending by its distSQ key before the drain; the ice draw
+	//	here is that drain (and clears the list). The ordinary water path stays unsorted.
+	if (ice)
+		std::sort(m_water.begin(), m_water.end(),
+		    [](const WaterEntry& a, const WaterEntry& b) { return a.distSQ < b.distSQ; });
 	for (const WaterEntry& w : m_water)
 	{
 		//	Fallback is the per-visual element - never a placeholder shader,
