@@ -15,8 +15,8 @@
 // D3DFORMAT to VkFormat, covering what R4 asks its targets for
 // (dx10TextureUtils.cpp is the DXGI equivalent of this table).
 //
-// Depth: D24S8 maps to D32_SFLOAT_S8_UINT rather than the literal D24, per
-// phase3.md section 2.2 - AMD and Intel do not expose D24_UNORM_S8_UINT as a
+// Depth: D24S8 maps to D32_SFLOAT_S8_UINT rather than the literal D24:
+// AMD and Intel do not expose D24_UNORM_S8_UINT as a
 // depth-stencil attachment at all, and one format everywhere beats matching
 // NVIDIA's DX11 precision on some machines and silently not on others.
 //
