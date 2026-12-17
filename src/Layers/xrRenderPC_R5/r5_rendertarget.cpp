@@ -494,9 +494,9 @@ static LPCSTR g_CompositeVS =
 //
 //	Every packed quantity is decoded by the MOUNTED include closure, so a
 //	modpack that repacks the G-buffer also owns how this pass reads it back.
-//	Nothing here reproduces a lighting, fog, shadow or material response: a
-//	mode that would need one reports UNAVAILABLE instead of a plausible
-//	picture. Compiled only on a visualiser frame; no normal frame reaches it.
+//	Nothing here reproduces a lighting, fog, shadow or material response; a
+//	value with no mode draws a hatch instead of a plausible picture. Compiled
+//	only on a visualiser frame; no normal frame reaches it.
 static LPCSTR g_SceneDebugPS =
 	//	The G-buffer authority: the position/albedo/accumulator samplers, the
 	//	point sampler, the decompression parameters, the written-by-geometry
@@ -519,9 +519,9 @@ static LPCSTR g_SceneDebugPS =
 	"};\n"
 	"struct DbgVSOut { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };\n"
 	//	Deliberately not a plausible buffer value: a coarse magenta hatch
-	//	cannot be mistaken for data, so a retired mode reads as retired even in
-	//	a screenshot with no log beside it.
-	"float4 dbg_unavailable(float2 pos2d)\n"
+	//	cannot be mistaken for data, so a value with no mode reads as such even
+	//	in a screenshot with no log beside it.
+	"float4 dbg_no_mode(float2 pos2d)\n"
 	"{\n"
 	"    float2 cell = floor(pos2d * (1.0 / 16.0));\n"
 	"    float k = (frac((cell.x + cell.y) * 0.5) < 0.25) ? 0.0 : 1.0;\n"
@@ -626,12 +626,8 @@ static LPCSTR g_SceneDebugPS =
 	"        DBG_RET(float4(saturate(vs * 20.0), 1.0));\n"
 	"    }\n"
 	"    }\n"
-	"    //  The retired modes reported an ambient or BRDF response that only\n"
-	"    //  the mounted combine owns, or named a sky-layer target this\n"
-	"    //  renderer has no producer for. Neither is derivable from the\n"
-	"    //  mounted closure or the live buffers, so they report unavailable\n"
-	"    //  rather than something that looks like an answer.\n"
-	"    DBG_RET(dbg_unavailable(i.pos.xy));\n"
+	"    //  Values with no mode (6-8, 11) draw the hatch.\n"
+	"    DBG_RET(dbg_no_mode(i.pos.xy));\n"
 	"}\n";
 
 //////////////////////////////////////////////////////////////////////////
@@ -11403,53 +11399,6 @@ void CRenderTarget::phase_composite()
 				    "VK scene debug: setup failed, visualiser unavailable");
 				return;
 			}
-		}
-		//	INVESTIGATED (CombineAmbientProbe): whether modes 6-8 can honestly
-		//	stop being unavailable now that every tree G-buffer INPUT has
-		//	measured sound. Verdict: still no, and for a sharper reason than
-		//	"it would require reproducing the mounted lighting response" -
-		//	hdiffuse (the hemi/ambient term these modes would show) IS a real,
-		//	locally-computed value, but it lives ENTIRELY inside the MOUNTED
-		//	r3\combine_1.ps's own main(), produced by calling r3\hmodel.h's
-		//	hmodel() (hmodel.h:20-171) and consumed two lines later
-		//	(combine_1.ps:208) - never written to a G-buffer target, a spare
-		//	constant, or any other channel this embedded diagnostic PS (which
-		//	runs as a SEPARATE draw and never calls hmodel() at all) can read.
-		//	Two ways exist to expose it and both are out of reach here:
-		//	(1) reimplement hmodel()/Amb_BRDF() inline in this embedded PS -
-		//	explicitly forbidden (a mode "that would need one reports
-		//	UNAVAILABLE instead of a plausible picture", this file's own
-		//	rule two lines below); (2) add an early-return debug arm INSIDE
-		//	combine_1.ps itself, gated on a NEW compile-only define so it is
-		//	provably absent from R4's compile and from R5's own shipping
-		//	compile of the same file (only a lazily-built, r__vkdebug_gbuffer-
-		//	gated THIRD pipeline variant would ever pass that define) - this
-		//	is architecturally sound (it would reuse the SAME _out{low,high}
-		//	MRT shape the file already declares, so no render-target/pipeline-
-		//	attachment change is needed even for the debug pipeline object)
-		//	but requires editing combine_1.ps, and this port's own brief
-		//	scopes this file's edits to r5_rendertarget.cpp/.h and holds the
-		//	mounted combine/hmodel shaders READ-ONLY. Not applied. A future
-		//	pass authorised to touch that file has the concrete patch point
-		//	already found: insert the debug return right after combine_1.ps:206
-		//	(`hdiffuse.rgb = max(0.0f, hdiffuse.rgb);`) and before line 208's
-		//	`color = L.rgb + hdiffuse.rgb`, returning `float4(hdiffuse, 1.0)`
-		//	raw (unclamped - ambient legitimately exceeds 1.0, combine_1.ps's
-		//	own comment at line 205) instead of tonemapping it.
-		//	The visualiser must not answer a question it cannot answer. The retired
-		//	modes needed the lighting response reproduced in engine source, or
-		//	named a sky-layer target this renderer has no producer for; the pass
-		//	draws its unavailable pattern and says why, once per selection.
-		static int s_dbg_unavailable_logged = 0;
-		const int dbg_mode = r__vkdebug_gbuffer;
-		if ((6 == dbg_mode || 7 == dbg_mode || 8 == dbg_mode || 11 == dbg_mode) &&
-		    s_dbg_unavailable_logged != dbg_mode)
-		{
-			s_dbg_unavailable_logged = dbg_mode;
-			VkLog(ELogCategory::Pipeline, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
-			    "VK scene debug: mode %d unavailable - %s", dbg_mode,
-			    (11 == dbg_mode) ? "no sky-layer target exists in this renderer"
-			                     : "it would require reproducing the mounted lighting response");
 		}
 	}
 	else

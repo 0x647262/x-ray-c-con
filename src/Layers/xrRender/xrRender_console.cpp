@@ -456,17 +456,14 @@ float ps_r4_hdr10_sun_dusk_end     = 21.0f; // r4-only, 24 hour format
 //	     4  written-by-geometry classification: GREEN geometry, RED sky/unwritten
 //	     5  the live occlusion producer, raw (no no-occlusion substitution)
 //	     9  R hemi as stored, G material word x0.75, B nDotV
-//	   6-8  UNAVAILABLE - these reported the ambient/BRDF response, which only
-//	        the mounted combine owns; the visualiser draws a magenta hatch and
-//	        logs the reason rather than reproducing it
 //	    10  rt_Accumulator, raw (dynamic lights before the composite)
-//	    11  UNAVAILABLE - no sky-layer target exists in this renderer
 //	    12  rt_Distort: R/G |offset| off the 127/255 neutral x10, B unused
 //	    13  scene depth attachment, raw: BLUE far-clear, RED written (green
 //	        ramps how near) - the buffer no other mode can show
 //	    14  rt_spot_smap, the per-light spot shadow map, same colour key as 13
 //	    15  rt_vol_spot raw, x20 - the volumetric sum BEFORE its tonemap
 //
+//	6-8 and 11 have no mode and draw a magenta hatch.
 //	Read by r5_rendertarget.cpp (the composite's debug arm) only. Every mode
 //	suppresses bloom, SMAA and the PP tier so an instrument never ships
 //	through a grading chain.
