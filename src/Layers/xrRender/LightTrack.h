@@ -23,7 +23,7 @@ const int lt_hemisamples = 26;
 //	it. See CROS_impl::prepare_lights for what that costs.
 class light;
 
-//	LIGHT-07 (docs/r5/light07-hemi-contract.md, option (b)): R5's read-only
+//	LIGHT-07 (option (b)): R5's read-only
 //	static-hemi record. Defined in xrRenderPC_R5/r5.h, forward-declared here
 //	for the same reason `class light;` above is - this header must not pull
 //	in a renderer-specific type just to hold a pointer to it. Only ever held
@@ -65,7 +65,7 @@ public:
 
 	//	LIGHT-07's own tracking state, typed to SHemiLight* rather than
 	//	light* - R5 has no `light` instances, and the option-(b) ownership
-	//	model (docs/r5/light07-hemi-contract.md §4) rejected templating or
+	//	model rejected templating or
 	//	duplicating Item/Light above just to hold a second pointer type when
 	//	R5's hemi set is the only user. Same field shapes as Item/Light,
 	//	same per-light state (frame_touched, the ray-test cache, the

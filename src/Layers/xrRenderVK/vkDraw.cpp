@@ -576,7 +576,7 @@ static u32 s_view_cache_hits = 0;
 // evidence that deps 1-8 are the complete list; one means they are not, and
 // that draw is wrong for as long as the bad entry survives.
 //
-// 4 WAYS. What is cached is the HOST-SIDE write list (the VkWriteDescriptorSet
+// WAYS. What is cached is the HOST-SIDE write list (the VkWriteDescriptorSet
 // array plus the buffer/image infos it points into), not a VkDescriptorSet: a
 // shader of <= maxPushDescriptors bindings is pushed (vkCmdPushDescriptorSet
 // copies the writes at record time), and a Set-0 fallback layout (pso.set0)
@@ -1335,7 +1335,7 @@ R5_DescWaySel R5_DrawPrep::SelectDescriptorWay(const R5_DrawPrep& p, const vkSta
 	const u64 purge_epoch = p.purge_epoch;
 	const VK_PipelineManager::Entry& pso = p.pso;
 	const auto& ctable = p.be.ctable;
-	//	Way selection (see "4 WAYS" in the cache's comment). `mru_hit` is the old
+	//	Way selection (see "WAYS" in the cache's comment). `mru_hit` is the old
 	//	single-slot `same_shader`; `restored` is a key hit on a different way.
 	//	Retired pipeline layouts/modules (level unload) invalidate every way: the
 	//	key's pointers and handles may be recycled by whatever comes next.

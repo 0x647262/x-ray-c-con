@@ -852,8 +852,8 @@ private:
 #endif	//	USE_DX10
 
 #if defined(USE_VK)
-	//	Every VK-only data member lives in this one block so that the layout of
-	//	every other configuration stays as it was.
+	//	VK-only data members live in this one block, so the other configurations
+	//	carry none of them (the shared SlotOccupancy masks above excepted).
 public:
 	//	Owns QuadIB's allocation; QuadIB above is its VkBuffer.
 	VK_DynBuffer QuadIBvk;

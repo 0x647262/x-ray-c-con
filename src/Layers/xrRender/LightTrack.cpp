@@ -552,7 +552,7 @@ void CROS_impl::calc_sky_hemi_value(Fvector& position, CObject* _object)
 void CROS_impl::prepare_lights(Fvector& position, IRenderable* O)
 {
 #if defined(USE_VK)
-	//	LIGHT-07 (docs/r5/light07-hemi-contract.md, option (b)). Every line in
+	//	LIGHT-07 (option (b): a read-only hemi record, not a `light`). Every line in
 	//	the #else arm below needs a real `light` (xrRender/light.h): the
 	//	spatial query casts `spatial->dcast_Light()` straight to `light*`, then
 	//	reads position/range/color/flags off it. R5's lights are CLight_R5
