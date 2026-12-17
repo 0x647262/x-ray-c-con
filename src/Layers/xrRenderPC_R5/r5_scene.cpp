@@ -3377,8 +3377,8 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 
 	//	A leaf that reached add_Dynamic and drew nothing: no shader at all, or the shader's selected element came back null. An
 	//	SSA-discarded leaf is NOT part of this population (the discard returns before the draw block above but still selects an
-	//	element here), and the census below has to sum to the shared table's tally for the same key, so the two must not be
-	//	conflated. Containers never reach this point (both recurse-and-return above): a container with an empty children list
+	//	element here), and the census below has to account for every occurrence of the per-leaf warning's key, so the two must not
+	//	be conflated. Containers never reach this point (both recurse-and-return above): a container with an empty children list
 	//	recursed zero times, as in R4. Particle emitters (MT_PARTICLE_EFFECT) are not gated out - a one-shot effect is legitimately
 	//	empty at collect time because its particles spawn later, while one that never draws is invisible content, and only the type
 	//	histogram below separates those populations.
@@ -3386,9 +3386,9 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 	//	Two bounded lines, one sink: the per-leaf warning is budgeted at 8 through the shared report table (r5_report_once, keyed by
 	//	the message), so a level transition re-arms it rather than a private static that fills during the loading screen and goes
 	//	permanently silent; the census line carries the WHOLE population - both reasons plus the type histogram, cumulative since
-	//	level load - at one line per 10 s window, and only while that population is still growing. The two reason counters SUM to
-	//	the tally r5_report_dump prints for the same key, so every occurrence past the 8-line print budget stays attributable by
-	//	reason and visual type.
+	//	level load - at one line per 10 s window, and only while that population is still growing. The shared table keeps counting
+	//	past its 8-line print budget but never prints the count, so these counters are what keeps every occurrence past the budget
+	//	attributable by reason and visual type.
 	//
 	//	A leaf whose only element is a drawable distortion one (E[4], see r5_drawable_distort_element) is not part of this
 	//	population either: it has no colour element by design, is filed into the distort pass at classification
@@ -4050,11 +4050,11 @@ void CRender::Render()
 					Target->ssfx_sss_clear();
 				}
 
-				//	R__vkdebug_ssfx_mask bit 16: producer skip; the consumer
-				//	side (accum's sss_id upload) is zeroed by the SAME bit in
-				//	r5_ssfxsssext_slot_of, so no stale mask is ever applied.
-				//	The else-arm's clear keeps running: a skipped producer
-				//	whites the mask out exactly like quality.w dropping to 0.
+				//	The extended-SSS producer runs only while quality.w > 0;
+				//	the consumer side (accum's sss_id upload) is cut off by the
+				//	SAME condition in r5_ssfxsssext_slot_of, so no stale mask is
+				//	ever applied. The else-arm's clear whites the mask out on
+				//	the frame quality.w drops to 0.
 				if (ps_ssfx_sss_quality.w > 0.f)
 				{
 					Target->phase_ssfx_sss_ext();
@@ -4244,9 +4244,8 @@ void CRender::Render()
 					ao_drawn = Target->phase_ssfx_ao();
 					ssfx_prevpos_required = ao_drawn || ssfx_prevpos_required;
 				}
-				//	R__vkdebug_ssfx_mask bit 2 (IL) skips the IL stage. Its result
-				//	IS consumed: the combine binds rt_ssfx_temp2 as ssfx_il, so the
-				//	bit is visible.
+				//	The IL stage's result is consumed by the combine, which binds
+				//	rt_ssfx_temp2 as ssfx_il.
 				if (RImplementation.o.ssfx_il && ps_ssfx_il.y > 0.f)
 				{
 					il_drawn = Target->phase_ssfx_il();
@@ -4300,12 +4299,9 @@ void CRender::Render()
 			R5_PHASE(R5P_ssfx_ssr);
 			if (!r__vkdebug_gbuffer)
 				Target->ssfx_generic_temp_update();
-			//	R__vkdebug_ssfx_mask bit 1: skip SSR entirely - its combine
-			//	writes rt_scene in place, so skipping simply leaves the un-
-			//	reflected composite; intermediates (rt_ssfx_temp*) have no
-			//	other consumer this frame. PRIME suspect for the full-frame
-			//	smear + reflective-wall report (SSR first ran the same build
-			//	both symptoms appeared).
+			//	SSR's combine writes rt_scene in place, so skipping it simply
+			//	leaves the un-reflected composite; intermediates
+			//	(rt_ssfx_temp*) have no other consumer this frame.
 			if (RImplementation.o.ssfx_ssr && !Device.m_SecondViewport.IsSVPFrame() && !r__vkdebug_gbuffer)
 			{
 				ssfx_prevpos_required = true;
@@ -4934,8 +4930,8 @@ void CRender::Render()
 			    float(double(s_edge[0]) * k), float(double(s_edge[1]) * k),
 			    float(double(s_edge[2]) * k), float(double(s_edge[3]) * k),
 			    s_census_frames);
-			//	The scene-begin cost split. vk_stats' "scene begin" PassCost
-			//	bracket (vkRenderTarget.h/.cpp) spans from
+			//	The scene-begin cost split. The "scene begin" render scope
+			//	spans from
 			//	RenderScopeVK.ClearColorSlotsNextOpen("scene begin",...) in
 			//	CRenderTarget::phase_scene_begin (r5_rendertarget.cpp) to the
 			//	next scope switch, which is phase_wallmarks' r5_set_single_RT
@@ -4945,8 +4941,8 @@ void CRender::Render()
 			//	(render_scene_static's residual) + walk + admit + sort + draw
 			//	(render_scene_static's four sub-phases) + fluid (the
 			//	volumetricfog update loop between flat and dynamic) + dyn +
-			//	partG + hud + lods + details. Any gap between SUM and vk_stats'
-			//	own "scene begin" cpu figure is the loop housekeeping the
+			//	partG + hud + lods + details. Any gap between SUM and the
+			//	scope's real CPU time is the loop housekeeping the
 			//	ScopedStepTick guards do not cover (render_scene_static's own
 			//	comment) plus whatever CRenderTarget::phase_scene_begin does
 			//	outside its own R5_PHASE bracket - report it, do not absorb it.
@@ -4967,7 +4963,7 @@ void CRender::Render()
 					ms_fluid + ms_dyn + ms_partg + ms_hud + ms_lods + ms_details;
 				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK scene begin: sceneBg %.2f flat* %.2f walk %.2f admit %.2f "
 				    "sort %.2f draw %.2f fluid %.2f dyn %.2f partG %.2f hud %.2f lods %.2f details %.2f | "
-				    "SUM %.2f ms/frame (compare to vk_stats 'scene begin' cpu) | walk tested %u/frame, admitted %u/frame | sky-mv drew %u | %u frames",
+				    "SUM %.2f ms/frame | walk tested %u/frame, admitted %u/frame | sky-mv drew %u | %u frames",
 				    ms_scene_begin, ms_flat, ms_walk, ms_admit, ms_sort, ms_draw, ms_fluid, ms_dyn,
 				    ms_partg, ms_hud, ms_lods, ms_details, sum,
 				    u32(g_r5_scenebegin_visuals / s_census_frames), u32(g_r5_scenebegin_admitted / s_census_frames),

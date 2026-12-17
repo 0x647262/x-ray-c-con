@@ -1,9 +1,10 @@
 // vkLog.cpp : see vkLog.h. Every Vulkan-owned log record goes through
 // RendererLog (xrCore/log.h), the one renderer-wide entry point; this file
-// holds no formatter of its own, never opens, closes, flushes or writes the
-// *-r5-*.log sink, and never retains state across calls - admission is
-// re-checked on every call because it can change between two VkLog
-// invocations on different threads.
+// holds no formatter of its own and never opens, closes, flushes or writes the
+// *-r5-*.log sink. The only state it keeps is the report-dedupe tables below
+// (r5_report_once / r5_slot_once); log admission itself is re-checked on every
+// call because it can change between two VkLog invocations on different
+// threads.
 
 #include "stdafx.h"
 #include "vkLog.h"

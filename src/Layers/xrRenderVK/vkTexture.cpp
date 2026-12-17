@@ -201,22 +201,6 @@ static u64 r5_estimated_image_bytes(VkFormat format, u32 width, u32 height, u32 
 static std::atomic<u32> s_demoted_images{0};
 static std::atomic<u64> s_demoted_image_bytes{0};
 
-// Both-placements-refused diagnostics, split by WHICH placement's VkResult:
-// device-local (`res`, above the host fallback) is the call
-// VK_EXT_pageable_device_local_memory is supposed to rescue and the one an
-// r__vk_pressure_skip=0 experiment actually needs to read - whether it
-// returns VK_ERROR_OUT_OF_DEVICE_MEMORY or something else is the entire
-// question being asked. Host (`host_res`) is expected-and-uninformative:
-// an OPTIMAL-tiling image usually exposes no host-visible memory type at
-// all, so its failure says nothing about capacity on its own. Kept
-// file-local (not on VK_HW) because this file owns both call sites that
-// produce them. VK_HW::texture_alloc_failures (vkHW.h) counts the EVENTS;
-// these two carry the two VkResults that event produced. The device-side
-// one is the diagnostically important half - a host-placement refusal is
-// expected for optimal-tiled images and says nothing about capacity.
-static std::atomic<LONG> s_texture_alloc_last_device_result{0};
-static std::atomic<LONG> s_texture_alloc_last_host_result{0};
-
 // Relative priority for VK_EXT_memory_priority (VmaAllocationCreateInfo::
 // priority - vk_mem_alloc.h says it "is used only when
 // VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT flag was used ... and this
@@ -227,10 +211,6 @@ static std::atomic<LONG> s_texture_alloc_last_host_result{0};
 // dedicated path). A SHARED block's own fixed priority - always 0.5, set
 // once at pool creation - is what every non-dedicated
 // suballocation actually gets, regardless of what is written here.
-//
-// See VK_TextureRegistry::StatsByFormat for the live dedicated/shared
-// census this drives (one line, guarded on HWVK.ext_memory_priority, at
-// that function's own existing "vk_stats" cadence).
 //
 // TIERS (float, and why):
 //  - Streamed (0.5, VMA's own default): ordinary demand-streamed scene
@@ -305,9 +285,8 @@ static void r5_name_image(VkImage image, VkImageView view, LPCSTR debug_name)
 
 static VkResult r5_create_image(const VkImageCreateInfo& ici, LPCSTR debug_name,
     VkImage* image, VmaAllocation* alloc,
-    VK_TextureRegistry::ETexturePriority tier, BOOL& out_dedicated)
+    VK_TextureRegistry::ETexturePriority tier)
 {
-    out_dedicated = FALSE;
 	if (image)
 		*image = VK_NULL_HANDLE;
 	if (alloc)
@@ -374,10 +353,7 @@ static VkResult r5_create_image(const VkImageCreateInfo& ici, LPCSTR debug_name,
 		aci.flags |= VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
 	VkResult res = vmaCreateImage(HWVK.vma_allocator, &ici, &aci, image, alloc, nullptr);
 	if (VK_SUCCESS == res)
-	{
-		out_dedicated = prefer_dedicated;
 		return res;
-	}
 
 	// A forced dedicated allocation bypasses VMA's shared-block fallback.
 	// Retry device-local suballocation before interpreting the failure as
@@ -396,8 +372,7 @@ static VkResult r5_create_image(const VkImageCreateInfo& ici, LPCSTR debug_name,
 	const VkResult host_res = vmaCreateImage(HWVK.vma_allocator, &ici, &host, image, alloc, &ai);
 	if (VK_SUCCESS != host_res)
 	{
-		//	Both placements refused by the allocator. Counted separately from
-		//	hard_failures (see vkHW.h) because this is the ONE failure mode
+		//	Both placements refused by the allocator: the ONE failure mode
 		//	that speaks to memory capacity rather than to a bad asset, and it
 		//	is what a r__vk_pressure_skip=0 run must be judged on. `res` (the
 		//	device-local attempt above) is the diagnostically important
@@ -405,11 +380,7 @@ static VkResult r5_create_image(const VkImageCreateInfo& ici, LPCSTR debug_name,
 		//	supposed to rescue, and OUT_OF_DEVICE_MEMORY there versus
 		//	anything else is the whole question that experiment asks.
 		//	`host_res` is expected-and-uninformative on its own (see the next
-		//	comment) but recorded too, so neither VkResult is a guess.
-		HWVK.texture_alloc_failures.fetch_add(1, std::memory_order_relaxed);
-		s_texture_alloc_last_device_result.store(LONG(res));
-		s_texture_alloc_last_host_result.store(LONG(host_res));
-
+		//	comment) but logged too, so neither VkResult is a guess.
 		//	Expected on desktop drivers: an OPTIMAL-tiling image usually
 		//	reports only DEVICE_LOCAL types in memoryTypeBits, so there is no
 		//	host type to fall back to and the image is simply lost. The
@@ -419,7 +390,7 @@ static VkResult r5_create_image(const VkImageCreateInfo& ici, LPCSTR debug_name,
 		//	Logged once with the evidence, because it is the reason the
 		//	pressure policy in HeapPressureSkip has to prevent the situation
 		//	rather than recover from it. That premise is now suspect: see
-		//	r__vk_pressure_skip and VK_HW::texture_alloc_failures.
+		//	r__vk_pressure_skip.
 		//	Interlocked, not a plain static bool: r5_create_image runs on the
 		//	textures_load_tasks workers, several at once, so a bare flag can
 		//	let two threads both pass the test and double-log - or interleave
@@ -461,17 +432,6 @@ void VK_TextureRegistry::DemotedStats(u32& images, u64& bytes) const
 {
 	images = s_demoted_images;
 	bytes = s_demoted_image_bytes;
-}
-
-// The device/host VkResult split for the last both-placements-refused
-// event - see s_texture_alloc_last_device_result's own comment above
-// r5_create_image for why the device one is the diagnostically important
-// half. 0 = VK_SUCCESS = none recorded, same convention as
-// VK_HW::texture_alloc_last_result.
-void VK_TextureRegistry::AllocFailureStats(LONG& last_device_result, LONG& last_host_result) const
-{
-	last_device_result = s_texture_alloc_last_device_result;
-	last_host_result = s_texture_alloc_last_host_result;
 }
 
 //	One colour-aspect image barrier, single layer by default, mips
@@ -624,8 +584,7 @@ BOOL VK_TextureRegistry::CreateStorageFallback(LPCSTR debug_name, VkImageType ty
 	if (cube)
 		ici.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
 
-	BOOL dedicated = FALSE;
-	if (VK_SUCCESS != r5_create_image(ici, debug_name, &out_image, &out_alloc, VK_TextureRegistry::ETexturePriority::Critical, dedicated))
+	if (VK_SUCCESS != r5_create_image(ici, debug_name, &out_image, &out_alloc, VK_TextureRegistry::ETexturePriority::Critical))
 	{
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK textures: vmaCreateImage failed for '%s' (storage fallback)", debug_name);
 		return FALSE;
@@ -758,14 +717,11 @@ VkImage VK_TextureRegistry::Create2D(LPCSTR debug_name, u32 width, u32 height, V
 	ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
 	const ETexturePriority tier = r5_create2d_tier(debug_name);
-	BOOL dedicated = FALSE;
-	if (VK_SUCCESS != r5_create_image(ici, debug_name, &rec.image, &rec.alloc, tier, dedicated))
+	if (VK_SUCCESS != r5_create_image(ici, debug_name, &rec.image, &rec.alloc, tier))
 	{
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK textures: vmaCreateImage failed for '%s' (%ux%u)", debug_name, width, height);
 		return VK_NULL_HANDLE;
 	}
-	rec.is_dedicated = dedicated;
-	rec.priority_tier = tier;
 
 	VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
 	vci.image = rec.image;
@@ -927,16 +883,13 @@ VkImage VK_TextureRegistry::Create(LPCSTR debug_name, const Desc& desc, const vo
 	if (desc.cube)
 		ici.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
 
-	BOOL dedicated = FALSE;
-	if (VK_SUCCESS != r5_create_image(ici, debug_name, &rec.image, &rec.alloc, priority_tier, dedicated))
+	if (VK_SUCCESS != r5_create_image(ici, debug_name, &rec.image, &rec.alloc, priority_tier))
 	{
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		    "VK textures: vmaCreateImage failed for '%s' (%ux%u x%u)",
 		    debug_name, desc.width, desc.height, desc.layers);
 		return VK_NULL_HANDLE;
 	}
-	rec.is_dedicated = dedicated;
-	rec.priority_tier = priority_tier;
 
 	VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
 	vci.image = rec.image;
@@ -2394,235 +2347,6 @@ VK_TextureRegistry::MemorySnapshot VK_TextureRegistry::SnapshotMemory()
 	return snap;
 }
 
-// Classifies a live record's VkFormat into VK_TextureRegistry::EFormatBucket
-// for the "VK textures:" census line (StatsByFormat below). Mirrors
-// r5_dxgi_to_vk/r5_ddspf_to_vk's format set exactly - every format either of
-// those can hand CreateFromDDS lands in a named bucket, not FormatOther.
-static VK_TextureRegistry::EFormatBucket r5_format_bucket(VkFormat fmt)
-{
-	switch (fmt)
-	{
-	case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
-	case VK_FORMAT_BC1_RGBA_SRGB_BLOCK: return VK_TextureRegistry::FormatBC1;
-	case VK_FORMAT_BC2_UNORM_BLOCK:
-	case VK_FORMAT_BC2_SRGB_BLOCK: return VK_TextureRegistry::FormatBC2;
-	case VK_FORMAT_BC3_UNORM_BLOCK:
-	case VK_FORMAT_BC3_SRGB_BLOCK: return VK_TextureRegistry::FormatBC3;
-	case VK_FORMAT_BC4_UNORM_BLOCK:
-	case VK_FORMAT_BC4_SNORM_BLOCK: return VK_TextureRegistry::FormatBC4;
-	case VK_FORMAT_BC5_UNORM_BLOCK:
-	case VK_FORMAT_BC5_SNORM_BLOCK: return VK_TextureRegistry::FormatBC5;
-	case VK_FORMAT_BC6H_UFLOAT_BLOCK:
-	case VK_FORMAT_BC6H_SFLOAT_BLOCK: return VK_TextureRegistry::FormatBC6H;
-	case VK_FORMAT_BC7_UNORM_BLOCK:
-	case VK_FORMAT_BC7_SRGB_BLOCK: return VK_TextureRegistry::FormatBC7;
-	case VK_FORMAT_R8G8B8A8_UNORM:
-	case VK_FORMAT_R8G8B8A8_SRGB:
-	case VK_FORMAT_R8G8B8A8_SNORM:
-	case VK_FORMAT_B8G8R8A8_UNORM:
-	case VK_FORMAT_B8G8R8A8_SRGB:
-	case VK_FORMAT_A2B10G10R10_UNORM_PACK32: return VK_TextureRegistry::FormatRGBA8;
-	case VK_FORMAT_R16G16B16A16_UNORM:
-	case VK_FORMAT_R16G16B16A16_SNORM:
-	case VK_FORMAT_R16G16B16A16_SFLOAT:
-	case VK_FORMAT_R32G32B32A32_SFLOAT:
-	case VK_FORMAT_R16_SFLOAT:
-	case VK_FORMAT_R16G16_SFLOAT:
-	case VK_FORMAT_R32_SFLOAT:
-	case VK_FORMAT_R32G32_SFLOAT:
-	case VK_FORMAT_B10G11R11_UFLOAT_PACK32: return VK_TextureRegistry::FormatHDR;
-	case VK_FORMAT_R8_UNORM:
-	case VK_FORMAT_R8G8_UNORM:
-	case VK_FORMAT_R8G8_SNORM:
-	case VK_FORMAT_R16_UNORM:
-	case VK_FORMAT_R16G16_UNORM: return VK_TextureRegistry::FormatChannel;
-	default: return VK_TextureRegistry::FormatOther;
-	}
-}
-
-void VK_TextureRegistry::StatsByFormat(u64 out_bytes[FormatBucketCount], u32 out_images[FormatBucketCount])
-{
-	for (u32 i = 0; i < FormatBucketCount; ++i)
-	{
-		out_bytes[i] = 0;
-		out_images[i] = 0;
-	}
-
-	// Priority-tier tally, folded into this same registry walk instead of a
-	// second pass: [tier][dedicated?1:0]. See r5_priority_for_tier (above
-	// r5_create_image) for what "dedicated" means here and why it is the
-	// whole story - a shared-block image's priority is silently ignored.
-	u32 tier_counts[4][2] = {};
-	// Same [tier][dedicated?1:0] shape as tier_counts, bytes instead of
-	// images - folded onto the identical walk below (RecordBytes is already
-	// computed per record for out_bytes), so this adds no second pass. Backs
-	// the "VK vram priority:" line's MB figures and the dedicated/shared
-	// totals, which tier_counts alone cannot answer.
-	u64 tier_bytes[4][2] = {};
-
-	// The summary is copied out under m_guard (out_bytes/out_images/tier_*
-	// are plain locals/out-params); the guard is released BEFORE either
-	// RendererLog below, so the registry mutex is never held across logging.
-	{
-		xrCriticalSectionGuard guard(m_guard);
-		for (const auto& kv : m_records)
-		{
-			const Record& r = kv.second;
-			const EFormatBucket bucket = r5_format_bucket(r.format);
-			const u64 img_bytes = RecordBytes(r);
-			out_bytes[bucket] += img_bytes;
-			++out_images[bucket];
-			++tier_counts[size_t(r.priority_tier)][r.is_dedicated ? 1 : 0];
-			tier_bytes[size_t(r.priority_tier)][r.is_dedicated ? 1 : 0] += img_bytes;
-		}
-	}
-
-	// Guarded on the extension: without it, this whole registry never
-	// forces a Critical allocation dedicated either (see prefer_dedicated,
-	// r5_create_image), so the split below would only ever read "all
-	// shared" - not wrong, but not worth a new log line on a driver this
-	// feature does nothing on. This is the ONE place this file reports the
-	// distribution: a live census at StatsByFormat's own existing
-	// "vk_stats"/once-per-window-close cadence (vkDraw.cpp), never a
-	// per-image log.
-	if (HWVK.ext_memory_priority)
-		RendererLog(ELogCategory::Memory, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-		    "VK textures: priority tiers, live dedicated/shared (only dedicated reaches the driver, "
-		    "vk_mem_alloc.h:1348) - streamed %u/%u, pressure-recovered %u/%u, utility %u/%u, "
-		    "critical %u/%u (+3 CreateStorageFallback singletons, requested dedicated, untracked here)",
-		    tier_counts[0][1], tier_counts[0][0], tier_counts[1][1], tier_counts[1][0],
-		    tier_counts[2][1], tier_counts[2][0], tier_counts[3][1], tier_counts[3][0]);
-
-	// Tier differentiation only ever reaches the driver for dedicated
-	// allocations (r5_priority_for_tier / r5_create_image above; VMA
-	// ignores aci.priority on a shared-block suballocation - vk_mem_alloc.h
-	// :1348, same citation as the census line above). The dedicated/shared
-	// MB split this line adds quantifies how much of the working set the
-	// driver can actually discriminate; same guard, same cadence, no
-	// second registry walk - the byte tally above rides the walk that was
-	// already running for out_bytes/out_images/tier_counts.
-	//
-	// MainAndDedicated (unlike the counts-only line above, left at its
-	// existing DedicatedOnly idiom).
-	if (HWVK.ext_memory_priority)
-	{
-		u32 dedicated_images = 0, shared_images = 0;
-		u64 dedicated_bytes = 0, shared_bytes = 0;
-		for (u32 t = 0; t < 4; ++t)
-		{
-			dedicated_images += tier_counts[t][1];
-			shared_images += tier_counts[t][0];
-			dedicated_bytes += tier_bytes[t][1];
-			shared_bytes += tier_bytes[t][0];
-		}
-		RendererLog(ELogCategory::Memory, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
-		    "VK vram priority: dedicated images=%u mb=%llu | shared images=%u mb=%llu | "
-		    "tier streamed dedicated=%u/%lluMB shared=%u/%lluMB | "
-		    "tier pressure-recovered dedicated=%u/%lluMB shared=%u/%lluMB | "
-		    "tier utility dedicated=%u/%lluMB shared=%u/%lluMB | "
-		    "tier critical dedicated=%u/%lluMB shared=%u/%lluMB",
-		    dedicated_images, (unsigned long long)(dedicated_bytes / (1024 * 1024)),
-		    shared_images, (unsigned long long)(shared_bytes / (1024 * 1024)),
-		    tier_counts[0][1], (unsigned long long)(tier_bytes[0][1] / (1024 * 1024)),
-		    tier_counts[0][0], (unsigned long long)(tier_bytes[0][0] / (1024 * 1024)),
-		    tier_counts[1][1], (unsigned long long)(tier_bytes[1][1] / (1024 * 1024)),
-		    tier_counts[1][0], (unsigned long long)(tier_bytes[1][0] / (1024 * 1024)),
-		    tier_counts[2][1], (unsigned long long)(tier_bytes[2][1] / (1024 * 1024)),
-		    tier_counts[2][0], (unsigned long long)(tier_bytes[2][0] / (1024 * 1024)),
-		    tier_counts[3][1], (unsigned long long)(tier_bytes[3][1] / (1024 * 1024)),
-		    tier_counts[3][0], (unsigned long long)(tier_bytes[3][0] / (1024 * 1024)));
-	}
-}
-
-// One-shot per-image dump - see the declaration (vkTexture.h) for the full
-// contract. Walks the SAME m_records StatsByFormat above walks, and prices
-// every image with RecordBytes - the identical static helper StatsByFormat
-// itself also calls (one shared per-mip formula, so the two cannot drift
-// apart). One executable formula backs both the "VK
-// textures:" census sums and every per-image line and subtotal below, so
-// they cannot disagree by construction.
-void VK_TextureRegistry::DumpByFormat(u32 bucket_mask)
-{
-	struct DumpRow
-	{
-		EFormatBucket bucket;
-		shared_str name;
-		u32 width, height, mips, layers;
-		u64 bytes;
-		ETexturePriority priority_tier;
-		BOOL is_dedicated;
-	};
-
-	xr_vector<DumpRow> rows;
-	u64 bucket_subtotal_bytes[FormatBucketCount] = {};
-	u32 bucket_subtotal_images[FormatBucketCount] = {};
-
-	{
-		xrCriticalSectionGuard guard(m_guard);
-		// ONE-SHOT: reserve() to the live record count so this vector never
-		// reallocates mid-fill - see the declaration's comment for why that
-		// allocation is only acceptable here, never on a draw/tick path.
-		rows.reserve(m_records.size());
-		for (const auto& kv : m_records)
-		{
-			const Record& r = kv.second;
-			const EFormatBucket bucket = r5_format_bucket(r.format);
-			const u64 bytes = RecordBytes(r);
-			// Subtotals sum the FULL walk regardless of bucket_mask - only
-			// the per-image rows below are filtered, so these always
-			// reconcile to StatsByFormat's own out_bytes/out_images.
-			bucket_subtotal_bytes[bucket] += bytes;
-			++bucket_subtotal_images[bucket];
-			if (0 == (bucket_mask & (1u << u32(bucket))))
-				continue;
-			DumpRow row;
-			row.bucket = bucket;
-			row.name = r.name;
-			row.width = r.width;
-			row.height = r.height;
-			row.mips = r.mips;
-			row.layers = r.layers;
-			row.bytes = bytes;
-			row.priority_tier = r.priority_tier;
-			row.is_dedicated = r.is_dedicated;
-			rows.push_back(row);
-		}
-	}
-
-	// Sorted DESCENDING by bytes so a truncated (line-capped) read of this
-	// dump - none is imposed here, but the dedicated sink already caps the
-	// whole log at ~35k lines - always keeps the largest offenders and
-	// drops the smallest first, never the reverse. See the declaration.
-	std::sort(rows.begin(), rows.end(),
-	    [](const DumpRow& a, const DumpRow& b) { return a.bytes > b.bytes; });
-
-	static const char* const k_bucket_names[FormatBucketCount] = {
-		"BC1", "BC2", "BC3", "BC4", "BC5", "BC6H", "BC7", "RGBA8", "HDR16/32", "ch1-2", "other"
-	};
-	static const char* const k_tier_names[4] = {"streamed", "pressure-recovered", "utility", "critical"};
-
-	const u32 n = u32(rows.size());
-	for (u32 i = 0; i < n; ++i)
-	{
-		const DumpRow& row = rows[i];
-		const size_t tier = size_t(row.priority_tier) < 4 ? size_t(row.priority_tier) : size_t(0);
-		RendererLog(ELogCategory::Memory, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-		    "VK texture census #%u/%u: %s | '%s' | %ux%u | %u mips | %u layers | %llu B | %s | %s",
-		    i + 1, n, k_bucket_names[row.bucket], row.name.c_str(), row.width, row.height,
-		    row.mips, row.layers, (unsigned long long)row.bytes,
-		    k_tier_names[tier], row.is_dedicated ? "dedicated" : "shared");
-	}
-
-	// Per-bucket subtotals: an operator diffs these MB figures directly
-	// against the "VK textures:" census line (vkDraw.cpp) with no
-	// arithmetic - both sum the exact same m_records with RecordBytes.
-	for (u32 b = 0; b < FormatBucketCount; ++b)
-		RendererLog(ELogCategory::Memory, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-		    "VK texture census subtotal: %s %u/%llu MB",
-		    k_bucket_names[b], bucket_subtotal_images[b],
-		    (unsigned long long)(bucket_subtotal_bytes[b] / (1024 * 1024)));
-}
-
 VkImageView VK_TextureRegistry::FallbackViewFor(u16 vk_dim) const
 {
 	//	No 3D stand-in: nothing in the r3 corpus declares a Texture3D that a
@@ -3248,8 +2972,7 @@ VkImage VK_TextureRegistry::DemoteMips(VkImage old_image, u32 drop_mips, LPCSTR 
 	ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
 	ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
-	BOOL dedicated = FALSE;
-	if (VK_SUCCESS != r5_create_image(ici, debug_name, &rec.image, &rec.alloc, VK_TextureRegistry::ETexturePriority::PressureRecovered, dedicated))
+	if (VK_SUCCESS != r5_create_image(ici, debug_name, &rec.image, &rec.alloc, VK_TextureRegistry::ETexturePriority::PressureRecovered))
 	{
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		    "VK residency: vmaCreateImage failed for '%s' demote candidate (%ux%u, %u mips)",
@@ -3257,8 +2980,6 @@ VkImage VK_TextureRegistry::DemoteMips(VkImage old_image, u32 drop_mips, LPCSTR 
 		Release(old_image);
 		return VK_NULL_HANDLE;
 	}
-	rec.is_dedicated = dedicated;
-	rec.priority_tier = VK_TextureRegistry::ETexturePriority::PressureRecovered;
 
 	VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
 	vci.image = rec.image;

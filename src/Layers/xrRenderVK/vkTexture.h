@@ -308,7 +308,7 @@ public:
 
 	// Residency controller support (vkResidency.cpp): the AUTHORITATIVE
 	// current byte size of one resident image, the SAME per-mip formula
-	// Stats()/StatsByFormat() sum - NEVER CTexture::flags.MemoryUsage,
+	// Stats() sums - NEVER CTexture::flags.MemoryUsage,
 	// whose 27-bit bitfield silently truncates any image at/above 128 MiB
 	// (the masking Load() itself applies, vkSH_Texture.cpp). 0 if `image`
 	// is unknown/already retired.
@@ -425,94 +425,9 @@ public:
 	};
 	MemorySnapshot SnapshotMemory();
 
-	// Fixed classification for the per-format byte census ("VK textures:"
-	// stanza line, vkDraw.cpp VkStatsFormat) - append-only, indices are
-	// published in the log, so reordering existing entries would silently
-	// swap what an operator reads as BC1 for BC2 mid-investigation.
-	enum EFormatBucket
-	{
-		FormatBC1 = 0,
-		FormatBC2,      // DXT2/DXT3
-		FormatBC3,      // DXT4/DXT5
-		FormatBC4,      // ATI1
-		FormatBC5,      // ATI2
-		FormatBC6H,
-		FormatBC7,
-		FormatRGBA8,    // R8G8B8A8 / B8G8R8A8, UNORM or SRGB
-		FormatHDR,      // R16G16B16A16_SFLOAT, R32G32B32A32_SFLOAT
-		FormatChannel,  // R8_UNORM, R8G8_UNORM, R16_UNORM (alpha/luminance/height)
-		FormatOther,    // anything CreateFromDDS can still produce that the
-		                // above misses (video frames, storage volumes, ...)
-		FormatBucketCount
-	};
-
-	// Per-bucket live resident bytes/image counts, same record set and the
-	// same per-mip formula Stats() above uses - out_bytes sums to exactly
-	// the `bytes` Stats() reports. For the memory census only (vk_stats
-	// memory section follow-up group 2); never called from a draw path.
-	void StatsByFormat(u64 out_bytes[FormatBucketCount], u32 out_images[FormatBucketCount]);
-
-	// Default bucket selection for DumpByFormat below: the WHOLE population.
-	//
-	// This started as RGBA8|BC7 - the two buckets whose bytes/image average
-	// looked anomalous - and that narrow dump answered its question: those
-	// populations are dominated by genuinely uncompressed shipped content
-	// (4096x4096 1-mip UI and weapon atlases, 6-layer sky cubemaps), not by
-	// a renderer-side format mistake.
-	//
-	// The question it could NOT answer is the one that matters for the
-	// budget: how many bytes are held by images residency can never reclaim,
-	// because they have no mip chain to drop or carry multiple layers. That
-	// figure has to be summed over EVERY bucket - a 1-mip or multi-layer BC1
-	// or BC3 image is exactly as unreclaimable as an RGBA8 one, and the
-	// narrow mask left all of them unmeasured. So the default is now every
-	// bucket, and the per-bucket subtotals already summed the full
-	// population regardless of this mask, so they are unaffected.
-	//
-	// Cost: one log line per live image, once per session. That is ~8k lines
-	// in a dedicated log that already carries far more, and it buys a
-	// complete per-asset attribution of texture memory. Narrow it again by
-	// AND-ing specific (1u << FormatX) bits here - never hardcode a bucket
-	// index at a call site.
-	enum { DumpDefaultMask = (1u << FormatBucketCount) - 1u };
-
-	// One-shot per-IMAGE dump of StatsByFormat's own population: one "VK
-	// texture census #i/n: ..." RendererLog/DedicatedOnly line per LIVE record
-	// whose bucket bit is set in `bucket_mask` (bit N == EFormatBucket N),
-	// naming the asset StatsByFormat can only sum. Per-image fields, fixed
-	// order: bucket label, asset name, WxH, mip count, layer count, this
-	// image's resident bytes, priority tier, dedicated-or-shared. Bytes
-	// use RecordBytes - the EXACT same per-mip formula StatsByFormat sums,
-	// via the same static helper - and the trailing per-bucket subtotal
-	// lines sum the FULL population regardless of `bucket_mask`, so they
-	// reconcile to the "VK textures:" census line's own MB figures with no
-	// arithmetic required of the operator.
-	//
-	// Sorted DESCENDING by bytes before emission: the dedicated log is
-	// already capped at ~35k lines session-wide, and if a line cap is ever
-	// added to this dump specifically, a truncated descending list still
-	// names the worst offenders - an unordered or ascending one would
-	// truncate away exactly the images an operator came here for. No cap
-	// is imposed here; the full population is a one-shot cost, paid once
-	// per session, never per frame.
-	//
-	// ONE-SHOT DIAGNOSTIC: builds a temporary xr_vector reserve()'d to the
-	// live record count in order to sort it. This allocation is acceptable
-	// ONLY because the call site (vkDraw.cpp) fires this at most once per
-	// session, well after load has settled - see that call site's own
-	// comment. NEVER call this from a per-frame or per-draw path.
-	void DumpByFormat(u32 bucket_mask = DumpDefaultMask);
-
 	// images placed in system memory after the device heap filled (the
 	// WDDM-parity fallback in r5_create_image); for the budget dump
 	void DemotedStats(u32& images, u64& bytes) const;
-	// Device-local vs host-placement VkResult for the last both-refused
-	// event this file recorded (see r5_create_image, vkTexture.cpp) -
-	// VK_HW::texture_alloc_failures/texture_alloc_last_result (vkHW.h)
-	// count the event and its host-side result; this adds the missing
-	// device-side half without touching that struct. 0 = VK_SUCCESS = none
-	// recorded.
-	void AllocFailureStats(LONG& last_device_result, LONG& last_host_result) const;
 
 	// --- video textures ----------------------------------------------------
 	// A video frame is decoded by the CPU every frame, which D3D does by
@@ -570,19 +485,6 @@ private:
 		u32 depth = 1;
 		u32 refs = 1;
 		BOOL is_residency_candidate = FALSE;
-		// Set from r5_create_image's out_dedicated on every creation path
-		// (Create2D/Create/DemoteMips) that builds a Record -
-		// CreateStorageFallback's stand-ins never go through m_records at
-		// all, so they have no Record to carry this. Read by the priority-
-		// distribution census (a shared-block allocation inherits its block's
-		// priority, so only a dedicated one carries its own tier's).
-		BOOL is_dedicated = FALSE;
-		// The tier r5_create_image priced this allocation at - StatsByFormat
-		// tallies live records by this field (+ is_dedicated) for the one
-		// priority-distribution census line. CreateStorageFallback's
-		// stand-ins are Critical but, like is_dedicated above, never reach
-		// here (no Record).
-		ETexturePriority priority_tier = ETexturePriority::Streamed;
 		// Load-time provenance of this image's bytes - contract on
 		// ESourceProvenance's own declaration above. Only the loader's
 		// resolver ever promotes it past Unknown.

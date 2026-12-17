@@ -2481,8 +2481,8 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 				const VkDescriptorSet set0 = FrameLoopVK.AllocSet0(*pso.set0);
 				if (VK_NULL_HANDLE == set0)
 				{
-					//	AllocSet0 already logged and counted it (set0_alloc_failures,
-					//	hard failure). Exhaustion of a pool never reaches here - it
+					//	AllocSet0 already logged it and noted a hard failure.
+					//	Exhaustion of a pool never reaches here - it
 					//	grows a new one - so this is a genuine driver failure.
 					r5_report_gap("per-draw fallback descriptor set unavailable - draw skipped");
 					return FALSE;

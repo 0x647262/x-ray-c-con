@@ -188,14 +188,16 @@ static class cl_LOD : public R_constant_setup
 //	  r__vk_light_occq  async per-light occlusion queries (CRender::
 //	                    occq_*, CRenderTarget::phase_occq). 0 = off: no
 //	                    query issued, no state touched, one branch per frame.
-//	                    1 (default) = GATE: issue + harvest + census, and a
+//	                    1 (default) = GATE: issue + harvest, and a
 //	                    shadowed spot light / point face whose stored state says
 //	                    not visible skips its shadow render AND its accumulation
 //	                    (CRender::light_occq_visible). Volumetric, HUD and
 //	                    player-torch lights, lights with get_occq_mode() cleared,
 //	                    never-queried lights and SVP/scope frames are never gated.
-//	                    2 = measure only: issue + harvest + keep state; nothing
-//	                    is gated, what is rendered does not change.
+//	                    2 = issue + harvest + keep state; nothing is gated, so
+//	                    what is rendered does not change. Under -dxdebug the
+//	                    per-harvest 'VK light occq flip:' / 'VK occq probe:'
+//	                    lines are the only output.
 //	  r__vk_light_occq_hysteresis  consecutive Hidden results (1..8, default 4)
 //	                    before a face's stored verdict becomes not-visible.
 int r__vk_light_occq = 1;

@@ -45,7 +45,6 @@ BOOL VK_IndirectRing::Create()
 
 	cursor = 0;
 	slice_base = 0;
-	ring_peak_cmds = 0;
 	VkLog(ELogCategory::Descriptor, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
 	    "VK_IndirectRing: %llu KB per frame, coherent %d", slice_size / 1024, coherent);
 	return TRUE;
@@ -66,8 +65,6 @@ void VK_IndirectRing::Destroy()
 
 void VK_IndirectRing::OnFrameBegin(u32 frame_index)
 {
-	//	Capture the fill level BEFORE the reset: nothing else sees it.
-	ring_peak_cmds = u32(cursor / cmd_size);
 	cursor = 0;
 	slice_base = slice_size * (frame_index % R5_FRAMES_IN_FLIGHT);
 }

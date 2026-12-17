@@ -764,10 +764,10 @@ static R_constant_table g_ppgasmask_drops_table;
 static STextureList* g_ppgasmask_dudv_tex[2] = {nullptr, nullptr};
 static STextureList* g_ppgasmask_drops_tex[2] = {nullptr, nullptr};
 //	Content textures, R4's exact registry paths - loaded once, guarded, and
-//	NEVER torn down by r5_ppchain_shutdown/Destroy: the same permanent-asset
-//	idiom g_smaa_area/g_sunmask already use, since unlike the render targets
-//	above these do not depend on m_width/ m_height and a vid_restart gains
-//	nothing by reloading them.
+//	kept across Create() calls: unlike the render targets above these do not
+//	depend on m_width/ m_height, so a vid_restart gains nothing by reloading
+//	them. r5_ppchain_shutdown releases them, since a file static would
+//	otherwise outlive the device it was created against.
 static ref_texture g_mask_nm[10];
 static ref_texture g_mask_droplets;
 static ref_texture g_mask_noise;
@@ -792,8 +792,7 @@ static vkState* g_fakescope_state = nullptr;
 static R_constant_table g_fakescope_table;
 static STextureList* g_fakescope_tex[2] = {nullptr, nullptr};
 //	s_scope's registry alias. $user$ name, not a file asset -
-//	same lazy-create/never-explicitly-freed lifecycle as
-//	g_env0/g_env1/g_sunmask above (combine's own comment), because
+//	lazy-created and released by r5_ppchain_shutdown, because
 //	r2_RT_scopert has no R5 writer either. Create() allocates rt_ScopeRT under
 //	that name (R4's rt_fakescope), so the handle resolves to a real target
 //	holding whatever its initial transition left, as R4's own
@@ -1234,7 +1233,8 @@ BOOL CRenderTarget::ppgasmask_dudv_init()
 	//	binding, so that reflected slot falls to R5's own 1x1 transparent-
 	//	black stand-in (the same fallback rt_secondVP's absence leaves the
 	//	scope lens reading) - degrades that texture, not the stage. Present
-	//	files are loaded once (guarded) and never reloaded on a later Create().
+	//	files are loaded once (guarded) and kept across later Create() calls
+	//	until r5_ppchain_shutdown releases them with the device.
 	static LPCSTR nm_path[10] = {
 		"shaders\\gasmasks\\mask_nm_1", "shaders\\gasmasks\\mask_nm_2",
 		"shaders\\gasmasks\\mask_nm_3", "shaders\\gasmasks\\mask_nm_4",

@@ -466,7 +466,7 @@ int r__vk_residency_auto = 1;
 // Skin bone-block startup latches. r__vk_skin_bone_ubo feeds the R5_SKIN_BONE_UBO shader define,
 // so it is read at shader compile time and needs a restart to change. Default on: each
 // skeleton's palette is written once per frame into a ring slice that every draw of it
-// binds (bone-block ring traffic 6-8 MB/f -> 0.33 MB/f in a -vkdebug A/B). Set it to 0 in
+// binds (bone-block ring traffic 6-8 MB/f -> 0.33 MB/f in a -dxdebug A/B). Set it to 0 in
 // user.ltx to fall back to the per-draw push path, which keeps the SPIR-V byte-identical to
 // a build without the define. r__vk_skin_bone_cache is live (0 = per-draw shadow upload).
 int r__vk_skin_bone_ubo = 1;

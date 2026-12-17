@@ -32,11 +32,6 @@ public:
 	VkDeviceSize slice_base = 0; // start of the current frame's slice
 	BOOL coherent = FALSE;       // heap is HOST_COHERENT: no explicit flush needed
 
-	//	Commands the PREVIOUS frame wrote into its slice, captured in
-	//	OnFrameBegin before the cursor reset (the only moment the slice's real
-	//	fill level is visible).
-	u32 ring_peak_cmds = 0;
-
 	static constexpr VkDeviceSize cmd_size = sizeof(VkDrawIndexedIndirectCommand);   // 20: multiple of 4
 	static constexpr VkDeviceSize default_slice_size = 256 * 1024;
 
@@ -65,9 +60,6 @@ public:
 
 	// Commands written so far this frame.
 	u32 CmdsThisFrame() const { return u32(cursor / cmd_size); }
-
-	// Commands the previous frame wrote (high-water of that frame's slice).
-	u32 PeakCmds() const { return ring_peak_cmds; }
 
 	// One flush for the slice range this frame wrote, called from
 	// VK_FrameLoop::EndFrame right before vkEndCommandBuffer. No-op when

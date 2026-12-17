@@ -80,16 +80,12 @@ public:
 	VkDeviceSize spill_size = 0;
 	VkDeviceSize spill_cursor = 0;
 
-	// Never-reset run totals for the three drop/recovery counters above,
-	// which do reset every frame in OnFrameBegin, so a once-a-second
-	// heartbeat sampling them can miss one that happened and cleared between
-	// two samples. last_drop_pass names whichever pass most recently called
-	// NoteBudgetDrop, static storage (a string literal) so the pointer
-	// outlives the frame that set it.
+	// Never-reset run totals for the overflow/spill counters above, which do
+	// reset every frame in OnFrameBegin, so a once-a-second heartbeat
+	// sampling them can miss one that happened and cleared between two
+	// samples.
 	u32 overflows_total = 0;
 	u32 spills_total = 0;
-	u32 budget_drops_total = 0;
-	LPCSTR last_drop_pass = nullptr;
 
 	// True high-water, not a heartbeat point sample of `cursor`.
 	// frame_peak is last frame's cursor, captured in OnFrameBegin BEFORE the
@@ -106,11 +102,10 @@ public:
 	// growing every few frames", which frame_peak_max alone cannot.
 	u32 grows = 0;
 
-	// Bumps budget_drops (this frame) and budget_drops_total (this run),
-	// naming which renderer-side walk hit its budget. r5.cpp's five
-	// smap/rain/spot/flat budget breaks call this instead of incrementing
-	// budget_drops directly. `allowance`/`cursor_at_break` are accepted for the
-	// callers' benefit and not used.
+	// Bumps budget_drops (this frame) when a renderer-side walk hits its
+	// budget. r5.cpp's five smap/rain/spot/flat budget breaks call this
+	// instead of incrementing budget_drops directly. `pass`/`allowance`/
+	// `cursor_at_break` are accepted for the callers' benefit and not used.
 	void NoteBudgetDrop(LPCSTR pass, VkDeviceSize allowance = 0, VkDeviceSize cursor_at_break = 0);
 
 	//	One authority for the growth cap, shared by Grow and the frame-begin

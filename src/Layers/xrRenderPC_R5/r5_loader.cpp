@@ -1236,8 +1236,8 @@ void CRender::level_Load(IReader* fs)
 	//	one-shot draw gaps - reports per level, not per process.
 	r5_report_reset();
 	//	add_Dynamic's gap census rides the same window: its two reason counters
-	//	must keep summing to the tally r5_report_dump prints for that key, so
-	//	they reset with the table, never apart from it. The throttle deadline
+	//	must keep matching the occurrence count the table holds for that key,
+	//	so they reset with the table, never apart from it. The throttle deadline
 	//	goes with them - a deadline carried over from the previous level would
 	//	suppress the first census of this one for the whole period.
 	m_dyn_gap_no_shader = m_dyn_gap_no_element = 0;

@@ -430,7 +430,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 			{
 				static u32 reported = 0;
 				//	dxdebug MUST short-circuit first, same reason as
-				//	vkDraw.cpp's r5_report_sentinels: ++reported spends this
+				//	r5_report_gap (vkLog.cpp): ++reported spends this
 				//	topic's budget, so evaluating it while un-instrumented
 				//	would burn all 4 slots on ordinary play before a
 				//	-dxdebug run ever gets to see one.
@@ -772,7 +772,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 	//	pair per dump, three a frame - never one per batch, for the reason the
 	//	note at the top of the function gives.
 	//
-	//	Read this ONLY from a run without -dxvalidate. Validation cost is
+	//	Read this ONLY from a run without -dxgi-dbg. Validation cost is
 	//	per-command and this path issues a push-descriptor plus a draw per batch,
 	//	so the layers land almost entirely in here and would frame a validation
 	//	artefact as a draw-path defect.
@@ -793,7 +793,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 		//	own comment above this function). 'fill' is derived: total dump time
 		//	minus submit, i.e. everything else in the dump (element/pass bind,
 		//	per-instance transform+colour build, constant remaps). Read only from
-		//	a run without -dxvalidate - the validation layers tax every vkCmd
+		//	a run without -dxgi-dbg - the validation layers tax every vkCmd
 		//	call; -dxdebug alone does not void these figures.
 		{
 			const float submit_ms = float(double(s_probe_submit_ticks) * 1000.0 / double(CPU::qpc_freq ? CPU::qpc_freq : 1));

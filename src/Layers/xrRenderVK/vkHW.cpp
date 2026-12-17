@@ -4639,10 +4639,7 @@ VkDescriptorSet VK_FrameLoop::AllocSet0(const VK_Set0Layout& a)
 		VkDescriptorSet set = VK_NULL_HANDLE;
 		const VkResult res = vkAllocateDescriptorSets(HWVK.device, &ai, &set);
 		if (VK_SUCCESS == res)
-		{
-			++set0_allocs;
 			return set;
-		}
 		if (r5_set0_pool_exhausted(res))
 		{
 			ch.full = true;
@@ -4686,17 +4683,13 @@ VkDescriptorSet VK_FrameLoop::AllocSet0(const VK_Set0Layout& a)
 			ai.descriptorPool = pool;
 			res = vkAllocateDescriptorSets(HWVK.device, &ai, &set);
 			if (VK_SUCCESS == res)
-			{
-				++set0_allocs;
 				return set;
-			}
 			if (r5_set0_pool_exhausted(res))
 				f.set0_chunks.back().full = true; // a fresh pool this size cannot hold one set
 		}
 		fatal_result = res;
 	}
 
-	++set0_alloc_failures;
 	r5_note_hard_failure("VK set0: descriptor set allocation");
 	static std::atomic<bool> s_reported_set0_fail{false};
 	if (!s_reported_set0_fail.exchange(true, std::memory_order_relaxed))
@@ -5495,8 +5488,6 @@ VkImage VK_FrameLoop::ActiveColorImage()
 	//	is not sufficient after a failed EndFrame.
 	if (!m_frame_valid || VK_NULL_HANDLE == m_active_view)
 		return VK_NULL_HANDLE;
-	if (m_frame_open_pending)
-		++m_pending_reads; // read before the first open: the image holds no defined contents yet
 	if (m_offscreen_active)
 		return RenderTargetsVK.ImageOf(m_active_view);
 	//	Bounds-checked rather than trusted: image_index is only meaningful
