@@ -16,6 +16,11 @@
 #include <algorithm>
 #include "vkShaderShim.h"
 
+const char* CShaderShimVK::BuildStamp()
+{
+    return __DATE__ " " __TIME__;
+}
+
 static bool r5_is_ident_char(char c)
 {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';

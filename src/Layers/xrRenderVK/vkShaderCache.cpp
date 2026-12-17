@@ -16,12 +16,14 @@
 
 // Compiler and binding-model epoch, folded into every cache key. Cached
 // SPIR-V bakes in both the DXC codegen and the reflected binding layout.
-// ShaderCompilerVK now answers for the DXC build and its own fixed argument
-// set automatically (see r5_dxc_file_identity/r5_dxc_option_fingerprint in
-// vkShaderCompiler.cpp, folded in below) - this constant is the remaining
-// backstop for R5-side codegen inputs nothing observes yet, such as
-// CShaderShimVK::Apply's source-to-source transform, which runs before
-// Prepare()'s DXC preprocessing pass and is invisible to DXC itself.
+// ShaderCompilerVK answers for the DXC build, its own fixed argument set and
+// the build stamps of the shim and SPIR-V post-pass units automatically (see
+// r5_dxc_file_identity/r5_dxc_option_fingerprint in vkShaderCompiler.cpp,
+// folded in below), so a rule edit in CShaderShimVK::Apply - which runs before
+// Prepare()'s DXC preprocessing pass and is invisible to DXC itself - cannot
+// reuse an older build's bytes. This constant is the manual backstop for
+// anything those stamps do not see: a changed meaning of a key field, or an
+// invalidation wanted without a rebuild.
 // Bumped for the Prepare/CompilePrepared cutover: preparedSource is now the
 // hashed content (see ComputeKey below), so the key already reflects the
 // full flattened compile input.

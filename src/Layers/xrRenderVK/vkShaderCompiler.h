@@ -167,6 +167,14 @@ class CShaderCompilerVK
     volatile LONG m_compilerIdentity = 0;
     volatile LONG m_optionFingerprint = 0;
 
+    // Set by Initialize() when the resolved dxcompiler.dll cannot generate
+    // SPIR-V at all (see InitFailureMessage); further Initialize() calls fail
+    // at once instead of reloading and re-probing the same module per shader.
+    // Cleared by Destroy(), which is the only point a different DLL could be
+    // picked up. m_initFailure is guarded by m_instanceGuard.
+    std::atomic<bool> m_unusableDxc{false};
+    xr_string m_initFailure;
+
     // The settled answer, as Compile and the include handler ask it.
     BOOL UnknownImageFormatAccepted() const { return 0 != m_unknownImageFormat; }
 
@@ -175,8 +183,17 @@ class CShaderCompilerVK
     R5_DxcInstance* ThreadInstance();
 
 public:
+    // FALSE when dxcompiler.dll is missing, lacks DxcCreateInstance, or cannot
+    // compile SPIR-V (a DXC without SPIR-V code generation shadowing the
+    // Vulkan SDK's copy). The reason is logged; the last SPIR-V-capability
+    // failure is also kept for InitFailureMessage().
     BOOL Initialize();
     void Destroy();
+
+    // The user-facing text of an Initialize() failure caused by an unusable
+    // (SPIR-V-less) dxcompiler.dll, empty when none has been recorded. For a
+    // device-creation caller that has to say why the renderer cannot start.
+    xr_string InitFailureMessage();
 
     HRESULT Compile(
         LPCSTR shaderName,

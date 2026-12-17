@@ -43,3 +43,24 @@ u32 r5_spirv_fragment_fill_candidates(const u32* words, size_t count);
 // OpEntryPoint interface list. Two ids per variable are appended to the bound.
 // FALSE (out untouched) when nothing was rewritten or the stream is malformed.
 bool r5_spirv_zero_fill_inputs(const u32* words, size_t count, u32 fill_mask, xr_vector<u32>& out);
+
+// Position invariance. A pass that tests depth EQUAL against depth another
+// pipeline wrote (the bus-mask draws against the main pass) needs both to
+// produce the SAME gl_Position bits; Vulkan only promises that for an Output
+// decorated Invariant, whatever the two pipelines' other state or fragment
+// stages are, and DXC never emits the decoration itself.
+//
+// Rewrites `words` into `out`, adding `OpDecorate <id> Invariant` to every
+// BuiltIn Position Output variable that lacks it, in a module whose entry
+// points are all vertex, tessellation-evaluation or geometry stages (hull
+// outputs feed the tessellator, not the rasteriser, and Input variables are
+// never decorated). The decoration is inserted at the end of the
+// annotation section; no id is allocated, so the bound is unchanged.
+// FALSE (out untouched) when nothing needed adding, the stage is not eligible,
+// or the stream is malformed.
+bool r5_spirv_invariant_position(const u32* words, size_t count, xr_vector<u32>& out);
+
+// This translation unit's compile date and time. The Position pass above runs
+// before a module is cached, so a rebuilt pass must change the SPIR-V cache key
+// (see CShaderCompilerVK::Initialize) rather than serve modules the old one made.
+const char* r5_spirv_passes_build_stamp();

@@ -11,6 +11,7 @@
 
 #include "r5_validator.h"
 #include "vkShaderShim.h"
+#include "vkInterfaceFill.h"
 
 // WIN32_LEAN_AND_MEAN (r5_standalone_shim.h) strips the COM headers dxcapi.h
 // needs (REFCLSID, IUnknown, IStream).
@@ -404,7 +405,17 @@ DxcWorker::Result DxcWorker::Compile(const Vfs& vfs, const std::string& shaderNa
         if (object && object->GetBufferSize() > 0)
         {
             const uint8_t* p = (const uint8_t*)object->GetBufferPointer();
-            spirv.assign(p, p + object->GetBufferSize());
+            const size_t bytes = object->GetBufferSize();
+            // The engine adds Position invariance to the bytes it returns
+            // (CShaderCompilerVK::Compile); the validator reflects the same module.
+            xr_vector<u32> invariant;
+            if (0 == (bytes & 3) && r5_spirv_invariant_position((const u32*)p, bytes / sizeof(u32), invariant))
+            {
+                const uint8_t* q = (const uint8_t*)invariant.data();
+                spirv.assign(q, q + invariant.size() * sizeof(u32));
+            }
+            else
+                spirv.assign(p, p + bytes);
             ret = COMPILED;
         }
         else if (errors.empty())

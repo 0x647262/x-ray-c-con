@@ -20,6 +20,8 @@
 //      report) lives here too: it shares the reflection helpers.
 //   6. HDR10 screenshots (S2.6): the 16-bit cICP PNG encoder and the PQ -> SDR thumbnail converter of
 //      r5_hdr10_screenshot.cpp, compiled into this project, decoded again with independent CRC / inflate code.
+//   7. SPIR-V post-passes (r5_spirv_invariant_position) on hand-built modules - pure CPU, plus the live
+//      compile of a vertex / domain / geometry shader in group 3.
 //
 // The expected texts were derived by hand from each rule's contract and the
 // DXC accept/reject results were confirmed offline with dxc.exe and
@@ -785,6 +787,10 @@ void RunVfsCases(Checker& c)
     c.expect(r5_vk_stage_from_profile("hs_5_0", stage) && stage == R5_VK_STAGE_HULL, "binding: profile -> stage");
     c.expect(!r5_vk_stage_from_profile("xx_5_0", stage) && !r5_vk_stage_from_profile(nullptr, stage),
              "binding: bad profile refused");
+    // too short to carry the "_s_" separator: refused without reading past the terminator
+    c.expect(!r5_vk_stage_from_profile("", stage) && !r5_vk_stage_from_profile("v", stage) &&
+                 !r5_vk_stage_from_profile("vs", stage),
+             "binding: empty / one- / two-character profile refused");
 }
 
 // ---------------------------------------------------------------------------
@@ -1203,6 +1209,146 @@ void RunBusMaskLiveCases(Checker& c, DxcWorker& worker)
     fs::remove_all(root, ec);
 }
 
+// ---------------------------------------------------------------------------
+// Invariant Position (vkInterfaceFill r5_spirv_invariant_position)
+// ---------------------------------------------------------------------------
+// The words of a module with one entry point (`model`) and one BuiltIn Position variable of `storage`
+// (1 = Input, 3 = Output), the layout DXC emits: capability, memory model, entry point, annotations,
+// types, the variable, a one-block function. With `already`, the variable is decorated Invariant too.
+std::vector<u32> BuildPositionModule(u32 model, u32 storage, bool already)
+{
+    std::vector<u32> w = {0x07230203u, 0x00010300u, 0u, 9u, 0u};
+    auto push = [&w](std::initializer_list<u32> ops) { w.insert(w.end(), ops); };
+    push({(2u << 16) | 17u, 1u});                              // OpCapability Shader
+    push({(3u << 16) | 14u, 0u, 1u});                          // OpMemoryModel Logical GLSL450
+    push({(6u << 16) | 15u, model, 4u, 0x6E69616Du, 0u, 6u}); // OpEntryPoint model %4 "main" %6
+    push({(4u << 16) | 71u, 6u, 11u, 0u});                     // OpDecorate %6 BuiltIn Position
+    if (already)
+        push({(3u << 16) | 71u, 6u, 18u});                     // OpDecorate %6 Invariant
+    push({(2u << 16) | 19u, 1u});                              // %1 = OpTypeVoid
+    push({(3u << 16) | 33u, 2u, 1u});                          // %2 = OpTypeFunction %1
+    push({(3u << 16) | 22u, 3u, 32u});                         // %3 = OpTypeFloat 32
+    push({(4u << 16) | 23u, 5u, 3u, 4u});                      // %5 = OpTypeVector %3 4
+    push({(4u << 16) | 32u, 7u, storage, 5u});                 // %7 = OpTypePointer storage %5
+    push({(4u << 16) | 59u, 7u, 6u, storage});                 // %6 = OpVariable %7 storage
+    push({(5u << 16) | 54u, 1u, 4u, 0u, 2u});                  // %4 = OpFunction %1 None %2
+    push({(2u << 16) | 248u, 8u});                             // %8 = OpLabel
+    push({(1u << 16) | 253u});                                 // OpReturn
+    push({(1u << 16) | 56u});                                   // OpFunctionEnd
+    return w;
+}
+
+// Every id in `words` that is BuiltIn Position / Invariant-decorated / an Output or Input variable, as the
+// pass's own scan sees them but read independently (instruction by instruction, no early exit at OpFunction).
+struct PositionFacts
+{
+    std::set<u32> position, invariant, outputs, inputs;
+};
+
+PositionFacts ReadPositionFacts(const u32* words, size_t count)
+{
+    PositionFacts f;
+    for (size_t i = 5; i < count;)
+    {
+        const u32 op = words[i] & 0xFFFFu;
+        const u32 n = words[i] >> 16;
+        if (n == 0 || i + n > count)
+            break;
+        if (op == 71 && n >= 4 && words[i + 2] == 11 && words[i + 3] == 0)
+            f.position.insert(words[i + 1]);
+        else if (op == 71 && n >= 3 && words[i + 2] == 18)
+            f.invariant.insert(words[i + 1]);
+        else if (op == 59 && n >= 4 && words[i + 3] == 3)
+            f.outputs.insert(words[i + 2]);
+        else if (op == 59 && n >= 4 && words[i + 3] == 1)
+            f.inputs.insert(words[i + 2]);
+        i += n;
+    }
+    return f;
+}
+
+// Every Position Output carries Invariant and no Position Input does.
+bool PositionOutputsInvariantOnly(const std::vector<uint8_t>& spv)
+{
+    if (spv.size() % 4 != 0)
+        return false;
+    const u32* w = reinterpret_cast<const u32*>(spv.data());
+    const PositionFacts f = ReadPositionFacts(w, spv.size() / 4);
+    size_t outs = 0;
+    for (const u32 id : f.position)
+    {
+        if (f.outputs.count(id))
+        {
+            ++outs;
+            if (!f.invariant.count(id))
+                return false;
+        }
+        else if (f.invariant.count(id))
+            return false;
+    }
+    return outs > 0;
+}
+
+void RunSpirvPassCases(Checker& c)
+{
+    constexpr u32 vertex = 0, hull = 1, domain = 2, geometry = 3, fragment = 4;
+    constexpr u32 input = 1, output = 3;
+
+    // Output Position in a vertex module: one OpDecorate %6 Invariant lands at the end of the annotation section
+    // (before the first type), the bound is untouched and nothing else moves.
+    const std::vector<u32> vs = BuildPositionModule(vertex, output, false);
+    xr_vector<u32> out;
+    const bool rewrote = r5_spirv_invariant_position(vs.data(), vs.size(), out);
+    c.expect(rewrote && out.size() == vs.size() + 3, "invariant position: a vertex Position output gains one OpDecorate");
+    if (rewrote && out.size() == vs.size() + 3)
+    {
+        const size_t at = 5 + 2 + 3 + 6 + 4; // header, capability, memory model, entry point, BuiltIn decoration
+        c.expect(out[at] == ((3u << 16) | 71u) && out[at + 1] == 6u && out[at + 2] == 18u,
+                 "invariant position: OpDecorate %6 Invariant sits right after the last annotation");
+        c.expect(out[3] == vs[3] && std::equal(vs.begin(), vs.begin() + at, out.begin()) &&
+                     std::equal(vs.begin() + at, vs.end(), out.begin() + at + 3),
+                 "invariant position: id bound and every other word are unchanged");
+
+        xr_vector<u32> again;
+        c.expect(!r5_spirv_invariant_position(out.data(), out.size(), again) && again.empty(),
+                 "invariant position: the pass is idempotent");
+    }
+
+    xr_vector<u32> sink;
+    const std::vector<u32> already = BuildPositionModule(vertex, output, true);
+    c.expect(!r5_spirv_invariant_position(already.data(), already.size(), sink),
+             "invariant position: an already-Invariant variable is left alone");
+
+    for (const u32 model : {domain, geometry})
+    {
+        const std::vector<u32> m = BuildPositionModule(model, output, false);
+        xr_vector<u32> o;
+        c.expect(r5_spirv_invariant_position(m.data(), m.size(), o),
+                 model == domain ? "invariant position: a tessellation-evaluation module is decorated"
+                                 : "invariant position: a geometry module is decorated");
+    }
+    for (const u32 model : {hull, fragment})
+    {
+        const std::vector<u32> m = BuildPositionModule(model, output, false);
+        xr_vector<u32> o;
+        c.expect(!r5_spirv_invariant_position(m.data(), m.size(), o),
+                 model == hull ? "invariant position: a hull module is not touched"
+                               : "invariant position: a fragment module is not touched");
+    }
+
+    const std::vector<u32> gsInput = BuildPositionModule(geometry, input, false);
+    c.expect(!r5_spirv_invariant_position(gsInput.data(), gsInput.size(), sink),
+             "invariant position: a Position Input (geometry input array) is never decorated");
+
+    c.expect(!r5_spirv_invariant_position(vs.data(), 13, sink),
+             "invariant position: a stream that ends inside an instruction is refused");
+    std::vector<u32> badMagic = vs;
+    badMagic[0] = 0;
+    c.expect(!r5_spirv_invariant_position(badMagic.data(), badMagic.size(), sink) &&
+                 !r5_spirv_invariant_position(nullptr, 0, sink) && sink.empty(),
+             "invariant position: bad magic / null input is refused and out stays untouched");
+}
+
 void RunLiveCases(Checker& c, const DxcShared* dxc)
 {
     DxcWorker worker;
@@ -1451,6 +1597,57 @@ void RunLiveCases(Checker& c, const DxcShared* dxc)
         }
     }
 
+    // Invariant Position through the real compiler path: DxcWorker::Compile applies r5_spirv_invariant_position
+    // to what DXC returns, exactly as CShaderCompilerVK does, so every compiled vertex / domain / geometry module
+    // must come back with its Position output decorated and its Position input (geometry) untouched.
+    {
+        struct PositionCase
+        {
+            const char* name;
+            const char* shader;
+            const char* target;
+            const char* source;
+        };
+        static const PositionCase kPositionCases[] = {
+            {"vertex", "inv.vs", "vs_5_0", "float4 main(float4 p : POSITION) : SV_Position { return p; }\n"},
+            {"domain", "inv.ds", "ds_5_0",
+             "struct PCF { float edges[3] : SV_TessFactor; float inside : SV_InsideTessFactor; };\n"
+             "struct CP { float4 pos : POSITION; };\n"
+             "[domain(\"tri\")]\n"
+             "float4 main(PCF pcf, float3 bary : SV_DomainLocation, const OutputPatch<CP, 3> patch) : SV_Position\n"
+             "{ return patch[0].pos * bary.x + patch[1].pos * bary.y + patch[2].pos * bary.z; }\n"},
+            {"geometry", "inv.gs", "gs_5_0",
+             "struct GSV { float4 pos : SV_Position; };\n"
+             "[maxvertexcount(3)]\n"
+             "void main(triangle float4 ip[3] : SV_Position, inout TriangleStream<GSV> os)\n"
+             "{ for (int i = 0; i < 3; ++i) { GSV o; o.pos = ip[i]; os.Append(o); } }\n"},
+        };
+        const DefineList none;
+        for (const PositionCase& pc : kPositionCases)
+        {
+            std::vector<uint8_t> spv;
+            std::string e;
+            const bool ok = worker.Compile(vfs, pc.shader, pc.source, pc.target, none, 1, spv, e) == DxcWorker::COMPILED;
+            c.expect(ok, std::string("live: invariant position ") + pc.name + " shader compiles" + (ok ? "" : ": " + e));
+            if (!ok)
+                continue;
+            c.expect(PositionOutputsInvariantOnly(spv),
+                     std::string("invariant position: compiled ") + pc.name + " module has an Invariant Position output");
+            xr_vector<u32> again;
+            c.expect(!r5_spirv_invariant_position(reinterpret_cast<const u32*>(spv.data()), spv.size() / 4, again),
+                     std::string("invariant position: compiled ") + pc.name + " module needs no second pass");
+        }
+
+        // A pixel shader reads SV_Position as FragCoord (an Input): the pass never touches a fragment module.
+        std::vector<uint8_t> psSpv;
+        std::string e;
+        const bool okPs = worker.Compile(vfs, "inv.ps", "float4 main(float4 p : SV_Position) : SV_Target { return p; }\n",
+                                         "ps_5_0", none, 1, psSpv, e) == DxcWorker::COMPILED;
+        xr_vector<u32> psOut;
+        c.expect(okPs && !r5_spirv_invariant_position(reinterpret_cast<const u32*>(psSpv.data()), psSpv.size() / 4, psOut),
+                 "invariant position: a compiled pixel shader is not decorated");
+    }
+
     RunBusMaskLiveCases(c, worker);
 }
 
@@ -1474,6 +1671,11 @@ int RunSelfTest(const DxcShared* dxc)
     const int hdrFailed = c.failed;
     RunHdr10Cases(c);
     printf("  hdr10 shots:  %d checks, %d failed\n", c.checks - hdrChecks, c.failed - hdrFailed);
+
+    const int spvChecks = c.checks;
+    const int spvFailed = c.failed;
+    RunSpirvPassCases(c);
+    printf("  spirv passes: %d checks, %d failed\n", c.checks - spvChecks, c.failed - spvFailed);
 
     const int liveChecks = c.checks;
     const int liveFailed = c.failed;
