@@ -2015,7 +2015,6 @@ void VK_HW::SubmitUploadBatchLocked(const ClosedUploadBatch& b)
 		si.signalSemaphoreInfoCount = 1;
 		si.pSignalSemaphoreInfos = &signal;
 
-		upload_submits.fetch_add(1, std::memory_order_relaxed);
 		res = vkQueueSubmit2(queue_graphics, 1, &si, VK_NULL_HANDLE);
 		if (VK_ERROR_DEVICE_LOST == res)
 			device_lost.fetch_add(1, std::memory_order_relaxed);
@@ -2119,14 +2118,12 @@ BOOL VK_HW::WaitUploadCmd(u64 value)
 		if (device_lost.load(std::memory_order_relaxed) != lost_at_entry ||
 		    m_upload_dead.load(std::memory_order_acquire))
 		{
-			upload_waits.fetch_add(1, std::memory_order_relaxed);
 			VkLog(ELogCategory::Synchronization, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
 				"VK: upload timeline wait abandoned (device lost or upload batch unrecoverable) for value %llu",
 				(unsigned long long)value);
 			return FALSE;
 		}
 	}
-	upload_waits.fetch_add(1, std::memory_order_relaxed);
 	if (VK_SUCCESS == res)
 		return !UploadValueFailed(value);
 
