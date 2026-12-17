@@ -723,7 +723,6 @@ public:
 	{
 		m_open = FALSE;
 		++m_generation;
-		m_pass_row_at_open = nullptr;
 		m_label_open = FALSE;
 	}
 
@@ -773,168 +772,11 @@ public:
 	// diagnostic says so rather than guessing.
 	LPCSTR PassName() const { return m_pass_name ? m_pass_name : (m_open ? m_clear_armed_by : nullptr); }
 
-	// Coarse per-pass ring-bytes + CPU-time accounting - a "who's expensive"
-	// breakdown, not a full per-pass cost model.
-	// ponytail: fixed 128-entry table, first-come-first-served row assignment,
-	// reached through a fixed 256-bucket open-addressed name index (see
-	// k_pass_bucket_count below) so a bigger table does not lengthen the scan.
-	// A pass past the 128th is silently uncounted here (its draws still count
-	// everywhere else), and PassRowSaturations() reports it if that happens.
-	struct PassCost
-	{
-		LPCSTR name = nullptr;
-		u64 ring_bytes = 0;
-		u64 cpu_ticks = 0;
-		u32 opens = 0;
-
-		// PassAttribution: window-delta draw-call count and vertex/primitive
-		// count this pass's scope submitted (P4 parity: "VK 3321 vs DX 2976
-		// DIPs" needed a per-pass owner). Same snapshot-at-open/delta-at-close
-		// mechanism as ring_bytes/cpu_ticks above: DrawStatsVK.draws/
-		// draw_verts/draw_polys are already monotonic, incremented once per
-		// successful vk_submit_draw (vkDraw.cpp), so no per-draw pass-row
-		// lookup is added here - the delta is taken once per scope close,
-		// same cost shape as everything else in this row.
-		u32 draws = 0;
-		u64 verts = 0;
-		u64 polys = 0;
-
-		// Where in the ring slice this pass's scope opened - the
-		// entry cursor, not the delta ring_bytes already carries. Distinguishes
-		// "this pass is expensive" (ring_bytes) from "this pass ran late in an
-		// already-full slice" (entry_cursor_last/_max), which ring_bytes alone
-		// cannot tell apart.
-		u64 entry_cursor_last = 0;
-		u64 entry_cursor_max = 0;
-
-		// How many times a renderer-side budget walk named this pass
-		// in NoteBudgetDrop, and the allowance it was breaking against, so the
-		// report can say which pass dropped draws and why, not just that some
-		// pass somewhere did.
-		u32 budget_breaks = 0;
-		VkDeviceSize allowance_last = 0;
-
-		// GPU phase timestamps, same row as the CPU fields above -
-		// this pass's Set/SetFrameTarget open and End close write a begin/end
-		// timestamp pair keyed by this row's index (VK_HW::GpuTimestamp*),
-		// and a completed read adds its masked, converted, sanity-checked
-		// delta here. gpu_samples == 0 means this pass never got a valid GPU
-		// read (timestamps unsupported, the pass never ran, or every attempt
-		// this run hit VK_NOT_READY/the sanity ceiling) - the report must
-		// treat that as ABSENT, not as a zero-cost pass.
-		//
-		// FIRST SCOPE PER FRAME ONLY: gpu_begin_written (vkHW.h) is a single
-		// bit per phase index, cleared once at BeginFrame, so a phase whose
-		// named scope opens more than once a frame (cascades, per-light
-		// passes) only ever times its first open - opens can run well ahead
-		// of gpu_samples. Reported as "gpu1st" beside opens (vkDraw.cpp), not
-		// as a total. Per-logical-phase query pairs would close that gap;
-		// not implemented.
-		double gpu_ms_total = 0.0;
-		u32 gpu_samples = 0;
-	};
-	//	vk_stats PassCost baselines: the CPU-side row count.
-	//	NOT equal to k_max_gpu_phases (vkHW.h) - it is asserted >= it
-	//	below, and only the FIRST k_max_gpu_phases rows can ever carry GPU
-	//	timing (see the first-32 contract on NoteGpuPhaseTime).
-	//
-	//	32 saturated: 19 distinct scope names on a vanilla-parity session,
-	//	27 with all 8 VK_SpotSmapSlotName spot rows, and 98 (census: 103)
-	//	once the SSFX sub-pass names are in play - past 32 those names were
-	//	dropped entirely, so the window was reported INVALID rather than
-	//	reporting them. 128 retains all of them at the load factor the bucket
-	//	index below needs (<= 0.5).
-	//
-	//	The old note here said a bigger array widens FindOrCreatePassCost's
-	//	linear xr_strcmp scan against 327,984 scope-opens/second, and that the
-	//	correct fix would be interning/hashing the name. That is what this now
-	//	is: FindOrCreatePassCost (vkRenderTarget.cpp) hashes the name once and
-	//	probes k_pass_bucket_count buckets, comparing a u32 hash before any
-	//	xr_strcmp, so lookup cost is O(name length + probes) and independent
-	//	of k_pass_table_size. The scope-open path resolves the row ONCE and
-	//	caches it (m_pass_row_at_open), so End()/NotePassCost reuse it instead
-	//	of interning the same name two more times.
-	static constexpr u32 k_pass_table_size = 128;
-
-	//	Open-addressed (linear-probe) name index over m_pass_costs: power of
-	//	two so the probe wraps with a mask, and >= 2 * k_pass_table_size so
-	//	the table never exceeds a 0.5 load factor - which both bounds the
-	//	probe run and guarantees an empty bucket always exists, so the probe
-	//	loop terminates without a full-table walk. Fixed storage, no
-	//	allocation, no lock, never rehashed, never reset.
-	static constexpr u32 k_pass_bucket_count = 256;
-	static_assert(0 == (k_pass_bucket_count & (k_pass_bucket_count - 1)),
-	              "k_pass_bucket_count must be a power of two: the probe wraps with a mask");
-	static_assert(k_pass_bucket_count >= 2 * k_pass_table_size,
-	              "load factor must stay <= 0.5 so linear probing stays bounded and always finds a free bucket");
-
-	const PassCost* PassCosts() const { return m_pass_costs; }
-
-	// vk_stats PassCost baselines: lifetime saturation count -
-	// bumped by FindOrCreatePassCost every time a name that has no row yet
-	// arrives with all k_pass_table_size rows already claimed. Never reset;
-	// vkDraw.cpp baselines it like every other monotonic counter.
-	// Render-thread-only, same as PassCosts() above - no lock, no allocation.
-	u64 PassRowSaturations() const { return m_pass_row_saturations; }
-
-	// How many of the k_pass_table_size rows are currently claimed. Rows are
-	// handed out densely from 0 by FindOrCreatePassCost and never released,
-	// so this is exactly the count of rows with name != nullptr - no walk, no
-	// lock, no allocation.
-	u32 PassRowsClaimed() const { return m_pass_rows_used; }
-
-	// Routes one completed GPU timestamp pair's delta (already masked to
-	// timestampValidBits, wrapped, converted via timestampPeriod and
-	// sanity-ceiling-checked by VK_HW::GpuTimestampReadSlot) into the
-	// PassCost row at `phase_index` - the same row index the scope-open write
-	// used, and the same table the per-pass report reads. Called from
-	// VK_HW, which owns the query pool and cannot see FindOrCreatePassCost.
-	//
-	// FIRST-32 CONTRACT: the query pool is sized for k_max_gpu_phases (32)
-	// pairs per frame slot, while the CPU table holds k_pass_table_size (128)
-	// rows. VK_HW::GpuTimestampBegin/End already reject any phase_index >=
-	// k_max_gpu_phases, so rows 32..127 simply never get a begin/end pair
-	// written - they report CPU ticks, ring bytes, entry cursor, draw counts
-	// and budget breaks with gpu_samples == 0, which the report must read as
-	// ABSENT (not as a zero-cost pass), exactly as it already must for a pass
-	// whose reads all failed. Which names land in the first 32 rows is
-	// first-come-first-served across the run, i.e. roughly frame-one open
-	// order.
-	void NoteGpuPhaseTime(u32 phase_index, double ms);
-
-	// Routes renderer-side budget breaks into the PassCost row named `name`,
-	// using the same first-come-first-served table as the
-	// scope-open path - a budget break can arrive for a pass that has not
-	// opened a scope yet this frame, so this can create a row the scope path
-	// has not. This is the one interning lookup that is NOT served by the
-	// scope-open cache: it has no open scope to read the cache from.
-	void NoteBudgetBreak(LPCSTR name, VkDeviceSize allowance, VkDeviceSize cursor_at_break);
-
 private:
-	// Interns `name` into the bucket index above, claiming the next free row
-	// on first sight. Returns nullptr only when every row is claimed and
-	// `name` is new (saturation, counted). Hashes the name once, then probes;
-	// a bucket only costs an xr_strcmp when its stored hash matches, and
-	// pointer-equal names (every call site passes a string literal or a
-	// VK_SpotSmapSlotName static) skip the strcmp entirely.
-	PassCost* FindOrCreatePassCost(LPCSTR name);
-
-	// FNV-1a over the name bytes. The only part of a lookup that scales with
-	// anything, and it scales with name length (~20 chars), not table size.
-	static u32 PassNameHash(LPCSTR name)
-	{
-		u32 h = 2166136261u;
-		for (const char* p = name; *p; ++p)
-			h = (h ^ u32(u8(*p))) * 16777619u;
-		return h;
-	}
-
-	// Resolves the opening scope's pass row exactly once (SetPassName's
-	// override, else the clear-armer's name), caches it for End()/
-	// NotePassCost, and opens its GPU timestamp span. Clears the cache on
-	// every path that does not produce a row - no name, or a saturated
-	// table - so End() can never attribute this scope to a stale row.
-	void BeginPassRow(VkCommandBuffer cmd);
+	// Opens the debug-utils label region (and the -gpu_breadcrumbs marker) for
+	// the scope just begun, named by SetPassName's override or else the
+	// clear-armer's name. No name, no region.
+	void BeginPassLabel(VkCommandBuffer cmd);
 
 	VkImageView m_rt[4] = {};
 	VkImageView m_zb = VK_NULL_HANDLE;
@@ -979,62 +821,16 @@ private:
 	LPCSTR m_clear_armed_by = nullptr;
 
 	LPCSTR m_pass_name = nullptr;
-	u64 m_ring_at_open = 0;
-	u64 m_qpc_at_open = 0;
-	u32 m_draws_at_open = 0;
-	u64 m_verts_at_open = 0;
-	u64 m_polys_at_open = 0;
-	PassCost m_pass_costs[k_pass_table_size];
-
-	// Bucket -> row index, empty when row == k_pass_row_none. `hash` is the
-	// full 32-bit hash of that row's name, kept so a probe rejects a
-	// non-matching bucket on a u32 compare instead of an xr_strcmp.
-	static constexpr u32 k_pass_row_none = 0xFFFFFFFFu;
-	struct PassBucket
-	{
-		u32 hash = 0;
-		u32 row = k_pass_row_none;
-	};
-	PassBucket m_pass_buckets[k_pass_bucket_count];
-	u32 m_pass_rows_used = 0;
-	u64 m_pass_row_saturations = 0;
-
-	// The row the currently open scope was resolved to at open time, or
-	// nullptr if this scope has no name (or the table saturated). One
-	// interning lookup per opened scope: the GPU begin, the GPU end and the
-	// CPU accounting all read this instead of re-interning the name.
-	PassCost* m_pass_row_at_open = nullptr;
-
-	void NotePassCost(PassCost* e, u64 ring_bytes, u64 cpu_ticks, u64 entry_cursor, u32 draws, u64 verts, u64 polys);
 };
 
 extern VK_RenderScope RenderScopeVK;
 
 // The shadowed-spot depth pass arms ONE literal scope name ("spot smap
 // begin", r5_rendertarget.cpp's phase_spot_smap_begin) for every light that
-// wins a slot this frame - so PassCost's gpu1st limit above (FIRST SCOPE PER
-// FRAME ONLY) means only the FIRST shadowed spot in a frame ever gets a real
-// GPU number; the 2nd/3rd slot's opens keep climbing while gpu_samples stays
-// pinned to whatever the 1st slot read. This gives each spot-smap census row
-// (r5_rendertarget.cpp's fixed R5_SPOT_SMAP_CENSUS_ROWS=8 diagnostic table -
-// a diagnostics bound only, NOT a rendering cap: shadowing itself is
-// uncapped) its own literal name, so each gets its own PassCost row and its
-// own gpu_begin_written bit. The caller (r5_rendertarget.cpp's
-// phase_accumulate, the one site that knows a light's slot ordinal) calls
-// RenderScopeVK.SetPassName(VK_SpotSmapSlotName(slot)) before opening it;
-// the note above explains why that override is picked up at the scope's
-// next open. Table is fixed at 8 so it does not need r5.h; a slot past 8
-// falls back to the shared name, which just re-creates the gpu1st
-// undercount for that slot alone rather than for the whole pass.
+// wins a slot this frame. This gives each spot-smap slot its own literal name
+// so a validation message or breadcrumb inside the scope names the slot. The
+// caller (r5_rendertarget.cpp's phase_accumulate, the one site that knows a
+// light's slot ordinal) calls RenderScopeVK.SetPassName(VK_SpotSmapSlotName(slot))
+// before opening it. Table is fixed at 8 so it does not need r5.h; a slot past
+// 8 falls back to the shared name.
 LPCSTR VK_SpotSmapSlotName(u32 slot0based);
-
-// The GPU query pool is sized off k_max_gpu_phases (vkHW.h) rather
-// than reaching into VK_RenderScope, so the relationship between the two has
-// to be asserted here instead of sharing one definition. They are NOT equal:
-// the CPU table is deliberately larger (128 vs 32) so no pass name is ever
-// dropped, and the GPU table covers only the FIRST k_max_gpu_phases rows -
-// see the first-32 contract on VK_RenderScope::NoteGpuPhaseTime. CPU rows
-// must never be FEWER than GPU phases, or VK_HW could write a begin/end pair
-// for a phase index with no CPU row to report it.
-static_assert(VK_RenderScope::k_pass_table_size >= k_max_gpu_phases,
-              "PERF-04 keys GPU timestamps by PassCost row index; the CPU table must cover every GPU phase index");

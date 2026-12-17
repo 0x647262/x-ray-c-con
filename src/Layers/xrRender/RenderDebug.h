@@ -10,8 +10,8 @@
 //
 //	The gates are deliberately orthogonal, mirroring the command-line contract:
 //	  Enabled()            -dxdebug           timing-representative telemetry
-//	  ValidationEnabled()  -dxvalidate        API validation layers (slow by design)
-//	  MarkersEnabled()     -gpu_markers, -renderdoc, or any of: dxdebug, dxvalidate,
+//	  ValidationEnabled()  -dxgi-dbg          API validation layers (slow by design)
+//	  MarkersEnabled()     -gpu_markers, -renderdoc, or any of: dxdebug, dxgi_dbg,
 //	                       a debugger, renderdoc.dll. Says "naming GPU objects is
 //	                       worthwhile"; the per-event capture-tool gating of the
 //	                       coloured PIX markers lives in dx10EventWrapper.cpp.
@@ -25,11 +25,6 @@ enum class ELogSeverity : u8 { Trace, Info, Warning, Error, Fatal };
 enum class ELogCategory : u8 { General, Control, Debug, Stats, Validation, Device, Memory, Resource, Pipeline, Descriptor, Synchronization, Presentation, Gap };
 enum class ERendererLogVisibility : u8 { DedicatedOnly, MainAndDedicated, PreferDedicated };
 #endif
-
-//	Defined in RenderDebug.cpp (compiled into R3, R4 and R5), registered as a
-//	console cvar by the R4 and R5 console tables only, so it stays 0 in R3.
-//	0 = off. Only meaningful together with -dxdebug.
-extern int r__debug_verbose;
 
 namespace RenderDebug
 {
@@ -58,8 +53,6 @@ namespace RenderDebug
 	inline bool Enabled()           { return (Flags() & kEnabled) != 0; }
 	inline bool ValidationEnabled() { return (Flags() & kValidation) != 0; }
 	inline bool MarkersEnabled()    { return (Flags() & kMarkers) != 0; }
-	//	r__debug_verbose: extra-heavy probes, only on top of -dxdebug.
-	inline bool VerboseEnabled()    { return Enabled() && r__debug_verbose != 0; }
 
 	//	Wrap-safe throttle on the engine clock (Device.dwTimeGlobal, milliseconds).
 	//	True at most once per period_ms for a given last_ms; a zero last_ms means

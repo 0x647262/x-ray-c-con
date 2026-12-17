@@ -555,11 +555,9 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     };
 
     UINT create_device_flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-    // -dxvalidate (and its legacy spelling -dxgi_dbg, which sets the same pair of flags):
-    // enables d3d11 debug layer validation and output
+    // -dxgi-dbg (also spelled -dxgi_dbg, -vkvalidate): enables d3d11 debug layer validation and output
     // viewable in VS debugger `Output > Debug` view or using a tool like Sysinternals DebugView
-    const bool want_debug_layer =
-        Core.ParamsData.test(ECoreParams::dxvalidate) || Core.ParamsData.test(ECoreParams::dxgi_dbg);
+    const bool want_debug_layer = Core.ParamsData.test(ECoreParams::dxgi_dbg);
     if (want_debug_layer) {
         create_device_flags |= D3D11_CREATE_DEVICE_DEBUG;
     }
@@ -611,7 +609,7 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     _RELEASE(device);
     _RELEASE(context);
 
-    // -dxvalidate: route the debug layer's messages into the validation census.
+    // -dxgi-dbg: route the debug layer's messages into the validation census.
     // No-op unless validation was requested AND the debug device really exists.
     RenderDebug::AttachInfoQueue(pDevice, debug_layer_active);
     if (RenderDebug::ValidationEnabled())

@@ -105,20 +105,6 @@ public:
 		if (C->destination & RC_dest_compute) { GetCBuffer(C, BT_Compute).seta_rows(C, C->cs, e, rows, row_count); }
 	}
 
-	//	-vkdebug read-only counterpart: total mismatching rows across the active
-	//	stages between each shadow and `legacy_rows` (see VerifyRows).
-	ICF u32 verify_seta_rows(R_constant* C, u32 e, const Fvector4* legacy_rows, u32 row_count)
-	{
-		u32 bad = 0;
-		if (C->destination & RC_dest_pixel) { bad += GetCBuffer(C, BT_PixelBuffer).VerifyRows(C, C->ps, e, legacy_rows, row_count); }
-		if (C->destination & RC_dest_vertex) { bad += GetCBuffer(C, BT_VertexBuffer).VerifyRows(C, C->vs, e, legacy_rows, row_count); }
-		if (C->destination & RC_dest_geometry) { bad += GetCBuffer(C, BT_GeometryBuffer).VerifyRows(C, C->gs, e, legacy_rows, row_count); }
-		if (C->destination & RC_dest_hull) { bad += GetCBuffer(C, BT_HullBuffer).VerifyRows(C, C->hs, e, legacy_rows, row_count); }
-		if (C->destination & RC_dest_domain) { bad += GetCBuffer(C, BT_DomainBuffer).VerifyRows(C, C->ds, e, legacy_rows, row_count); }
-		if (C->destination & RC_dest_compute) { bad += GetCBuffer(C, BT_Compute).VerifyRows(C, C->cs, e, legacy_rows, row_count); }
-		return bad;
-	}
-
 	ICF void access_direct(R_constant* C, u32 DataSize, void** ppVData, void** ppGData, void** ppPData)
 	{
 		if (ppPData)

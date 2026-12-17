@@ -25,20 +25,6 @@
 struct R_constant;
 struct R_constant_load;
 
-// Bulk bone-palette write counters (-dxdebug only; increments test
-// dxdebug first). verify_* belong to the 1-in-64-frame check that compares
-// the shadow bytes with what the legacy per-row path writes.
-struct VK_BonePaletteStats
-{
-    std::atomic<u32> bulk_calls{0};          // seta_rows calls (one per stage per chunk)
-    std::atomic<u64> bulk_rows{0};           // rows those calls wrote
-    std::atomic<u32> verify_calls{0};        // checked (stage, chunk) ranges
-    std::atomic<u64> verify_rows{0};         // rows compared
-    std::atomic<u32> verify_bad_calls{0};    // ranges with >= 1 mismatching row
-    std::atomic<u64> verify_bad_rows{0};     // mismatching rows
-};
-extern VK_BonePaletteStats BonePaletteStatsVK;
-
 class VK_ConstantBufferShadow
 {
 public:
@@ -106,12 +92,6 @@ public:
     // and a single Access() - so a single dirty-flag set - for the rows that
     // fit instead of one per row.
     void seta_rows(R_constant* C, R_constant_load& L, u32 e, const Fvector4* rows, u32 row_count);
-
-    // -dxdebug: how many of `rows` (as the legacy per-row path would have left
-    // them at elements e + i, dropping any row past the block) do NOT match this
-    // shadow's bytes. Read-only; also feeds BonePaletteStatsVK and logs the first
-    // mismatch once.
-    u32 VerifyRows(R_constant* C, R_constant_load& L, u32 e, const Fvector4* rows, u32 row_count);
 
     void* AccessDirect(R_constant_load& L, u32 DataSize);
 

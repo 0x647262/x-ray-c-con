@@ -1290,30 +1290,6 @@ void VK_PipelineManager::PurgeModule(u64 module_uid)
 	m_purge_epoch.store(epoch + 1, std::memory_order_release);
 }
 
-void VK_PipelineManager::NoteBuildTime(u64 t0_qpc, LPCSTR vs_name, LPCSTR ps_name)
-{
-	if (!t0_qpc)
-		return;
-	const u64 ticks = CPU::QPC() - t0_qpc;
-	if (GetCurrentThreadId() == Device.main_thread_id.load(std::memory_order_relaxed))
-	{
-		build_main_stats.Record(ticks);
-		//	Same 8 ms threshold as the census' over_b. 32 lines per run is
-		//	enough to name every hitch of a session without a flood on a
-		//	cold pipeline cache.
-		const u64 freq = CPU::qpc_freq ? CPU::qpc_freq : 1;
-		const u64 us = ticks * 1000000ull / freq;
-		static volatile LONG s_spike_lines = 0;
-		//	ps_name is null for a depth-only (shadow) build: still a hitch worth naming.
-		if (us > 8000 && vs_name && ::InterlockedIncrement(&s_spike_lines) <= 32)
-			VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
-			    "VK pso spike: %.1f ms on the main thread, vs='%s' ps='%s'", double(us) / 1000.0, vs_name,
-			    ps_name ? ps_name : "<none>");
-	}
-	else
-		build_other_count.fetch_add(1, std::memory_order_relaxed);
-}
-
 std::unique_lock<std::shared_mutex> VK_PipelineManager::LockBuildGate(bool wait)
 {
 	std::unique_lock<std::shared_mutex> gate(m_build_gate, std::defer_lock);
@@ -1357,7 +1333,6 @@ VK_PipelineManager::Entry VK_PipelineManager::GetCompute(VkShaderModule cs, cons
 
 	//	Same warm-start and same layout cache as GetGraphics - one
 	//	one VkPipelineCache and one m_layouts table serve both stages.
-	const u64 t_miss0 = RenderDebug::Enabled() ? CPU::QPC() : 0; // NoteBuildTime
 	if (VK_NULL_HANDLE == m_pipeline_cache.load())
 		LoadDiskCache();
 
@@ -1378,7 +1353,6 @@ VK_PipelineManager::Entry VK_PipelineManager::GetCompute(VkShaderModule cs, cons
 	entry.set0 = le->sig->set0_allocated ? &le->sig->set0 : nullptr;
 	VkResult build_result = VK_SUCCESS;
 	entry.pipeline = BuildCompute(cs, entry.layout, &build_result);
-	NoteBuildTime(t_miss0);
 
 	xrCriticalSectionGuard guard(m_guard);
 	auto existing = m_compute_cache.find(cs_id);
@@ -1480,7 +1454,6 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 
 	//	First-touch: seed from disk (or cold-create). Outside the lock above -
 	//	LoadDiskCache takes it itself.
-	const u64 t_miss0 = RenderDebug::Enabled() ? CPU::QPC() : 0; // NoteBuildTime
 	if (VK_NULL_HANDLE == m_pipeline_cache.load())
 		LoadDiskCache();
 
@@ -1506,7 +1479,6 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 	entry.set0 = le->sig->set0_allocated ? &le->sig->set0 : nullptr;
 	VkResult build_result = VK_SUCCESS;
 	entry.pipeline = Build(key, info, entry.layout, &build_result);
-	NoteBuildTime(t_miss0, info.vs_name, info.ps_name);
 
 	xrCriticalSectionGuard guard(m_guard);
 	auto existing = m_cache.find(key);

@@ -59,8 +59,6 @@
 #include "r5_debug_render.h"
 #include "r5_output_grade.h"
 #include "../xrRender/xrRender_console.h"
-//	CDetailManager is a complete type here because the frame heartbeat reports
-//	its live batch size and visible slot count.
 #include "../xrRender/DetailManager.h"
 
 #include "../../xrEngine/xr_ioc_cmd.h"
@@ -273,154 +271,6 @@ extern float g_r5_display_gamma;
 extern float g_r5_display_brightness;
 extern float g_r5_display_contrast;
 extern Fvector g_r5_display_balance;
-
-//////////////////////////////////////////////////////////////////////////
-// Frame-bracket census: partitions the CPU time R5's own Begin()/End() (this file) spend OUTSIDE CRender::Render() every
-// frame - the sibling of r5.cpp's 'VK cost:' phase census, which accounts for the time INSIDE Render(). Same
-// accumulate-then-emit shape: static QPC tick sums, drained and zeroed on the same 1-second wall-clock throttle.
-// `-dxdebug` gates the PRINT only; accumulation is unconditional, so enabling it mid-session sees a populated window.
-//
-// begin_total/end_total/seqrender_span are R5-attributable: CPU time inside this file's Begin()/End() bodies (seqrender_span
-// also covers the seqRender.Process()/CRender::Render() call device.cpp makes between them). engine_gap is NOT renderer cost:
-// it is the CPU time between THIS frame's End() returning and the NEXT frame's Begin() being entered - simulation, AI,
-// scheduler, script/alife, UI, OS scheduling. A budgeted scheduler running hot can be a SYMPTOM of a slow frame, not only a
-// cause.
-//
-// seqrender_span is the span between Begin() returning and End() being entered. By device.cpp's fixed call order (Begin() ->
-// seqRender.Process(rp_Render) -> optional Statistic->Show() -> End()) it IS seqRender.Process() (containing all of
-// CRender::Render()) plus the optional stats draw: the closest proxy for r5.cpp's 'VK cost:' Render figure, which is a
-// function-local accumulator with no extern. Disjoint from engine_gap, never folded into it.
-enum ERFBeginPhase
-{
-	RFB_BeginFrame = 0,	// FrameLoopVK.BeginFrame - wait + acquire
-	RFB_Recreate,		// swapchain-out-of-date retry: SelectResolution + RecreateSwapchainBracket + the retry BeginFrame
-	RFB_Ring,		// ConstantRingVK.OnFrameBegin
-	RFB_RCacheBegin,	// RCache.OnFrameBegin
-	RFB_TexGC,		// TexturesVK.CollectGarbage
-	RFB_RtGC,		// RenderTargetsVK.CollectGarbage
-	RFB_StaticBuf,		// HWVK.CollectStaticBuffers
-	RFB_Residency,		// r5_vk_residency_tick
-	RFB_COUNT
-};
-
-enum ERFEndPhase
-{
-	RFE_RCacheEnd = 0,	// RCache.OnFrameEnd
-	RFE_Mirror,		// screenshot mirror pregrade update + async latch
-	RFE_Grade,		// r5_output_grade_apply
-	RFE_EndFrame,		// FrameLoopVK.EndFrame - submit + present
-	RFE_COUNT
-};
-
-static u64 s_rfb_ticks[RFB_COUNT] = {};
-static u64 s_rfe_ticks[RFE_COUNT] = {};
-static u64 s_rf_seqrender_ticks = 0;	// Begin()-return -> End()-entry, same frame
-static u64 s_rf_engine_gap_ticks = 0;	// End()-return[N] -> Begin()-entry[N+1]
-static u64 s_rf_period_ticks = 0;	// Begin()-entry[N] -> Begin()-entry[N+1]; this file's own period, cross-check only against vkDraw.cpp's inter-submit figure, never read from it
-static u32 s_rfb_frames = 0;		// frames where Begin() reached its tail (happy path) - denominator for RFB_* and seqrender_span
-static u32 s_rfe_frames = 0;		// frames where End() ran - always, End() has no early return - denominator for RFE_*
-static u32 s_rf_engine_frames = 0;	// denominator for engine_gap - count of Begin()-entries that consumed a fresh End()-exit
-static u32 s_rf_period_frames = 0;	// denominator for period - count of Begin()-entries with a prior Begin()-entry to diff against
-static u32 s_rf_engine_skips = 0;	// Begin()-entry calls with no FRESH End()-exit to pair against: the first frame, OR two Begin()s ran with no intervening End() (broken pairing, e.g. device lost) - either way, skipped rather than charged a stale multi-frame delta
-static u32 s_rf_seqrender_skips = 0;	// End()-entry calls where THIS frame's Begin() never reached its tail (minimized/unrecoverable swapchain)
-static u64 s_rf_last_end_exit = 0;
-static bool s_rf_end_exit_fresh = false;	// true from the instant End() sets it until the next Begin()-entry consumes it - a second consecutive Begin()-entry (no intervening End()) finds this false, not a stale timestamp
-static u64 s_rf_last_begin_entry = 0;
-static bool s_rf_have_last_begin_entry = false;	// period only needs a PRIOR Begin()-entry to exist, independent of End()'s pairing - decoupled from s_rf_end_exit_fresh on purpose
-static u64 s_rf_begin_exit_tick = 0;
-static bool s_rf_begin_ok_this_frame = false;
-
-//	Frame-bracket clock reads feed only r5_frame_bracket_report (printed under
-//	-dxdebug), so they cost nothing without it: callers hoist
-//	RenderDebug::Enabled() once per Begin()/End() and the timestamps read 0
-//	otherwise, which leaves every accumulated delta at 0.
-static ICF u64 r5_diag_qpc(bool on)
-{
-	return on ? CPU::QPC() : 0;
-}
-static u32 s_rf_next_report = 0;
-
-//	Prints and drains the census window. Same cadence as r5.cpp's 'VK
-//	cost:' (1000 ms), so the two lines can be read side by side.
-static void r5_frame_bracket_report()
-{
-	if (!s_rfe_frames)
-		return;
-
-	const double k_end = 1000.0 / (double(CPU::qpc_freq) * double(s_rfe_frames));
-	//	Begin()'s own phases and seqrender_span only ever accumulate on
-	//	frames where Begin() reached its tail (s_rfb_frames) - a
-	//	minimized/unrecoverable-swapchain frame contributes to
-	//	s_rfe_frames (End() still runs) but not to s_rfb_frames, so the
-	//	two denominators are deliberately different, not a bug.
-	const double k_begin = s_rfb_frames ? 1000.0 / (double(CPU::qpc_freq) * double(s_rfb_frames)) : 0.0;
-	const double k_engine = s_rf_engine_frames ? 1000.0 / (double(CPU::qpc_freq) * double(s_rf_engine_frames)) : 0.0;
-	const double k_period = s_rf_period_frames ? 1000.0 / (double(CPU::qpc_freq) * double(s_rf_period_frames)) : 0.0;
-
-	const float beginframe = float(double(s_rfb_ticks[RFB_BeginFrame]) * k_begin);
-	const float recreate = float(double(s_rfb_ticks[RFB_Recreate]) * k_begin);
-	const float ring = float(double(s_rfb_ticks[RFB_Ring]) * k_begin);
-	const float rcache_b = float(double(s_rfb_ticks[RFB_RCacheBegin]) * k_begin);
-	const float texgc = float(double(s_rfb_ticks[RFB_TexGC]) * k_begin);
-	const float rtgc = float(double(s_rfb_ticks[RFB_RtGC]) * k_begin);
-	const float staticbuf = float(double(s_rfb_ticks[RFB_StaticBuf]) * k_begin);
-	const float residency = float(double(s_rfb_ticks[RFB_Residency]) * k_begin);
-	const float begin_total = beginframe + recreate + ring + rcache_b + texgc + rtgc + staticbuf + residency;
-
-	const float rcache_e = float(double(s_rfe_ticks[RFE_RCacheEnd]) * k_end);
-	const float mirror = float(double(s_rfe_ticks[RFE_Mirror]) * k_end);
-	const float grade = float(double(s_rfe_ticks[RFE_Grade]) * k_end);
-	const float endframe = float(double(s_rfe_ticks[RFE_EndFrame]) * k_end);
-	const float end_total = rcache_e + mirror + grade + endframe;
-
-	const float seqrender = float(double(s_rf_seqrender_ticks) * k_begin);
-	const float engine_gap = float(double(s_rf_engine_gap_ticks) * k_engine);
-	const float period = float(double(s_rf_period_ticks) * k_period);
-
-	//	Self-check, same completeness proof 'VK cost:' runs against
-	//	Render(): sum is every interval this instrument accounts for
-	//	(begin_total + seqrender_span + end_total + engine_gap), which by
-	//	construction covers the WHOLE Begin-entry-to-Begin-entry period
-	//	this file measures; unattr is what is left - expected to be a
-	//	small fraction of a ms (the untimed control-flow inside Begin()/
-	//	End() themselves: the early-return branches, function-call
-	//	overhead of the two virtuals). A LARGE unattr means the period
-	//	and gap markers are not actually adjacent - re-check placement,
-	//	not the numbers.
-	const float sum = begin_total + seqrender + end_total + engine_gap;
-	const float unattr = period - sum;
-
-	VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-	    "VK frame bracket: begin_total %.2f (beginframe %.2f, recreate %.2f, ring %.2f, rcache %.2f, "
-	    "texgc %.2f, rtgc %.2f, staticbuf %.2f, residency %.2f) | end_total %.2f (rcache %.2f, "
-	    "mirror %.2f, grade %.2f, endframe %.2f) | seqrender %.2f (Begin-return to "
-	    "End-entry: seqRender.Process/CRender::Render + optional Statistic::Show - proxy for 'VK "
-	    "cost:' Render, not read from it) | engine_gap %.2f (End-return to next Begin-entry: sim/AI/"
-	    "scheduler/UI/OS time between render brackets, not this file's own cost - %u pairing skips) | "
-	    "period %.2f (own Begin-to-Begin measurement, cross-check only vs vkDraw.cpp's inter-submit "
-	    "figure) sum %.2f unattr %+.3f | %u end frames (%u begin-ok, %u seqrender skips, %u engine-gap "
-	    "samples)",
-	    begin_total, beginframe, recreate, ring, rcache_b, texgc, rtgc, staticbuf, residency,
-	    end_total, rcache_e, mirror, grade, endframe,
-	    seqrender,
-	    engine_gap, s_rf_engine_skips,
-	    period, sum, unattr,
-	    s_rfe_frames, s_rfb_frames, s_rf_seqrender_skips, s_rf_engine_frames);
-
-	ZeroMemory(s_rfb_ticks, sizeof(s_rfb_ticks));
-	ZeroMemory(s_rfe_ticks, sizeof(s_rfe_ticks));
-	s_rf_seqrender_ticks = 0;
-	s_rf_engine_gap_ticks = 0;
-	s_rf_period_ticks = 0;
-	s_rfb_frames = 0;
-	s_rfe_frames = 0;
-	s_rf_engine_frames = 0;
-	s_rf_period_frames = 0;
-	s_rf_engine_skips = 0;
-	s_rf_seqrender_skips = 0;
-}
-//////////////////////////////////////////////////////////////////////////
-
 
 // Reset phases: entry/drained/initial_idle/retired/recreated/resumed.
 // Each boundary emits one correlated record to the available log sinks.
@@ -745,9 +595,6 @@ class CRenderDeviceRenderR5 : public IRenderDeviceRender
 		r5_reset_episode_emit(ER5ResetPhase::Entry, episode_ordinal, episode_entry_tick, episode_last_phase_tick,
 		    ER5ResetOutcome::Pending, false, VkResult(0x7FFFFFFF), requested_w, requested_h);
 
-		//	No GPU idle gap may pair a frame across a swapchain/RT bracket rebuild.
-		HWVK.GpuIdleInvalidate();
-
 		// Workers can submit while draining; wait for device idle only afterward.
 		bool did_wait_idle = false;
 		VkResult wait_idle_result = VkResult(0x7FFFFFFF);
@@ -992,15 +839,6 @@ public:
 
 		r5_texture_prefetch_release_all();
 
-		//	Failure sentinels + validation counters, printed unconditionally (not
-		//	gated on -dxdebug like the heartbeat) and with the full VUID census +
-		//	per-pass cost table this time, since this is the one point in the
-		//	run's life a reader gets the whole picture. Must run before any
-		//	Destroy()/DestroyAll() below: those free Vulkan handles, not the C++
-		//	counters this prints, but the counters read better before teardown
-		//	starts than interleaved with it.
-		r5_report_sentinels(TRUE);
-
 		FrameLoopVK.Destroy();
 
 		// Shader objects pinned by refs that outlive the device (the static
@@ -1166,7 +1004,7 @@ public:
 		//	pre-styled boot window ignores everything SelectResolution chose.
 		UpdateWindowProperties(m_hwnd);
 
-		//	Validation is its OWN flag (-dxvalidate), not -dxdebug: tying them
+		//	Validation is its OWN flag (-dxgi-dbg/-vkvalidate), not -dxdebug: tying them
 		//	together means any run carrying diagnostics also carries the
 		//	validation layers, which distort frame timings by roughly 10x.
 		const BOOL validation = RenderDebug::ValidationEnabled();
@@ -1175,7 +1013,7 @@ public:
 		//	validation run is worthless and the log is the only way to know.
 		if (validation)
 			VkLog(ELogCategory::Validation, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
-			    "VK: validation layers ACTIVE (-dxvalidate) - FRAME TIMINGS ARE NOT "
+			    "VK: validation layers ACTIVE (-dxgi-dbg/-vkvalidate) - FRAME TIMINGS ARE NOT "
 			    "REPRESENTATIVE, expect roughly 10x. Do not quote perf from this run.");
 		else
 			VkLog(ELogCategory::Validation, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
@@ -1302,40 +1140,7 @@ public:
 
 	virtual void Begin()
 	{
-		const bool dbg = RenderDebug::Enabled();
 		FrameLoopVK.m_frame_valid = FALSE;
-		//	Marks Begin()-entry. engine_gap only accumulates if End() left a
-		//	FRESH exit timestamp behind (consumed immediately below) - two
-		//	Begin()-entries with no intervening End() (broken pairing, e.g.
-		//	device lost) find it already consumed and skip instead of
-		//	charging a stale multi-frame delta. period is independent: it
-		//	only needs a PRIOR Begin()-entry, regardless of End()'s pairing.
-		const u64 t_begin_entry = r5_diag_qpc(dbg);
-		if (s_rf_end_exit_fresh)
-		{
-			s_rf_engine_gap_ticks += t_begin_entry - s_rf_last_end_exit;
-			if (RenderDebug::Enabled())
-				FrameDistVK.engine_gap.Record(t_begin_entry - s_rf_last_end_exit);
-			++s_rf_engine_frames;
-			s_rf_end_exit_fresh = false;	// consumed - a second Begin() before the next End() will not find this true
-		}
-		else
-			++s_rf_engine_skips;	// first frame this session, or broken pairing
-		if (s_rf_have_last_begin_entry)
-		{
-			s_rf_period_ticks += t_begin_entry - s_rf_last_begin_entry;
-			if (RenderDebug::Enabled())
-				FrameDistVK.period.Record(t_begin_entry - s_rf_last_begin_entry);
-			++s_rf_period_frames;
-		}
-		s_rf_last_begin_entry = t_begin_entry;
-		s_rf_have_last_begin_entry = true;
-		//	Not yet true this frame - only set at the tail below, which an
-		//	early return (minimized/unrecoverable swapchain) never reaches.
-		//	Must be cleared here, not left at last frame's value: End()
-		//	must never charge THIS frame's seqrender_span against a stale
-		//	begin_exit several skipped frames back.
-		s_rf_begin_ok_this_frame = false;
 
 		//	Presentation-suppression latch: R4's guard ahead of Present() (dxRenderDeviceRender.cpp: "if (!IsSVPFrame() &&
 		//	!isCamReady) Present(...)"), inverted and moved up front, before BeginFrame chooses acquire-vs-offscreen: R5's frame loop must
@@ -1363,9 +1168,7 @@ public:
 			}
 		}
 
-		u64 t0 = r5_diag_qpc(dbg);
 		bool began = FrameLoopVK.BeginFrame(clear_r, clear_g, clear_b, offscreen_target);
-		s_rfb_ticks[RFB_BeginFrame] += r5_diag_qpc(dbg) - t0;
 		if (!began)
 		{
 			// swapchain out of date (resize/minimize): run the same
@@ -1375,24 +1178,19 @@ public:
 			// old extent. Minimized or otherwise unrecreatable: the bracket
 			// refuses and this frame is simply skipped - End() sees
 			// m_frame_valid clear and does nothing.
-			const u64 t1 = r5_diag_qpc(dbg);
 			u32 w = 0, h = 0;
 			SelectResolution(m_hwnd, w, h);
 			//	Backed off after a failed recreate on a surface with pixels: skip
 			//	the frame without touching anything. A minimized window falls
 			//	through to the bracket's own cheap refusal, as before.
 			if (m_recreate_retry_at && CPU::QPC() < m_recreate_retry_at && !IsIconic(m_hwnd))
-			{
-				s_rfb_ticks[RFB_Recreate] += r5_diag_qpc(dbg) - t1;
 				return;
-			}
 			if (!RecreateSwapchainBracket(w, h, !!FrameLoopVK.m_recreate_swapchain_only))
 			{
 				if (m_recreate_had_pixels)
 					RecreateGateArm();
 				else
 					RecreateGateClear();
-				s_rfb_ticks[RFB_Recreate] += r5_diag_qpc(dbg) - t1;
 				return;
 			}
 			//	RecreateSwapchainBracket deletes and reconstructs Target
@@ -1410,12 +1208,10 @@ public:
 					if (r5_throttled(s_offscreen_missing_retry_next, 5000))
 						VkLog(ELogCategory::Resource, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
 						    "VK SVP: offscreen frame target unavailable after swapchain recreate, frame skipped");
-					s_rfb_ticks[RFB_Recreate] += r5_diag_qpc(dbg) - t1;
 					return;
 				}
 			}
 			began = FrameLoopVK.BeginFrame(clear_r, clear_g, clear_b, offscreen_target);
-			s_rfb_ticks[RFB_Recreate] += r5_diag_qpc(dbg) - t1;
 			if (!began)
 				return;
 		}
@@ -1434,10 +1230,8 @@ public:
 		// BeginFrame, not before: BeginFrame is what waits out this frame
 		// slot's previous submit, and rewinding the cursor any earlier would
 		// let this frame overwrite constants the GPU is still reading.
-		t0 = r5_diag_qpc(dbg);
 		ConstantRingVK.OnFrameBegin(FrameLoopVK.frame_index);
 		IndirectRingVK.OnFrameBegin(FrameLoopVK.frame_index);
-		s_rfb_ticks[RFB_Ring] += r5_diag_qpc(dbg) - t0;
 
 		// R4 parity: dxRenderDeviceRender::Begin's RCache.OnFrameBegin() -
 		// invalidates every raw RT/ZB/texture binding identity, zeroes
@@ -1447,9 +1241,7 @@ public:
 		// the manual Vertex/Index.vk_frame_begin() calls this replaces used
 		// to here directly. Same "after BeginFrame" requirement, same
 		// reason.
-		t0 = r5_diag_qpc(dbg);
 		RCache.OnFrameBegin();
-		s_rfb_ticks[RFB_RCacheBegin] += r5_diag_qpc(dbg) - t0;
 
 		// Frees images and geometry buffers whose retire frame the timeline has
 		// passed; cheap no-ops when nothing retired. RenderTargetsVK's own retired
@@ -1457,17 +1249,9 @@ public:
 		// (the shadow buckets ensure_spot_smap_size/ensure_point_smap_size now
 		// repoint rather than destroy()+create()) must not be freed while the
 		// still-recording frame command buffer already references it.
-		t0 = r5_diag_qpc(dbg);
 		TexturesVK.CollectGarbage();
-		s_rfb_ticks[RFB_TexGC] += r5_diag_qpc(dbg) - t0;
-
-		t0 = r5_diag_qpc(dbg);
 		RenderTargetsVK.CollectGarbage();
-		s_rfb_ticks[RFB_RtGC] += r5_diag_qpc(dbg) - t0;
-
-		t0 = r5_diag_qpc(dbg);
 		HWVK.CollectStaticBuffers();
-		s_rfb_ticks[RFB_StaticBuf] += r5_diag_qpc(dbg) - t0;
 
 		//	Publish/discard whatever vk_residency (manual mip demotion/promotion)
 		//	candidates finished building since the last tick - MUST run before any
@@ -1475,9 +1259,7 @@ public:
 		//	vk_submit_dispatch), the same ordering requirement CollectGarbage
 		//	above has for retired images. An empty queue is one guarded size
 		//	check.
-		t0 = r5_diag_qpc(dbg);
 		r5_vk_residency_tick();
-		s_rfb_ticks[RFB_Residency] += r5_diag_qpc(dbg) - t0;
 
 		//	Shader bus texture lanes: re-point each `$user$bus_<id>` alias at its
 		//	lane texture's current surface before any draw samples it. After the
@@ -1498,31 +1280,12 @@ public:
 		//	scratch) is re-pointed only once the target it names has been created above, so it does
 		//	not show last frame's surface (or none) for the frame the target first appears.
 		r5_bus_textures_update();
-
-		//	Marks Begin()'s tail - only reached on the path that actually
-		//	completes Begin(). End()'s seqrender_span is measured against
-		//	this timestamp.
-		s_rf_begin_exit_tick = r5_diag_qpc(dbg);
-		s_rf_begin_ok_this_frame = true;
-		++s_rfb_frames;
 	}
 
 	virtual void Clear() {}
 
 	virtual void End()
 	{
-		const bool dbg = RenderDebug::Enabled();
-		//	Marks End()-entry: closes out THIS frame's seqrender_span
-		//	(Begin-return to End-entry: seqRender.Process/CRender::Render +
-		//	optional Statistic::Show) against Begin()'s own tail timestamp,
-		//	IF Begin() reached it this frame - never against a stale one
-		//	left over from a skipped frame.
-		const u64 t_end_entry = r5_diag_qpc(dbg);
-		if (s_rf_begin_ok_this_frame)
-			s_rf_seqrender_ticks += t_end_entry - s_rf_begin_exit_tick;
-		else
-			++s_rf_seqrender_skips;
-
 		// R4 parity: dxRenderDeviceRender::End's RCache.OnFrameEnd() - under
 		// USE_VK this just invalidates the same raw binding identity table
 		// OnFrameBegin() clears, so a shader/texture/RT pointer this frame
@@ -1531,25 +1294,8 @@ public:
 		// which never ran this tick either when the frame was skipped
 		// (minimized/out-of-date). Position otherwise mirrors R4: first
 		// thing in End(), before any screenshot/grade/present work below.
-		u64 t0 = r5_diag_qpc(dbg);
 		if (FrameLoopVK.m_frame_valid)
 			RCache.OnFrameEnd();
-		s_rfe_ticks[RFE_RCacheEnd] += r5_diag_qpc(dbg) - t0;
-		//	Vanilla caveat: stock 1.5.3 ships no scope_lense_fov, so CWeapon::UpdateSecondVP never calls SetSVPActive(true),
-		//	Device.m_SecondViewport.isActive never goes true, and RImplementation.m_svp_frame (latched once per frame at
-		//	CRender::Render()'s frustum-build site) is never true: this fires zero times on a vanilla session. NOTE: an observed SVP
-		//	frame proves only that IsSVPFrame() read true here - UpdateSecondVP() retains the PRIOR active state whenever its
-		//	weapon/ownership/active-item guard fails, so it does not prove the CURRENT weapon armed scope_lense_fov. Presentation
-		//	suppression is latched at Begin; this observation is diagnostic, not an EndFrame gate.
-		if (RenderDebug::Enabled() && RImplementation.m_svp_frame && r5_report_once("VK SVP: frame observed"))
-			VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-			    "VK SVP: an SVP frame reached End() this session (frameDelay %u) - "
-			    "Begin()'s suppression latch should have diverted it to the offscreen "
-			    "final-frame target and RenderToTarget(rtSVP) should have captured it "
-			    "from there; its absence for a whole session is this config's "
-			    "inertness proof.",
-			    u32(Device.m_SecondViewport.GetSVPFrameDelay()));
-
 		//	Pre-grade screenshot capture: recorded BEFORE
 		//	r5_output_grade_apply() below, so what the mirror holds is the
 		//	swapchain as of this point. This is the instance every
@@ -1557,10 +1303,8 @@ public:
 		//	ScreenshotAsyncEnd) reads, the async one through the latch the
 		//	call below freezes out of it in the same command buffer. Only
 		//	recorded when r5_screenshot_mirror_wanted() says someone reads it.
-		t0 = r5_diag_qpc(dbg);
 		r5_screenshot_mirror_update_pregrade();
 		r5_screenshot_mirror_latch_async();
-		s_rfe_ticks[RFE_Mirror] += r5_diag_qpc(dbg) - t0;
 
 		//	Shader bus readbacks of the back buffer, and of the script targets, their history and the
 		//	buffer lanes at the frame's end (r5_bus_readback.h): the copies are recorded here, ahead of
@@ -1575,14 +1319,8 @@ public:
 		//	point in the frame where the pass can cover the UI as well as the
 		//	scene - r5_output_grade_apply() itself skips the presentation-only
 		//	grade on a suppressed (offscreen) frame, see its own header comment.
-		t0 = r5_diag_qpc(dbg);
 		r5_output_grade_apply();
-		s_rfe_ticks[RFE_Grade] += r5_diag_qpc(dbg) - t0;
 
-		//	vk_stats snapshot point and cadence: retained so
-		//	r5_vk_stats_end_frame below - the LAST call in End() - can see
-		//	whether this frame actually reached the GPU.
-		t0 = r5_diag_qpc(dbg);
 		//	EndFrame clears m_offscreen_active; latch it first. A suppressed (SVP)
 		//	frame submits but never refreshes the screenshot mirror, so it must
 		//	neither invalidate the last presented mirror nor count against the
@@ -1590,96 +1328,11 @@ public:
 		//	already skips offscreen frames, so there is nothing for its commit to stamp.
 		const BOOL was_offscreen = FrameLoopVK.m_offscreen_active;
 		const BOOL submitted = FrameLoopVK.EndFrame();
-		s_rfe_ticks[RFE_EndFrame] += r5_diag_qpc(dbg) - t0;
 		const BOOL mirror_submitted = submitted && !was_offscreen;
 		r5_screenshot_mirror_commit(mirror_submitted);
 		r5_bus_readback_commit(submitted);
 		r5_screenshot_mirror_collect_retired(false);
 		r5_screenshot_service_pending(mirror_submitted);
-
-		// Heartbeat: a pulse of what actually reached the GPU, so "nothing on
-		// screen" can be told apart from "nothing submitted" without a debugger
-		// attached.
-		//
-		// Throttled on the wall clock, NOT on a frame count. A frame-count pulse
-		// stretches with the framerate: 600 frames is ten seconds at 60 fps but
-		// well over a minute once validation is on, so the only pulse that
-		// reaches the log is the menu's, which then reads as if it were in-game.
-		static u32 frames = 0;
-		static u32 prev_frames = 0;
-		static u32 prev_draws = 0, prev_skipped = 0;
-		static u32 next_pulse = 0;
-		++frames;
-		if (RenderDebug::Enabled() && r5_throttled(next_pulse, 10000))
-		{
-			const u32 span = frames - prev_frames;
-			VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-			    "VK frame %u: %u draws, %u skipped (last %u frames), %u pipelines, %u hits, ring %uK peak",
-			    frames, DrawStatsVK.draws - prev_draws, DrawStatsVK.draws_skipped - prev_skipped, span,
-			    u32(PipelineManagerVK.builds), u32(PipelineManagerVK.hits), u32(ConstantRingVK.cursor / 1024));
-		r5_report_dump();
-			VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-			    "VK frame %u: UI flushes %u (%u empty, %u with no open scope) - a non-zero "
-			    "no-scope count is the in-game UI drawing where nothing can land",
-			    frames, DrawStatsVK.ui_flushes, DrawStatsVK.ui_empty_flushes,
-			    DrawStatsVK.ui_flushes_no_scope);
-			//	The CPU/GPU split. gpu_wait is time blocked in BeginFrame on the
-			//	frame slot's previous submit; if it is most of the frame budget
-			//	the CPU is already done and the cost is the GPU or the driver
-			//	paging VRAM, and shaving draw calls will change nothing.
-			if (FrameLoopVK.gpu_wait_frames)
-				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-				    "VK frame %u: blocked on GPU %.1f ms/frame over %u frames "
-				    "(the rest of the frame is CPU)",
-				    frames, FrameLoopVK.gpu_wait_ms / float(FrameLoopVK.gpu_wait_frames),
-				    FrameLoopVK.gpu_wait_frames);
-			FrameLoopVK.gpu_wait_ms = 0.f;
-			FrameLoopVK.gpu_wait_frames = 0;
-
-			//	Per-frame detail stats, zeroed in Begin() above. The "reset" field proves to a log reader that the reset path really
-			//	ran. The last field is the DECOMPRESSION queue, not a visible count: cache_task holds slots not yet unpacked, so it reads
-			//	zero whenever the cache is warm. Labelling it "slots visible" would contradict a non-zero dip count and mislead
-			//	comparisons against the D3D path.
-			{
-				const bool have = RImplementation.has_details();
-				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-				    "VK details: %u dips, %u verts | batch %u | %u slots awaiting unpack | reset yes",
-				    RCache.stat.r.s_details.dips,
-				    RCache.stat.r.s_details.verts,
-				    have ? RImplementation.Details->hw_BatchSize : 0u,
-				    have ? u32(RImplementation.Details->cache_task.size()) : 0u);
-			}
-			//	Failure sentinels + the validation-classification line they call
-			//	through to. Full VUID census and per-pass cost table stay off the
-			//	heartbeat (full_census = FALSE) - they print once unconditionally at
-			//	shutdown instead, in DestroyHW below.
-			r5_report_sentinels(FALSE);
-			prev_frames = frames;
-			prev_draws = DrawStatsVK.draws;
-			prev_skipped = DrawStatsVK.draws_skipped;
-		}
-
-		//	vk_stats snapshot point and cadence: the LAST call
-		//	in End(), after every screenshot/mirror/grade-capture commit above
-		//	- unconditional, never gated on RenderDebug::Enabled() or `vk_stats on`.
-		r5_vk_stats_end_frame(submitted);
-
-		//	Marks End()-exit - the one timestamp the engine_gap measurement
-		//	is defined against. Unconditional and unguarded: End() has no
-		//	early return, so this always runs, every frame, keeping the
-		//	next Begin()-entry's engine_gap pairing fresh.
-		s_rf_last_end_exit = r5_diag_qpc(dbg);
-		s_rf_end_exit_fresh = true;
-		++s_rfe_frames;
-		//	Per-frame distributions (vkDraw.h VK_FrameDistStats). Every frame,
-		//	unlike the window means above: the whole bracket, this frame's
-		//	Begin()-entry to this End()-exit (Begin() always stamps its entry,
-		//	so s_rf_last_begin_entry is this frame's). engine_gap and period
-		//	are recorded at the next Begin()-entry, where they are computed.
-		if (RenderDebug::Enabled() && s_rf_have_last_begin_entry)
-			FrameDistVK.seqrender.Record(s_rf_last_end_exit - s_rf_last_begin_entry);
-		if (RenderDebug::Enabled() && r5_throttled(s_rf_next_report, 1000))
-			r5_frame_bracket_report();
 	}
 
 	virtual void ClearTarget() {}

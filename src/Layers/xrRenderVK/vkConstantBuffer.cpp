@@ -8,7 +8,6 @@
 #include "vkLog.h"
 #include "../xrRender/r_constants.h"
 
-VK_BonePaletteStats BonePaletteStatsVK;
 
 
 void VK_ConstantBufferShadow::Reserve(u32 bytes)
@@ -248,49 +247,7 @@ void VK_ConstantBufferShadow::seta_rows(R_constant* C, R_constant_load& L, u32 e
     if (!dst)
         return;
 
-    if (RenderDebug::Enabled())
-    {
-        BonePaletteStatsVK.bulk_calls.fetch_add(1, std::memory_order_relaxed);
-        BonePaletteStatsVK.bulk_rows.fetch_add(n, std::memory_order_relaxed);
-    }
     memcpy(dst, rows, lineSize * n);
-}
-
-u32 VK_ConstantBufferShadow::VerifyRows(R_constant* C, R_constant_load& L, u32 e, const Fvector4* rows, u32 row_count)
-{
-    const u32 base = u32(L.index) + lineSize * e;
-    u32 bad = 0;
-    u32 checked = 0;
-    u32 first_bad = u32(-1);
-    //	Legacy parity, derived row by row (NOT from seta_rows' max_rows): row i is
-    //	present iff base + 16*(i+1) <= m_size; the first row that is not ends the run.
-    for (u32 i = 0; i < row_count; ++i)
-    {
-        const u32 off = base + lineSize * i;
-        if (off + lineSize > m_size)
-            break;
-        ++checked;
-        if (0 != memcmp(m_data.data() + off, &rows[i], lineSize))
-        {
-            if (first_bad == u32(-1))
-                first_bad = i;
-            ++bad;
-        }
-    }
-    BonePaletteStatsVK.verify_calls.fetch_add(1, std::memory_order_relaxed);
-    BonePaletteStatsVK.verify_rows.fetch_add(checked, std::memory_order_relaxed);
-    if (bad)
-    {
-        BonePaletteStatsVK.verify_bad_calls.fetch_add(1, std::memory_order_relaxed);
-        BonePaletteStatsVK.verify_bad_rows.fetch_add(bad, std::memory_order_relaxed);
-        static std::atomic<bool> s_logged{false};
-        if (!s_logged.exchange(true, std::memory_order_relaxed))
-            RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                "VK bone palette: bulk set_ca_rows left %u of %u rows differing from the legacy per-row write "
-                "('%s' element %u, first bad row %u) - the packing or the bulk write is wrong",
-                bad, checked, C->name.c_str(), e, first_bad);
-    }
-    return bad;
 }
 
 void* VK_ConstantBufferShadow::AccessDirect(R_constant_load& L, u32 DataSize)

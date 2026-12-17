@@ -3,7 +3,6 @@
 #include "stdafx.h"
 #include "../xrRender/RenderDebug.h"
 #include "vkDraw.h"
-#include "vkStats.h"
 //	The injected CResourceManager (VK_SetResourceManager) + FindTexture, for the name-driven
 //	unbound-slot resolution below.
 #include "../xrRender/ResourceManager.h"
@@ -80,7 +79,7 @@ void VK_SetResourceManager(CResourceManager* rm)
 // list BY VALUE against what the last push recorded into THIS command buffer
 // (pBufferInfo/pImageInfo name storage rebuilt every assembly, so those
 // pointers compare equal while naming different contents) and skips the push
-// when they agree. VK_DescAssemblyCache (below DrawStatsVK's fields, just
+// when they agree. VK_DescAssemblyCache (just
 // above PrepareDrawVK) sits in FRONT of that and skips the ASSEMBLY itself
 // (the two walks that build the list, with their texture-view/sampler
 // resolution and constant-ring upload decisions) when a per-entry fingerprint
@@ -106,7 +105,7 @@ struct VK_StencilOps
 //	The blend constants (r5_set_blend_constants, vkDraw.h). A struct rather than float[4] so the
 //	state cache's ChangedBytes can assign it. The stamp is the engine frame the value was set in;
 //	a stale stamp reads as zeros, which is this slot's frame-begin reset: no per-frame hook in
-//	this file runs unconditionally (r5_vk_stats_end_frame is -dxdebug gated, and resetting with the
+//	this file runs unconditionally, and resetting with the
 //	draw cache would wipe a live value when a frame splits its command buffer), and the stamp needs
 //	none.
 struct VK_BlendConstants
@@ -204,14 +203,13 @@ struct VK_DrawStateCache
 	//	bind or by a push/bind of set 1 through any graphics layout (Vulkan's
 	//	descriptor-set binding rule only disturbs HIGHER sets). One bind per
 	//	command buffer therefore suffices; the handle changes when a console
-	//	aniso/bias change rebuilds the set. Reset() and the PurgeEpoch/bisect
-	//	resets in PrepareDrawVK clear it, like desc_valid.
+	//	aniso/bias change rebuilds the set. Reset() and the PurgeEpoch
+	//	reset in PrepareDrawVK clear it, like desc_valid.
 	VkDescriptorSet canon_set = VK_NULL_HANDLE;
 
-	//	Full re-arm: a new command buffer, or any scope switch while the
-	//	elision cache is bisected off. Only the handles need clearing; `primed`
+	//	Full re-arm: a new command buffer. Only the handles need clearing; `primed`
 	//	covers every value slot at once. A scope switch on the SAME command
-	//	buffer with elision on does NOT come here - vkCmdEndRendering/
+	//	buffer does NOT come here - vkCmdEndRendering/
 	//	vkCmdBeginRendering leave pipeline, dynamic state, vertex/index and push
 	//	descriptor bindings alone, so only scope_generation moves.
 	void Reset(VkCommandBuffer c, u32 generation, u64 serial)
@@ -299,29 +297,20 @@ struct VK_DrawStateCache
 
 	//	TRUE when the command must be recorded - the value differs from the one
 	//	recorded last, or nothing has been recorded into this buffer yet.
-	//	Counts the skip otherwise; that count is what the elision line reports.
-	//	`id` names which of the 14 dynamic states this call guards
-	//	(VK_DynStateId, vkDraw.h) so DrawStatsVK.dynstate_issued/_elided can
-	//	report per-state instead of only the lumped dynstate_skipped total.
 	template <class T>
-	BOOL Changed(T& slot, const T& value, VK_DynStateId id)
+	BOOL Changed(T& slot, const T& value)
 	{
-		return Changed(slot, value, id, primed);
+		return Changed(slot, value, primed);
 	}
 
 	//	`armed` is the flag that vouches for this slot: `primed` for the
 	//	always-recorded states, `stencil_primed` for the stencil values.
 	template <class T>
-	BOOL Changed(T& slot, const T& value, VK_DynStateId id, BOOL armed)
+	BOOL Changed(T& slot, const T& value, BOOL armed)
 	{
 		if (armed && slot == value)
-		{
-			++DrawStatsVK.dynstate_skipped;
-			++DrawStatsVK.dynstate_elided[id];
 			return FALSE;
-		}
 		slot = value;
-		++DrawStatsVK.dynstate_issued[id];
 		return TRUE;
 	}
 
@@ -331,22 +320,17 @@ struct VK_DrawStateCache
 	//	comparison. Floats compare bitwise on purpose - each draw recomputes
 	//	them from the same inputs, so equal inputs give identical bits.
 	template <class T>
-	BOOL ChangedBytes(T& slot, const T& value, VK_DynStateId id)
+	BOOL ChangedBytes(T& slot, const T& value)
 	{
-		return ChangedBytes(slot, value, id, primed);
+		return ChangedBytes(slot, value, primed);
 	}
 
 	template <class T>
-	BOOL ChangedBytes(T& slot, const T& value, VK_DynStateId id, BOOL armed)
+	BOOL ChangedBytes(T& slot, const T& value, BOOL armed)
 	{
 		if (armed && 0 == memcmp(&slot, &value, sizeof(T)))
-		{
-			++DrawStatsVK.dynstate_skipped;
-			++DrawStatsVK.dynstate_elided[id];
 			return FALSE;
-		}
 		slot = value;
-		++DrawStatsVK.dynstate_issued[id];
 		return TRUE;
 	}
 };
@@ -475,10 +459,8 @@ static bool r5_view_type_fits_dim(u32 view_type, u16 dim)
 	}
 }
 
-//	Fast hits / fills / -dxdebug audit results. File-local: read only by the
-//	per-second -dxdebug line in the elision pulse.
-static u32 s_view_cache_hits = 0, s_view_cache_fills = 0;
-static u32 s_view_cache_audits = 0, s_view_cache_audit_bad = 0;
+//	Fast-hit count: paces the -dxdebug view-cache audit (every 16th hit).
+static u32 s_view_cache_hits = 0;
 
 // ---------------------------------------------------------------------------
 // Descriptor ASSEMBLY cache. VK_DrawStateCache above elides the PUSH when an
@@ -581,15 +563,11 @@ static u32 s_view_cache_audits = 0, s_view_cache_audit_bad = 0;
 // dxdebug VERIFICATION MODE, SAMPLED: a draw that avoided a full assemble()
 // may re-run the real walk into scratch storage and memcmp it against the list
 // about to be reused. Doing that on every such draw would cost what the cache
-// saves and sits inside `prep`'s QPC bracket, so it is sampled at 1-in-64
-// (R5_DescAuditSampleMask); a systematic fingerprint miss still surfaces
-// within seconds. The audit's own cost is timed separately (one CPU::QPC()
-// pair on an audited draw, accumulated into s_desc_audit_ticks) so
-// vk_submit_draw's report can subtract it from `prep` and print it as its own
-// field. Compare-only: it changes no CBackend or GPU state. Zero `stale`
-// across a capture is this cache's evidence that deps 1-8 are the complete
-// list; a nonzero count means they are not, and that draw is wrong for as
-// long as the bad entry survives.
+// saves, so it is sampled at 1-in-64 (R5_DescAuditSampleMask); a systematic
+// fingerprint miss still surfaces within seconds. Compare-only: it changes no
+// CBackend or GPU state. No `STALE` line across a capture is this cache's
+// evidence that deps 1-8 are the complete list; one means they are not, and
+// that draw is wrong for as long as the bad entry survives.
 //
 // 4 WAYS. What is cached is the HOST-SIDE write list (the VkWriteDescriptorSet
 // array plus the buffer/image infos it points into), not a VkDescriptorSet: a
@@ -619,8 +597,8 @@ static u32 s_view_cache_audits = 0, s_view_cache_audit_bad = 0;
 //     trusting pointer identity of `state` across draws that touched other
 //     states in between.
 //   - The audit samples restores at 1-in-8 (on top of the ordinary 1-in-64); a
-//     restore whose audit disagrees is logged as an error and counted
-//     (s_desc_cache_stale, the `stale` field of the `VK desc cache` line).
+//     restore whose audit disagrees is logged as an error
+//     (the `VK desc cache: STALE list` line).
 // Ring offsets are never cached (refreshed every draw).
 // ---------------------------------------------------------------------------
 //	Way headers, split out of VK_DescAssemblyCache. A lookup probes every way's
@@ -704,13 +682,6 @@ struct VK_DescAssemblyCache
 		//	registry generation still matches this AND the resolved texture's surface
 		//	is unchanged. A null `texture` is a cached "no such registered texture".
 		u64 name_fallback_reg_gen = 0;
-		//	Attribution only (see VK_DrawStats::descriptor_full_rebuild_rt_generation) -
-		//	not read by the clean-check above, so stamping/reading these never
-		//	changes full_rebuild. Sampled once, in assemble(), the same moment
-		//	`surface` is captured: `rt_generation_at_build` is only meaningful
-		//	when `surface_is_rt` is TRUE.
-		BOOL surface_is_rt = FALSE;
-		u32 rt_generation_at_build = 0;
 		//	--- texel-buffer SRV entry (dependency 9) ---
 		//	The VK_BufferBind of a graphics Buffer<T> binding (null for every
 		//	other entry), with the view and creation token the resolver answered
@@ -747,16 +718,6 @@ static u32 s_desc_mru = 0;               // way that served the previous draw
 static u64 s_desc_way_clock = 0;         // LRU clock, ticks on every most-recently-used change
 static u64 s_desc_ways_purge_epoch = 0;  // PipelineManagerVK.PurgeEpoch() the ways were built under
 
-//	Window counters for the `VK desc cache` line. Lookups happen only on a draw whose
-//	most recently used way did not match: `hits` found the key in another way,
-//	`misses` did not (full assemble into a victim), `evicted` = misses whose victim
-//	held a live list, `stale` = audited hits (restores) the audit found out of date.
-static u32 s_desc_cache_hits = 0, s_desc_cache_misses = 0, s_desc_cache_evicted = 0;
-static u32 s_desc_cache_stale = 0, s_desc_cache_hit_audits = 0;
-//	Audited lists whose only difference was a texture that finished streaming in between this
-//	draw's validation and the audit's own re-resolve (see PrepareDrawVK's audit); window counter.
-static u32 s_desc_cache_stream_race = 0;
-
 static void r5_desc_ways_invalidate()
 {
 	for (VK_DescWayHeader& w : s_desc_hdr)
@@ -765,21 +726,10 @@ static void r5_desc_ways_invalidate()
 
 //	Audit sampling: free-running, persists across draws - see PrepareDrawVK's
 //	dxdebug verification block for why 1-in-64 still catches a real dependency
-//	miss within seconds against millions of draws a session, and why the audit's
-//	own cost has to be pulled out from under `prep`'s bracket to keep prep
-//	readable as real assembly cost. s_desc_audit_ticks is a window total, read
-//	and zeroed by vk_submit_draw's split report exactly like
-//	s_split_prep_ticks/s_split_cmd_ticks there; it lives at file scope rather
-//	than as a local static because both functions need it.
+//	miss within seconds against millions of draws a session.
 enum { R5_DescAuditSampleMask = 63 }; // 1 in 64 (2^6) of the draws that avoid a full assemble()
 static u32 s_desc_audit_counter = 0;
-static u64 s_desc_audit_ticks = 0;
 
-
-//	Wall-clock throttle shared by every periodic diagnostic (r5.h). Declared
-//	rather than included: r5.h is the renderer layer above this one, and the two
-//	link into the same binary.
-bool r5_throttled(u32& next, u32 period_ms);
 
 //	Console r__tf_aniso / r__tf_mipbias change: SamplerCacheVK bumps its
 //	generation, and the next draw or dispatch rewrites every live vkState's
@@ -982,7 +932,6 @@ BOOL R5_DrawPrep::ResolveGraphicsPipeline(R5_DrawPrep& p)
 	p.tessellated = tessellated;
 	if ((hs != nullptr) != (ds != nullptr))
 	{
-		++DrawStatsVK.draws_bad_tess;
 		r5_report_gap("draw has only one tessellation stage bound - skipped");
 		return FALSE;
 	}
@@ -1035,7 +984,6 @@ BOOL R5_DrawPrep::ResolveGraphicsPipeline(R5_DrawPrep& p)
 	if (c.key_valid && c.key == key)
 	{
 		pso = c.entry;
-		++DrawStatsVK.pipeline_lookups_skipped;
 	}
 	else
 	{
@@ -1065,7 +1013,6 @@ BOOL R5_DrawPrep::ResolveGraphicsPipeline(R5_DrawPrep& p)
 
 	if (VK_NULL_HANDLE == pso.pipeline)
 	{
-		++DrawStatsVK.draws_no_pipeline;
 		r5_report_gap("no pipeline for the recorded state - draw skipped");
 		return FALSE;
 	}
@@ -1076,7 +1023,6 @@ BOOL R5_DrawPrep::ResolveGraphicsPipeline(R5_DrawPrep& p)
 	//	already logged why).
 	if (VK_NULL_HANDLE == SamplerCacheVK.CanonSet())
 	{
-		++DrawStatsVK.draws_no_pipeline;
 		r5_report_gap("canonical sampler set unavailable - draw skipped");
 		return FALSE;
 	}
@@ -1107,13 +1053,11 @@ BOOL R5_DrawPrep::ResolveGraphicsPipeline(R5_DrawPrep& p)
 		//	  what the memo's write list names IS the set's content;
 		//	- a layout this memo does not name, any new command buffer, scope
 		//	  bisect or PurgeEpoch move clears it (Reset/PrepareDrawVK above).
-		//	The stale-descriptor audit (descriptor_audit_*) checks the assembled
+		//	The stale-descriptor audit checks the assembled
 		//	write list against a fresh walk, which this does not touch.
 		if (c.desc_layout != pso.layout)
 			c.desc_valid = FALSE;
 	}
-	else
-		++DrawStatsVK.pipeline_binds_skipped;
 	return TRUE;
 }
 
@@ -1140,15 +1084,6 @@ void R5_DrawPrep::RecordDynamicState(R5_DrawPrep& p)
 	const auto& m_scissor = p.be.m_scissor;
 	const auto& m_scissor_enabled = p.be.m_scissor_enabled;
 	const auto& m_scissor_who = p.be.m_scissor_who;
-	//	c.primed here is the same value every Changed()/ChangedBytes() call
-	//	below will see: entering this block unprimed means none of the 14 can
-	//	elide this draw no matter how unchanged the values are (both gate on
-	//	`primed` before comparing). primed_entries+unprimed_entries == every
-	//	draw that reaches here, split by whether elision was even possible.
-	if (c.primed)
-		++DrawStatsVK.dynstate_cache_primed_entries;
-	else
-		++DrawStatsVK.dynstate_cache_unprimed_entries;
 	//	Negative height flips NDC Y to where D3D has it; the origin moves to the
 	//	bottom edge to compensate. See R5_FRONT_FACE for the winding half of the
 	//	same convention.
@@ -1175,7 +1110,7 @@ void R5_DrawPrep::RecordDynamicState(R5_DrawPrep& p)
 	vp.height = -vp_h;
 	vp.minDepth = r5_vp_depth_min;
 	vp.maxDepth = r5_vp_depth_max;
-	if (c.ChangedBytes(c.vp, vp, VK_DYNSTATE_VIEWPORT))
+	if (c.ChangedBytes(c.vp, vp))
 		vkCmdSetViewport(cmd, 0, 1, &vp);
 
 	VkRect2D sc{};
@@ -1250,7 +1185,6 @@ void R5_DrawPrep::RecordDynamicState(R5_DrawPrep& p)
 		const s64 y2 = std::clamp<s64>(raw_y2, 0, sh64);
 		if (x1 != raw_x1 || x2 != raw_x2 || y1 != raw_y1 || y2 != raw_y2)
 		{
-			++DrawStatsVK.scissor_clamped;
 			scissor_out_of_range = true;
 		}
 		sc.offset = {s32(x1), s32(y1)};
@@ -1280,11 +1214,11 @@ void R5_DrawPrep::RecordDynamicState(R5_DrawPrep& p)
 		    sc.offset.x, sc.offset.y, sc.extent.width, sc.extent.height);
 	}
 
-	if (c.ChangedBytes(c.scissor, sc, VK_DYNSTATE_SCISSOR))
+	if (c.ChangedBytes(c.scissor, sc))
 		vkCmdSetScissor(cmd, 0, 1, &sc);
 
 	const VkCullModeFlags cull = r5_cull_mode(cull_mode);
-	if (c.Changed(c.cull, cull, VK_DYNSTATE_CULL_MODE))
+	if (c.Changed(c.cull, cull))
 		vkCmdSetCullMode(cmd, cull);
 
 	//	vkCmdSetPrimitiveTopology may only move within the topology class the
@@ -1300,7 +1234,7 @@ void R5_DrawPrep::RecordDynamicState(R5_DrawPrep& p)
 	//	D3D value.
 	const VkPrimitiveTopology topology = tessellated ? VK_PRIMITIVE_TOPOLOGY_PATCH_LIST
 	                                                  : r5_topology(m_PrimitiveTopology);
-	if (c.Changed(c.topology, topology, VK_DYNSTATE_PRIMITIVE_TOPOLOGY))
+	if (c.Changed(c.topology, topology))
 		vkCmdSetPrimitiveTopology(cmd, topology);
 
 	//	D3D semantics: with no DSV bound, depth test and write silently no-op.
@@ -1311,16 +1245,16 @@ void R5_DrawPrep::RecordDynamicState(R5_DrawPrep& p)
 	//	state reaching a depth-less scope gets the D3D behaviour instead.
 	const bool scope_has_depth = (VK_FORMAT_UNDEFINED != RenderScopeVK.DepthFormat());
 	const VkBool32 depth_test = (z_enable && scope_has_depth) ? VK_TRUE : VK_FALSE;
-	if (c.Changed(c.depth_test, depth_test, VK_DYNSTATE_DEPTH_TEST_ENABLE))
+	if (c.Changed(c.depth_test, depth_test))
 		vkCmdSetDepthTestEnable(cmd, depth_test);
 	//	Depth write is the one depth state CBackend has no override field for -
 	//	nothing calls a set_ZWrite - so it comes straight off the state block.
 	const vkState* const draw_vk_state = (const vkState*)state;
 	const VkBool32 depth_write = (draw_vk_state && draw_vk_state->z_write && scope_has_depth) ? VK_TRUE : VK_FALSE;
-	if (c.Changed(c.depth_write, depth_write, VK_DYNSTATE_DEPTH_WRITE_ENABLE))
+	if (c.Changed(c.depth_write, depth_write))
 		vkCmdSetDepthWriteEnable(cmd, depth_write);
 	const VkCompareOp depth_op = r5_compare_op(z_func);
-	if (c.Changed(c.depth_op, depth_op, VK_DYNSTATE_DEPTH_COMPARE_OP))
+	if (c.Changed(c.depth_op, depth_op))
 		vkCmdSetDepthCompareOp(cmd, depth_op);
 
 	//	Stencil gets the same treatment as depth above: D3D no-ops the stencil
@@ -1331,7 +1265,7 @@ void R5_DrawPrep::RecordDynamicState(R5_DrawPrep& p)
 	//	carry one, not merely a depth attachment to exist.
 	const VkBool32 stencil_test =
 		(stencil_enable && scope_has_depth && RenderScopeVK.DepthHasStencil()) ? VK_TRUE : VK_FALSE;
-	if (c.Changed(c.stencil_test, stencil_test, VK_DYNSTATE_STENCIL_TEST_ENABLE))
+	if (c.Changed(c.stencil_test, stencil_test))
 		vkCmdSetStencilTestEnable(cmd, stencil_test);
 	if (stencil_test)
 	{
@@ -1348,14 +1282,14 @@ void R5_DrawPrep::RecordDynamicState(R5_DrawPrep& p)
 		//	Gated on stencil_primed, not primed: an earlier draw in this
 		//	command buffer may have run with the test off, leaving the slots
 		//	holding values this buffer never recorded.
-		if (c.ChangedBytes(c.stencil_ops, ops, VK_DYNSTATE_STENCIL_OP, c.stencil_primed))
+		if (c.ChangedBytes(c.stencil_ops, ops, c.stencil_primed))
 			vkCmdSetStencilOp(cmd, VK_STENCIL_FACE_FRONT_AND_BACK,
 			                  ops.fail, ops.pass, ops.zfail, ops.func);
-		if (c.Changed(c.stencil_mask, stencil_mask, VK_DYNSTATE_STENCIL_COMPARE_MASK, c.stencil_primed))
+		if (c.Changed(c.stencil_mask, stencil_mask, c.stencil_primed))
 			vkCmdSetStencilCompareMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, stencil_mask);
-		if (c.Changed(c.stencil_writemask, stencil_writemask, VK_DYNSTATE_STENCIL_WRITE_MASK, c.stencil_primed))
+		if (c.Changed(c.stencil_writemask, stencil_writemask, c.stencil_primed))
 			vkCmdSetStencilWriteMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, stencil_writemask);
-		if (c.Changed(c.stencil_ref, stencil_ref, VK_DYNSTATE_STENCIL_REFERENCE, c.stencil_primed))
+		if (c.Changed(c.stencil_ref, stencil_ref, c.stencil_primed))
 			vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, stencil_ref);
 		c.stencil_primed = TRUE;
 	}
@@ -1367,20 +1301,12 @@ void R5_DrawPrep::RecordDynamicState(R5_DrawPrep& p)
 	//	buffer even when nothing set them, and afterwards only when the value
 	//	changes. This sits outside `!c.primed` so a mask draw records its factor
 	//	mid-buffer, and before `c.primed = TRUE` so ChangedBytes sees the
-	//	pre-record flag (unprimed: always issues, counts issued, like before).
+	//	pre-record flag (unprimed: always issues).
 	if (!c.primed)
-	{
 		vkCmdSetFrontFace(cmd, R5_FRONT_FACE);
-		++DrawStatsVK.dynstate_issued[VK_DYNSTATE_FRONT_FACE];
-	}
-	else
-	{
-		++DrawStatsVK.dynstate_skipped;
-		++DrawStatsVK.dynstate_elided[VK_DYNSTATE_FRONT_FACE];
-	}
 	{
 		const VK_BlendConstants bc = r5_blend_constants_current();
-		if (c.ChangedBytes(c.blend_const, bc, VK_DYNSTATE_BLEND_CONSTANTS))
+		if (c.ChangedBytes(c.blend_const, bc))
 			vkCmdSetBlendConstants(cmd, c.blend_const.v);
 	}
 	//	Last statement of the block on purpose: every Changed() above has to see
@@ -1448,15 +1374,9 @@ R5_DescWaySel R5_DrawPrep::SelectDescriptorWay(const R5_DrawPrep& p, const vkSta
 		{
 			way_index = found;
 			restored = TRUE;
-			++s_desc_cache_hits;
 		}
 		else
-		{
 			way_index = victim;
-			++s_desc_cache_misses;
-			if (way_usable(s_desc_hdr[victim]))
-				++s_desc_cache_evicted;
-		}
 		s_desc_mru = way_index;
 	}
 	VK_DescWayHeader& dh = s_desc_hdr[way_index];
@@ -1493,10 +1413,7 @@ void R5_DrawPrep::BindGeometry(R5_DrawPrep& p, BOOL indexed)
 			c.vb = buf;
 			c.vb_offset = offset;
 			vkCmdBindVertexBuffers(cmd, 0, 1, &buf, &offset);
-			++DrawStatsVK.buffer_binds_issued;
 		}
-		else
-			++DrawStatsVK.buffer_binds_skipped;
 	}
 
 	if (indexed && ib)
@@ -1511,10 +1428,7 @@ void R5_DrawPrep::BindGeometry(R5_DrawPrep& p, BOOL indexed)
 			c.ib = buf;
 			c.ib_offset = offset;
 			vkCmdBindIndexBuffer(cmd, buf, offset, VK_INDEX_TYPE_UINT16);
-			++DrawStatsVK.buffer_binds_issued;
 		}
-		else
-			++DrawStatsVK.buffer_binds_skipped;
 	}
 }
 
@@ -1535,7 +1449,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	//	targets (menu, loading, UI-only frames) opens the deferred one here.
 	if (!RenderScopeVK.IsOpen() && !FrameLoopVK.OpenPendingFrameScope())
 	{
-		++DrawStatsVK.draws_no_scope;
 		r5_report_gap("draw reached the backend with no rendering scope open - skipped");
 		//	WHICH draw. The tally above proves skipped draws are recurring but
 		//	not what they are, and "a draw was skipped" is only actionable once
@@ -1558,31 +1471,20 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	//	holds; a different buffer or a scope switch means it holds something
 	//	else. See the note on VK_DrawStateCache.
 	VK_DrawStateCache& c = s_draw_cache;
-	//	Split rather than one OR'd counter: proves or refutes "the cache
-	//	resets on nearly every draw" by naming which half of the condition fires. cmd only
-	//	changes at most once a frame (FrameLoopVK.current() is keyed by
-	//	frame_index, bumped once per frame) - a cmd-reset rate anywhere near
-	//	draws/second would itself be the finding. scope only changes on a
+	//	cmd only changes at most once a frame (FrameLoopVK.current() is keyed by
+	//	frame_index, bumped once per frame). scope only changes on a
 	//	VK_RenderScope::Set/End/SetFrameTarget that actually altered the bound
-	//	targets (both guard redundant rebinds - vkRenderTarget.cpp's
-	//	VK_RenderScope::Set,
-	//	SetFrameTarget has no such guard, see the note there) - compare this
-	//	against RenderScopeVK.Opens() deltas in the same window to see which
-	//	scope-open sites are doing the bumping.
+	//	targets (Set guards redundant rebinds; SetFrameTarget has no such guard,
+	//	see the note there).
 	const u64 record_serial = FrameLoopVK.record_serial;
 	const bool cmd_changed = (c.cmd != cmd) || (c.record_serial != record_serial);
 	const bool scope_changed = (c.scope_generation != RenderScopeVK.Generation());
-	if (cmd_changed)
-		++DrawStatsVK.dynstate_cache_reset_cmd;
-	if (scope_changed)
-		++DrawStatsVK.dynstate_cache_reset_scope;
 	//	A scope switch on the same command buffer keeps everything the cache
 	//	holds (Vulkan 1.3 dynamic rendering does not touch pipeline, dynamic
-	//	state, vertex/index or push-descriptor bindings); only the full-record
-	//	bisect path (r__vkdebug_elision 0) resets on every scope
-	//	switch. What the new scope can change is recomputed per draw from the
-	//	live scope below (extent, depth format, key attachment formats).
-	if (cmd_changed || (scope_changed && !r__vkdebug_elision))
+	//	state, vertex/index or push-descriptor bindings). What the new scope can
+	//	change is recomputed per draw from the live scope below (extent, depth
+	//	format, key attachment formats).
+	if (cmd_changed)
 		c.Reset(cmd, RenderScopeVK.Generation(), record_serial);
 	else if (scope_changed)
 		c.scope_generation = RenderScopeVK.Generation();
@@ -1601,26 +1503,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 		//	layouts it was bound through may have been destroyed).
 		c.canon_set = VK_NULL_HANDLE;
 	}
-	//	Bisect switch: 0 forces every draw down the full-record path, turning
-	//	"is the elision cache lying" from a theory into one console toggle.
-	//	The cache is the only state between a healthy walk and a draw, so a
-	//	defect that heals under 0 is convicted, and one that survives 0 has
-	//	exonerated the whole cache in a single run.
-	//	The same switch also disables the descriptor-ASSEMBLY cache
-	//	(VK_DescAssemblyCache above) and the descriptor-push elision below,
-	//	so 0 takes the whole CPU-saving layer out at once; the descriptor
-	//	counts on the elision line below are what separate them afterwards.
-	if (!r__vkdebug_elision)
-	{
-		++DrawStatsVK.dynstate_cache_reset_bisect;
-		c.primed = FALSE;
-		c.stencil_primed = FALSE;
-		c.key_valid = FALSE;
-		c.desc_valid = FALSE;
-		c.canon_set = VK_NULL_HANDLE;
-		r5_desc_ways_invalidate();
-	}
-
 	// --- pipeline ----------------------------------------------------------
 	R5_DrawPrep dp{*this, c, cmd, purge_epoch, {}, false};
 	if (!R5_DrawPrep::ResolveGraphicsPipeline(dp))
@@ -1779,7 +1661,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 						return FALSE;
 					}
 					memcpy(dst, shadow.Data(), shadow.ActiveSize());
-					r5_skin_note_block(u32(shadow.ActiveSize()));
 					shadow.MarkUploaded(offset_buffer, offset, Device.dwFrame, shadow.ActiveSize());
 				}
 
@@ -1837,13 +1718,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 				bool fp_name_fallback = false;
 				u64 fp_reg_gen = 0;
 				u32 fp_view_token = 0;
-				//	Attribution only - see VK_DescAssemblyCache::Entry::
-				//	surface_is_rt/rt_generation_at_build and
-				//	VK_DrawStats::descriptor_full_rebuild_rt_generation. Left
-				//	at their defaults (unused) for a SAMPLER entry, same as
-				//	fp_texture/fp_surface above.
-				bool fp_surface_is_rt = false;
-				u32 fp_rt_generation = 0;
 
 				if (VK_DESCRIPTOR_TYPE_SAMPLER == type)
 				{
@@ -1884,22 +1758,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 					if (t)
 						MarkUsedThisFrame(t); // evaluated for this draw's descriptors - see vkSH_Texture.h
 					fp_surface = t ? (VkImage)t->surface_get_for_bind() : VK_NULL_HANDLE;
-					//	Attribution only - see VK_DescAssemblyCache::Entry::
-					//	surface_is_rt/rt_generation_at_build and
-					//	VK_DrawStats::descriptor_full_rebuild_rt_generation.
-					//	Cost is real and confined to descriptor REBUILDS: for a
-					//	registered texture View() returns straight from the
-					//	texture registry, so this SampledViewOf is a separate
-					//	render-target-guard lookup that did not exist before.
-					//	Ordinary clean hits never reach this block; -dxdebug
-					//	sampled audits do. Measure it, do not assume it free.
-					//	Pure attribution (rebuild-cause counters only), and the lookup
-					//	takes the RT registry lock - so it runs under -dxdebug only; with
-					//	it off an RT swap is counted as SurfaceGeneration instead.
-					fp_surface_is_rt = RenderDebug::Enabled() && fp_surface
-					    && (VK_NULL_HANDLE != RenderTargetsVK.SampledViewOf(fp_surface));
-					fp_rt_generation = fp_surface_is_rt ? RenderTargetsVK.CreationGeneration() : 0;
-
 					// Static GAMMA materials source packed hemi from a named lmap*.
 					// Capture a bounded unique sample; once full this adds no scan.
 					if (RenderDebug::Enabled() && t && fp_surface && 0 == xr_strcmp(s.name.c_str(), "s_hemi"))
@@ -1950,11 +1808,9 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 						//	and say so, once per texture.
 						if (RenderDebug::Enabled() && 0 == (s_view_cache_hits & 15))
 						{
-							++s_view_cache_audits;
 							const VkImageView truth = TexturesVK.ViewFor(fp_surface, s.dim);
 							if (truth != img.imageView)
 							{
-								++s_view_cache_audit_bad;
 								if (r5_slot_once(t->cName.c_str()))
 									RendererLog(ELogCategory::Resource, ELogSeverity::Error,
 									    ERendererLogVisibility::MainAndDedicated,
@@ -1996,8 +1852,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 						    r5_view_type_fits_dim(resolved_type, s.dim) &&
 						    t->vk_view_publish((ID3DBaseTexture*)fp_surface, u32(resolved_type),
 						                       (u64)(uintptr_t)img.imageView, view_token, &published_token);
-						if (published)
-							++s_view_cache_fills;
 						//	A winning publish stores exactly the token it reports; fold that in
 						//	only when nothing else wrote since the build-time read
 						//	(view_token == fp_view_token). Any other write leaves the
@@ -2074,8 +1928,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 					out_entries[out_count].view_token = fp_view_token;
 					out_entries[out_count].name_fallback = fp_name_fallback;
 					out_entries[out_count].name_fallback_reg_gen = fp_reg_gen;
-					out_entries[out_count].surface_is_rt = fp_surface_is_rt;
-					out_entries[out_count].rt_generation_at_build = fp_rt_generation;
 				}
 				++out_count;
 			}
@@ -2150,14 +2002,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	//	pushed list byte-identical to a full assemble(). An image/sampler entry
 	//	is validated in full, and only a failed validation or a shader change
 	//	forces the full walks below.
-	//	Attribution only - see VK_DrawStats::descriptor_full_rebuild_*
-	//	for the population/invariant this exists to prove; reading/writing it
-	//	never changes full_rebuild itself. Defaults to Other: the !same_shader
-	//	path below never runs the per-entry loop, so it has no entry-level
-	//	fingerprint to blame - same bucket a first-use pipeline/shader-key
-	//	miss would report.
-	enum class R5_DescRebuildCause : u8 { NameFallback, TextureIdentity, SurfaceGeneration, RtGeneration, Other };
-	R5_DescRebuildCause rebuild_cause = R5_DescRebuildCause::Other;
 	BOOL full_rebuild = !same_shader;
 	//	Image entries whose fingerprint failed this draw: bit i = dc.entries[i]
 	//	(R5_MaxDescriptorWrites is 64, so a u64 covers every entry). Instead of
@@ -2189,7 +2033,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 				if (lb.view != e.texel_view || lb.token != e.texel_token)
 				{
 					stale_mask |= u64(1) << i;
-					++stale_count; // cause stays Other if the partial path has to fall back
+					++stale_count;
 				}
 				continue;
 			}
@@ -2206,7 +2050,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 					if (live != dc.images[i].sampler)
 					{
 						stale_mask |= u64(1) << i;
-						++stale_count; // cause stays Other if the partial path has to fall back
+						++stale_count;
 					}
 				}
 				continue;
@@ -2214,7 +2058,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 
 			CTexture* slot_t = find_texture(e.stage, e.slot);
 			CTexture* t = nullptr; // the texture this entry's descriptor names, if it is still valid
-			R5_DescRebuildCause cause = R5_DescRebuildCause::Other;
 			bool stale = false;
 			if (e.name_fallback)
 			{
@@ -2231,18 +2074,12 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 					reg_gen_read = true;
 				}
 				if (slot_t || e.name_fallback_reg_gen != reg_gen)
-				{
 					stale = true;
-					cause = R5_DescRebuildCause::NameFallback;
-				}
 				else
 					t = e.texture;
 			}
 			else if (!slot_t || slot_t != e.texture)
-			{
 				stale = true;
-				cause = R5_DescRebuildCause::TextureIdentity;
-			}
 			else
 				t = slot_t;
 
@@ -2250,21 +2087,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 			{
 				const VkImage new_surface = (VkImage)t->surface_get_for_bind();
 				if (new_surface != e.surface || t->vk_view_token() != e.view_token)
-				{
 					stale = true;
-					//	Proven, not guessed: only call this an RT regeneration
-					//	when the entry's surface was itself resolved through
-					//	VK_RenderTargets at build time AND the registry's
-					//	creation counter has since moved past that sample -
-					//	see VK_DescAssemblyCache::Entry::rt_generation_at_build.
-					//	A surface swap the RT registry never owned, or an
-					//	RT-owned surface whose generation has not moved, is
-					//	SurfaceGeneration instead.
-					cause =
-					    (e.surface_is_rt && RenderTargetsVK.CreationGeneration() != e.rt_generation_at_build)
-					        ? R5_DescRebuildCause::RtGeneration
-					        : R5_DescRebuildCause::SurfaceGeneration;
-				}
 				else
 				{
 					//	Entry validated: this exact texture is reused for this
@@ -2277,8 +2100,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 			if (stale)
 			{
 				stale_mask |= u64(1) << i;
-				if (0 == stale_count++)
-					rebuild_cause = cause; // reported only if the partial path below has to fall back
+				++stale_count;
 			}
 		}
 
@@ -2292,13 +2114,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 			u32 walked = 0;
 			const BOOL ok = assemble(dc.buffers, dc.images, dc.views, dc.writes, dc.entries, walked, stale_mask,
 			    buffer_entry_count);
-			if (ok && walked == dc.write_count)
-			{
-				++DrawStatsVK.descriptor_partial_rebuilds;
-				DrawStatsVK.descriptor_partial_entries += stale_count;
-				DrawStatsVK.descriptor_image_entries_rebuilt += stale_count;
-			}
-			else
+			if (!ok || walked != dc.write_count)
 				full_rebuild = TRUE;
 		}
 	}
@@ -2316,26 +2132,9 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 		dh.layout = pso.layout;
 		dh.sampler_generation = s_sampler_sweep_gen;
 		dh.valid = TRUE;
-		++DrawStatsVK.descriptor_full_assembles_performed;
-		switch (rebuild_cause)
-		{
-		case R5_DescRebuildCause::NameFallback: ++DrawStatsVK.descriptor_full_rebuild_name_fallback; break;
-		case R5_DescRebuildCause::TextureIdentity: ++DrawStatsVK.descriptor_full_rebuild_texture_identity; break;
-		case R5_DescRebuildCause::SurfaceGeneration: ++DrawStatsVK.descriptor_full_rebuild_surface_generation; break;
-		case R5_DescRebuildCause::RtGeneration: ++DrawStatsVK.descriptor_full_rebuild_rt_generation; break;
-		default: ++DrawStatsVK.descriptor_full_rebuild_other; break;
-		}
-		for (u32 i = 0; i < dc.write_count; ++i)
-		{
-			if (dc.entries[i].is_buffer)
-				++DrawStatsVK.descriptor_buffer_entries_rebuilt;
-			else
-				++DrawStatsVK.descriptor_image_entries_rebuilt;
-		}
 	}
 	else
 	{
-		++DrawStatsVK.descriptor_full_assembles_avoided;
 		//	Image entries need no refresh on a hit: each was validated above (a stale one
 		//	was re-resolved or forced the full rebuild), so only the reused count moves.
 		//	Refresh every buffer entry in place. dc.writes[i].pBufferInfo
@@ -2347,7 +2146,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 		//	exactly - same upload-or-not branch - so
 		//	a refreshed entry is byte-identical to what a full assemble() of
 		//	this same live state would have produced.
-		DrawStatsVK.descriptor_image_entries_reused += (dc.write_count - buffer_entry_count) - stale_count;
 		for (u32 i = 0; i < buffer_entry_count; ++i)
 		{
 			VK_DescAssemblyCache::Entry& e = dc.entries[i];
@@ -2355,7 +2153,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 			if (const VK_SkinBind* skin = vk_skin_pending_for(e.shadow))
 			{
 				dc.buffers[i] = {skin->buffer, skin->offset, R5_SKIN_BLOCK_BYTES};
-				++DrawStatsVK.descriptor_buffer_entries_refreshed;
 				continue;
 			}
 			VK_ConstantBufferShadow& shadow = *e.shadow;
@@ -2375,11 +2172,9 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 					return FALSE;
 				}
 				memcpy(dst, shadow.Data(), shadow.ActiveSize());
-				r5_skin_note_block(u32(shadow.ActiveSize()));
 				shadow.MarkUploaded(offset_buffer, offset, Device.dwFrame, shadow.ActiveSize());
 			}
 			dc.buffers[i] = {offset_buffer, offset, shadow.ActiveSize()};
-			++DrawStatsVK.descriptor_buffer_entries_refreshed;
 		}
 	}
 
@@ -2389,10 +2184,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	//	the real walk, comparing it against itself would only prove memcpy
 	//	works. Re-runs it into scratch storage and diffs the result against
 	//	what the fast path is about to let the push section below reuse.
-	//	Timed with its own QPC pair, taken only on a sampled draw, so its
-	//	cost reads separately from `prep` (s_desc_audit_ticks, subtracted
-	//	back out by vk_submit_draw's report) instead of silently inflating
-	//	it. None of assemble()'s Alloc()/memcpy/MarkUploaded side effects can
+	//	None of assemble()'s Alloc()/memcpy/MarkUploaded side effects can
 	//	fire here for a buffer entry: the refresh above already re-tested
 	//	and, if needed, acted on the exact same condition against the exact
 	//	same live shadow a few lines up, so MarkUploaded already cleared
@@ -2413,7 +2205,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	    RenderDebug::Enabled() && !full_rebuild && 0 == (s_desc_audit_counter++ & R5_DescAuditSampleMask);
 	if (audit_sampled || partial_audit || hit_audit)
 	{
-		const u64 t_audit0 = CPU::QPC();
 		static VkDescriptorBufferInfo s_verify_buffers[R5_MaxDescriptorWrites];
 		static VkDescriptorImageInfo s_verify_images[R5_MaxDescriptorWrites];
 		static VkBufferView s_verify_views[R5_MaxDescriptorWrites];
@@ -2515,20 +2306,10 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 				    !lt->vk_is_loading() && (VkImage)lt->surface_get_raw() == le.surface;
 			}
 			if (stream_race && any_image_diff)
-			{
-				++s_desc_cache_stream_race;
 				mismatch = FALSE;
-			}
-		}
-		if (restored)
-		{
-			++s_desc_cache_hit_audits;
-			if (mismatch)
-				++s_desc_cache_stale;
 		}
 		if (mismatch)
 		{
-			++DrawStatsVK.descriptor_stale_mismatches;
 			//	Budgeted: a dependency miss is systematic, one line per way kind is plenty.
 			static u32 s_stale_logged = 0;
 			if (s_stale_logged < 16)
@@ -2645,8 +2426,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 				    hit_audit ? "[restore 1-in-8]" : "", stale_count, buffer_entry_count, detail);
 			}
 		}
-		++DrawStatsVK.descriptor_audit_samples;
-		s_desc_audit_ticks += CPU::QPC() - t_audit0;
 	}
 
 	// --- set 0 (canonical samplers) -----------------------------------------
@@ -2687,9 +2466,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	//	bindings) never leave the push branch below.
 	if (dc.write_count || pso.set0)
 	{
-		if (c.DescriptorsMatch(pso.layout, dc.writes, dc.write_count))
-			++DrawStatsVK.descriptor_pushes_skipped;
-		else
+		if (!c.DescriptorsMatch(pso.layout, dc.writes, dc.write_count))
 		{
 			if (pso.set0)
 			{
@@ -2716,7 +2493,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 				HWVK.vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pso.layout, R5_SET_GRAPHICS_DRAW,
 				                            dc.write_count, dc.writes);
 			c.DescriptorsRecorded(pso.layout, dc.writes, dc.write_count);
-			++DrawStatsVK.descriptor_pushes;
 		}
 	}
 	//	A draw that pushes nothing changes nothing, so the memo keeps naming what
@@ -2728,560 +2504,66 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	return TRUE;
 }
 
-void vk_submit_draw(u32 count, u32 first, u32 baseVertex, BOOL indexed, u32 verts, u32 polys)
+void vk_submit_draw(u32 count, u32 first, u32 baseVertex, BOOL indexed)
 {
-	//	Draw-cost split. The renderer's 'VK draw split:' report times
-	//	d.v->Render(LOD) as one 'submit' bucket, which cannot say whether the cost
-	//	sits inside PrepareDrawVK (pipeline lookup/bind, the 14 dynamic states, the
-	//	constant ring walk, descriptor assembly and push, vertex/index bind) or in
-	//	the vkCmdDrawIndexed/vkCmdDraw call itself. Two ticks answer that: `prep`
-	//	times the whole PrepareDrawVK call and `cmd` only the draw command (four
-	//	CPU::QPC() reads total, whether or not the draw is later skipped). More
-	//	buckets would cost enough QPC reads per draw, at thousands of draws a frame,
-	//	to distort what is measured; what dominates `prep` is answered by the POD
-	//	counters printed alongside it, never by a third tick.
-	//
-	//	Phase-gated to PHASE_NORMAL: vk_submit_draw is the ONE submission funnel for
-	//	every VK draw, and smap generation (PHASE_SMAP/PHASE_POINT/PHASE_SPOT) alone
-	//	walks tens of thousands of visuals a frame that the 'submit' bucket never
-	//	counts. PHASE_NORMAL still admits HUD/water/emissive/forward/detail/LOD
-	//	draws alongside the sorted flat loop, so this window is a SUPERSET of the
-	//	'submit' bucket's population, which is why the report prints an explicit gap
-	//	against that figure instead of asserting parity.
-	static u64 s_split_prep_ticks = 0, s_split_cmd_ticks = 0;
-	static u32 s_split_draws = 0, s_split_frames = 0, s_split_last_frame = 0xFFFFFFFFu;
-	static u64 s_split_ring_bytes = 0;
-	static u32 s_split_ring_draws = 0;
-	static u32 s_split_next_pulse = 0;
-	//	The renderer layer's own accumulators for the bucket this reconciles
-	//	against - non-static, external linkage, read-only here. Same
-	//	forward-declare-without-including pattern r5_throttled and
-	//	r__vkdebug_elision below use.
-	extern u64 g_draw_split_submit_ticks;
-	extern u32 g_draw_split_draws;
-
-	//	Four QPC reads per draw: only on top of -dxdebug AND r__debug_verbose, so a
-	//	plain -dxdebug run keeps its draw path unperturbed.
-	const bool split_track = RenderDebug::VerboseEnabled() && (RImplementation.phase == CRender::PHASE_NORMAL);
-	const u64 t_prep0 = split_track ? CPU::QPC() : 0;
-	//	A skinned draw (s_skin.active, set by CSkeletonX::_Render under
-	//	-dxdebug) measures its own ring bytes, spill included, in any phase.
-	const bool skin_track = s_skin.active;
-	const VkDeviceSize ring0 = (split_track || skin_track) ? ConstantRingVK.cursor : 0;
-	const VkDeviceSize skin_spill0 = skin_track ? ConstantRingVK.spill_cursor : 0;
-	const VkBuffer skin_spill_buf0 = skin_track ? ConstantRingVK.spill_buffer : VK_NULL_HANDLE;
-
-	const BOOL prepared = RCache.PrepareDrawVK(indexed);
-
-	if (skin_track)
-	{
-		VkDeviceSize skin_bytes = ConstantRingVK.cursor - ring0;
-		skin_bytes += (ConstantRingVK.spill_buffer == skin_spill_buf0)
-		    ? (ConstantRingVK.spill_cursor - skin_spill0)
-		    : ConstantRingVK.spill_cursor;
-		r5_skin_note_submit(FALSE != prepared, u64(skin_bytes));
-	}
-
-	if (split_track)
-	{
-		s_split_prep_ticks += CPU::QPC() - t_prep0;
-		const VkDeviceSize ring1 = ConstantRingVK.cursor;
-		if (ring1 != ring0)
-		{
-			s_split_ring_bytes += u64(ring1 - ring0);
-			++s_split_ring_draws;
-		}
-		++s_split_draws;
-		if (Device.dwFrame != s_split_last_frame)
-		{
-			s_split_last_frame = Device.dwFrame;
-			++s_split_frames;
-		}
-	}
-
-	if (!prepared)
-	{
-		++DrawStatsVK.draws_skipped;
+	if (!RCache.PrepareDrawVK(indexed))
 		return;
-	}
 
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
-	const u64 t_cmd0 = split_track ? CPU::QPC() : 0;
 	if (indexed)
 		vkCmdDrawIndexed(cmd, count, 1, first, baseVertex, 0);
 	else
 		vkCmdDraw(cmd, count, 1, first, 0);
-	if (split_track)
-		s_split_cmd_ticks += CPU::QPC() - t_cmd0;
 
 	++DrawStatsVK.draws;
-	DrawStatsVK.draw_verts += verts;
-	DrawStatsVK.draw_polys += polys;
-
-	//	Elision rate, throttled on wall clock like the frame heartbeat
-	//	(r5_stubs.cpp:End) and for the same reason: a per-frame line stretches
-	//	with the framerate. Per second, against the draws of that second, how
-	//	many commands a re-record-everything draw path would have issued never
-	//	reached the driver. A pipeline-bind or dynamic-state figure that
-	//	collapses toward zero means something upstream started alternating state
-	//	between draws - the batching regressed, not this cache.
-	static u32 next_pulse = 0;
-	static u32 prev_draws = 0, prev_binds = 0, prev_lookups = 0, prev_dyn = 0, prev_bufs = 0;
-	//	Descriptor pushes report BOTH arms, not just the saving: the pair is the
-	//	measurement this optimisation stands or falls on. Skipped/(skipped+pushed)
-	//	near 1 says the assembled set is genuinely per-run rather than per-draw;
-	//	near 0 says it is per-draw, the cost is irreducible here, and parallel
-	//	command recording is the only remaining lever.
-	static u32 prev_dskip = 0, prev_dpush = 0;
-	//	Dynamic-state churn instrumentation: cache-reset reasons and the per-state
-	//	issued/elided breakdown the aggregate dynstate figures above cannot
-	//	distinguish. See vkDraw.h's VK_DrawStats fields for what each names.
-	static u32 prev_reset_cmd = 0, prev_reset_scope = 0, prev_reset_bisect = 0;
-	static u32 prev_primed = 0, prev_unprimed = 0;
-	static u32 prev_issued[VK_DynStateCount] = {}, prev_elided[VK_DynStateCount] = {};
-	if (RenderDebug::Enabled() && r5_throttled(next_pulse, 1000))
-	{
-		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-			"VK elision: %u draws | %u pipeline binds, %u lookups | %u dynamic state calls | "
-		    "%u buffer binds skipped | "
-		    "%u descriptor pushes skipped, %u issued (last second)",
-		    DrawStatsVK.draws - prev_draws,
-		    DrawStatsVK.pipeline_binds_skipped - prev_binds,
-		    DrawStatsVK.pipeline_lookups_skipped - prev_lookups,
-		    DrawStatsVK.dynstate_skipped - prev_dyn,
-		    DrawStatsVK.buffer_binds_skipped - prev_bufs,
-		    DrawStatsVK.descriptor_pushes_skipped - prev_dskip,
-		    DrawStatsVK.descriptor_pushes - prev_dpush);
-		prev_draws = DrawStatsVK.draws;
-		prev_binds = DrawStatsVK.pipeline_binds_skipped;
-		prev_lookups = DrawStatsVK.pipeline_lookups_skipped;
-		prev_dyn = DrawStatsVK.dynstate_skipped;
-		prev_bufs = DrawStatsVK.buffer_binds_skipped;
-		prev_dskip = DrawStatsVK.descriptor_pushes_skipped;
-		prev_dpush = DrawStatsVK.descriptor_pushes;
-
-		//	Cumulative, not per second: the audit's point is that the mismatch
-		//	count stays 0 across a whole session.
-		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-			"VK view cache: %u hits, %u fills | desc audit %u checked, %u mismatches (total)",
-		    s_view_cache_hits, s_view_cache_fills, s_view_cache_audits, s_view_cache_audit_bad);
-
-		//	Proves or refutes "the cache resets on nearly every draw": if
-		//	unprimed tracks draws 1:1, cmd/scope/bisect below name which half
-		//	of Reset()'s condition (or the bisect switch) is doing it -
-		//	cmd should be ~0 (frame_index only moves once/frame), so a
-		//	non-trivial cmd count here is itself the finding. If instead
-		//	unprimed stays near zero while the per-state line below still
-		//	shows near-zero elided counts, primed draws are individually
-		//	failing Changed()/ChangedBytes() - real per-draw value churn,
-		//	not a cache lifetime bug (see the note above this block on what
-		//	that means).
-		const u32 d_primed = DrawStatsVK.dynstate_cache_primed_entries - prev_primed;
-		const u32 d_unprimed = DrawStatsVK.dynstate_cache_unprimed_entries - prev_unprimed;
-		RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-		    "VK dynstate reset: %u cmd | %u scope | %u bisect | %u primed draws, %u unprimed "
-		    "(last second)",
-		    DrawStatsVK.dynstate_cache_reset_cmd - prev_reset_cmd,
-		    DrawStatsVK.dynstate_cache_reset_scope - prev_reset_scope,
-		    DrawStatsVK.dynstate_cache_reset_bisect - prev_reset_bisect,
-		    d_primed, d_unprimed);
-		prev_reset_cmd = DrawStatsVK.dynstate_cache_reset_cmd;
-		prev_reset_scope = DrawStatsVK.dynstate_cache_reset_scope;
-		prev_reset_bisect = DrawStatsVK.dynstate_cache_reset_bisect;
-		prev_primed = DrawStatsVK.dynstate_cache_primed_entries;
-		prev_unprimed = DrawStatsVK.dynstate_cache_unprimed_entries;
-
-		//	One issued/elided pair per VK_DynStateId, vkPipeline.cpp's
-		//	VK_PipelineManager::Build dynamic_states[] declaration order - the
-		//	state named "issued near 100% of draws" here is the
-		//	one to chase; "elided near 100%" means that state's own Changed()
-		//	guard is healthy and the aggregate figure above is being dragged
-		//	down by a different one.
-		RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-		    "VK dynstate detail (issued/elided): vp %u/%u sc %u/%u cull %u/%u ff %u/%u "
-		    "topo %u/%u zt %u/%u zw %u/%u zop %u/%u st %u/%u sop %u/%u scmp %u/%u swr %u/%u "
-		    "bc %u/%u sref %u/%u (last second)",
-		    DrawStatsVK.dynstate_issued[VK_DYNSTATE_VIEWPORT] - prev_issued[VK_DYNSTATE_VIEWPORT],
-		    DrawStatsVK.dynstate_elided[VK_DYNSTATE_VIEWPORT] - prev_elided[VK_DYNSTATE_VIEWPORT],
-		    DrawStatsVK.dynstate_issued[VK_DYNSTATE_SCISSOR] - prev_issued[VK_DYNSTATE_SCISSOR],
-		    DrawStatsVK.dynstate_elided[VK_DYNSTATE_SCISSOR] - prev_elided[VK_DYNSTATE_SCISSOR],
-		    DrawStatsVK.dynstate_issued[VK_DYNSTATE_CULL_MODE] - prev_issued[VK_DYNSTATE_CULL_MODE],
-		    DrawStatsVK.dynstate_elided[VK_DYNSTATE_CULL_MODE] - prev_elided[VK_DYNSTATE_CULL_MODE],
-		    DrawStatsVK.dynstate_issued[VK_DYNSTATE_FRONT_FACE] - prev_issued[VK_DYNSTATE_FRONT_FACE],
-		    DrawStatsVK.dynstate_elided[VK_DYNSTATE_FRONT_FACE] - prev_elided[VK_DYNSTATE_FRONT_FACE],
-		    DrawStatsVK.dynstate_issued[VK_DYNSTATE_PRIMITIVE_TOPOLOGY] -
-		        prev_issued[VK_DYNSTATE_PRIMITIVE_TOPOLOGY],
-		    DrawStatsVK.dynstate_elided[VK_DYNSTATE_PRIMITIVE_TOPOLOGY] -
-		        prev_elided[VK_DYNSTATE_PRIMITIVE_TOPOLOGY],
-		    DrawStatsVK.dynstate_issued[VK_DYNSTATE_DEPTH_TEST_ENABLE] -
-		        prev_issued[VK_DYNSTATE_DEPTH_TEST_ENABLE],
-		    DrawStatsVK.dynstate_elided[VK_DYNSTATE_DEPTH_TEST_ENABLE] -
-		        prev_elided[VK_DYNSTATE_DEPTH_TEST_ENABLE],
-		    DrawStatsVK.dynstate_issued[VK_DYNSTATE_DEPTH_WRITE_ENABLE] -
-		        prev_issued[VK_DYNSTATE_DEPTH_WRITE_ENABLE],
-		    DrawStatsVK.dynstate_elided[VK_DYNSTATE_DEPTH_WRITE_ENABLE] -
-		        prev_elided[VK_DYNSTATE_DEPTH_WRITE_ENABLE],
-		    DrawStatsVK.dynstate_issued[VK_DYNSTATE_DEPTH_COMPARE_OP] -
-		        prev_issued[VK_DYNSTATE_DEPTH_COMPARE_OP],
-		    DrawStatsVK.dynstate_elided[VK_DYNSTATE_DEPTH_COMPARE_OP] -
-		        prev_elided[VK_DYNSTATE_DEPTH_COMPARE_OP],
-		    DrawStatsVK.dynstate_issued[VK_DYNSTATE_STENCIL_TEST_ENABLE] -
-		        prev_issued[VK_DYNSTATE_STENCIL_TEST_ENABLE],
-		    DrawStatsVK.dynstate_elided[VK_DYNSTATE_STENCIL_TEST_ENABLE] -
-		        prev_elided[VK_DYNSTATE_STENCIL_TEST_ENABLE],
-		    DrawStatsVK.dynstate_issued[VK_DYNSTATE_STENCIL_OP] - prev_issued[VK_DYNSTATE_STENCIL_OP],
-		    DrawStatsVK.dynstate_elided[VK_DYNSTATE_STENCIL_OP] - prev_elided[VK_DYNSTATE_STENCIL_OP],
-		    DrawStatsVK.dynstate_issued[VK_DYNSTATE_STENCIL_COMPARE_MASK] -
-		        prev_issued[VK_DYNSTATE_STENCIL_COMPARE_MASK],
-		    DrawStatsVK.dynstate_elided[VK_DYNSTATE_STENCIL_COMPARE_MASK] -
-		        prev_elided[VK_DYNSTATE_STENCIL_COMPARE_MASK],
-		    DrawStatsVK.dynstate_issued[VK_DYNSTATE_STENCIL_WRITE_MASK] -
-		        prev_issued[VK_DYNSTATE_STENCIL_WRITE_MASK],
-		    DrawStatsVK.dynstate_elided[VK_DYNSTATE_STENCIL_WRITE_MASK] -
-		        prev_elided[VK_DYNSTATE_STENCIL_WRITE_MASK],
-		    DrawStatsVK.dynstate_issued[VK_DYNSTATE_BLEND_CONSTANTS] -
-		        prev_issued[VK_DYNSTATE_BLEND_CONSTANTS],
-		    DrawStatsVK.dynstate_elided[VK_DYNSTATE_BLEND_CONSTANTS] -
-		        prev_elided[VK_DYNSTATE_BLEND_CONSTANTS],
-		    DrawStatsVK.dynstate_issued[VK_DYNSTATE_STENCIL_REFERENCE] -
-		        prev_issued[VK_DYNSTATE_STENCIL_REFERENCE],
-		    DrawStatsVK.dynstate_elided[VK_DYNSTATE_STENCIL_REFERENCE] -
-		        prev_elided[VK_DYNSTATE_STENCIL_REFERENCE]);
-		for (u32 i = 0; i < VK_DynStateCount; ++i)
-		{
-			prev_issued[i] = DrawStatsVK.dynstate_issued[i];
-			prev_elided[i] = DrawStatsVK.dynstate_elided[i];
-		}
-	}
-
-	//	SubmitSplit report: own throttle, independent of the elision pulse
-	//	above (that pulse's cadence/content is unrelated and left untouched)
-	//	but the same ~1 Hz period, so the two lines land close enough
-	//	together in the log to read as one census. The whole-frame counters
-	//	below (lookup/bind/dynstate/buffer-bind/descriptor) reuse
-	//	PrepareDrawVK's own always-on DrawStatsVK fields exactly like the
-	//	elision pulse does - they are NOT phase-gated (every phase's draws
-	//	share the same PrepareDrawVK code, so they stay representative of
-	//	it), unlike the prep/cmd ticks and the draws/frame count above,
-	//	which are PHASE_NORMAL-only (see the note at the top of this
-	//	function for why).
-	if (RenderDebug::Enabled() && r5_throttled(s_split_next_pulse, 1000))
-	{
-		static u32 prev_draws_all = 0, prev_no_pipeline = 0;
-		static u32 prev_lookup_skip = 0, prev_bind_skip = 0;
-		static u32 prev_bufs_skip = 0, prev_bufs_issue = 0;
-		static u32 prev_desc_skip = 0, prev_desc_push = 0;
-		static u32 prev_full_avoided = 0, prev_full_performed = 0;
-		static u32 prev_img_reused = 0, prev_img_rebuilt = 0;
-		static u32 prev_buf_refreshed = 0, prev_buf_rebuilt = 0;
-		static u32 prev_audit_samples = 0, prev_desc_stale = 0;
-		static u32 prev_rebuild_name_fallback = 0, prev_rebuild_texture_identity = 0;
-		static u32 prev_rebuild_surface_generation = 0, prev_rebuild_rt_generation = 0, prev_rebuild_other = 0;
-		static u32 prev_partial_draws = 0, prev_partial_entries = 0;
-		static u32 prev_dyn_issued2[VK_DynStateCount] = {}, prev_dyn_elided2[VK_DynStateCount] = {};
-
-		const u32 draws_all = DrawStatsVK.draws - prev_draws_all;
-		const u32 no_pipeline = DrawStatsVK.draws_no_pipeline - prev_no_pipeline;
-		//	Lookup is attempted by every draw that reaches the pipeline-key
-		//	block, which includes the ones later rejected for having no
-		//	pipeline; bind, dynamic state, the constant/descriptor walk and
-		//	the geometry rebind only run for draws that pass that gate.
-		const u32 lookup_total = draws_all + no_pipeline;
-		const u32 lookup_issued = lookup_total - (DrawStatsVK.pipeline_lookups_skipped - prev_lookup_skip);
-		const u32 bind_issued = draws_all - (DrawStatsVK.pipeline_binds_skipped - prev_bind_skip);
-		u32 dyn_issued = 0, dyn_elided = 0;
-		for (u32 i = 0; i < VK_DynStateCount; ++i)
-		{
-			dyn_issued += DrawStatsVK.dynstate_issued[i] - prev_dyn_issued2[i];
-			dyn_elided += DrawStatsVK.dynstate_elided[i] - prev_dyn_elided2[i];
-		}
-		const u32 bufs_issue = DrawStatsVK.buffer_binds_issued - prev_bufs_issue;
-		const u32 bufs_skip = DrawStatsVK.buffer_binds_skipped - prev_bufs_skip;
-		const u32 desc_push = DrawStatsVK.descriptor_pushes - prev_desc_push;
-		const u32 desc_skip = DrawStatsVK.descriptor_pushes_skipped - prev_desc_skip;
-		//	Per-part descriptor-cache figures. `full avoid`/`perf` is one
-		//	population (a whole-list assemble() ran, or did not) and stays >= the
-		//	push skip rate above, since a clean assembly is a prerequisite for a
-		//	matching push. `img reuse`/`rebuild` and `buf refresh`/`rebuild` are
-		//	each their own full population - X+Y is every entry of that kind seen
-		//	this window - so X/(X+Y) is that HALF's own hit rate, which a single
-		//	combined figure would conflate. Expect img reuse well above the
-		//	whole-list avoid rate (it tracks the per-material run structure)
-		//	while buf refresh sits near 100% of buffer entries every window,
-		//	because a moving ring offset must not cost an image rebuild.
-		//	`audit` is the sampled dxdebug soundness check (1-in-64 of `full
-		//	avoid`'s population - see PrepareDrawVK's verification block); its
-		//	own cost is the `audit` ms field above, already subtracted out of
-		//	`prep`. `stale` is always expected to be 0 - see that block for what
-		//	a nonzero value means.
-		const u32 full_avoided = DrawStatsVK.descriptor_full_assembles_avoided - prev_full_avoided;
-		const u32 full_performed = DrawStatsVK.descriptor_full_assembles_performed - prev_full_performed;
-		const u32 img_reused = DrawStatsVK.descriptor_image_entries_reused - prev_img_reused;
-		const u32 img_rebuilt = DrawStatsVK.descriptor_image_entries_rebuilt - prev_img_rebuilt;
-		const u32 buf_refreshed = DrawStatsVK.descriptor_buffer_entries_refreshed - prev_buf_refreshed;
-		const u32 buf_rebuilt = DrawStatsVK.descriptor_buffer_entries_rebuilt - prev_buf_rebuilt;
-		const u32 audit_samples = DrawStatsVK.descriptor_audit_samples - prev_audit_samples;
-		const u32 desc_stale = DrawStatsVK.descriptor_stale_mismatches - prev_desc_stale;
-		//	Attribution - see VK_DrawStats::descriptor_full_rebuild_* for the
-		//	invariant: these five sum to `full_performed` above.
-		const u32 rebuild_name_fallback =
-		    DrawStatsVK.descriptor_full_rebuild_name_fallback - prev_rebuild_name_fallback;
-		const u32 rebuild_texture_identity =
-		    DrawStatsVK.descriptor_full_rebuild_texture_identity - prev_rebuild_texture_identity;
-		const u32 rebuild_surface_generation =
-		    DrawStatsVK.descriptor_full_rebuild_surface_generation - prev_rebuild_surface_generation;
-		const u32 rebuild_rt_generation =
-		    DrawStatsVK.descriptor_full_rebuild_rt_generation - prev_rebuild_rt_generation;
-		const u32 rebuild_other = DrawStatsVK.descriptor_full_rebuild_other - prev_rebuild_other;
-
-		const double freq = double(CPU::qpc_freq ? CPU::qpc_freq : 1);
-		const float k = s_split_frames ? float(1000.0 / (freq * double(s_split_frames))) : 0.f;
-		//	s_desc_audit_ticks is this same window's accumulation (reset below
-		//	alongside prep/cmd) of ONLY the dxdebug verification block's own
-		//	CPU::QPC() pair. The audit runs inside PrepareDrawVK and therefore
-		//	inside that bracket, so it is a subset of s_split_prep_ticks;
-		//	subtracting it out here is what keeps `prep` a readable measure of
-		//	real assembly cost even under -dxdebug, where the audit otherwise
-		//	costs back exactly what the cache saves.
-		const u64 audit_ticks = s_desc_audit_ticks;
-		const float ms_audit = float(double(audit_ticks) * k);
-		//	s_split_prep_ticks only advances under r__debug_verbose while the audit
-		//	ticks advance under -dxdebug alone, so clamp rather than print a
-		//	negative figure.
-		const float ms_prep_raw = float(double(s_split_prep_ticks) * k) - ms_audit;
-		const float ms_prep = ms_prep_raw > 0.f ? ms_prep_raw : 0.f;
-		const float ms_cmd = float(double(s_split_cmd_ticks) * k);
-		const float ms_sum = ms_prep + ms_cmd;
-		const u32 draws_per_frame = s_split_frames ? u32(s_split_draws / s_split_frames) : 0;
-
-		const float us_draw_ours = s_split_draws
-		    ? float(double(s_split_prep_ticks - audit_ticks + s_split_cmd_ticks) * 1000000.0 /
-		            (freq * double(s_split_draws)))
-		    : 0.f;
-		//	The renderer layer's own figure, read raw rather than delta'd: it
-		//	resets g_draw_split_submit_ticks and g_draw_split_draws together on a
-		//	cadence this file does not control. Numerator and denominator reset
-		//	together, so the RATIO stays a valid instantaneous us/draw wherever
-		//	in that window this read lands; only the absolute ticks would need
-		//	alignment, and they are never used alone. Zero draws - this read
-		//	landing exactly on a reset - prints as 0 rather than dividing by
-		//	zero.
-		const u32 r5_draws = g_draw_split_draws;
-		const float us_draw_r5 = r5_draws
-		    ? float(double(g_draw_split_submit_ticks) * 1000000.0 / (freq * double(r5_draws)))
-		    : 0.f;
-		const float gap_pct =
-		    (r5_draws && us_draw_r5 > 0.f) ? (us_draw_ours - us_draw_r5) / us_draw_r5 * 100.f : 0.f;
-
-		{
-			//	One notice, not a repeated field: the line below keeps its exact
-			//	format for the log parsers, and its prep/cmd figures read 0.000
-			//	whenever the per-draw QPC bracket is off.
-			static bool s_timing_off_noted = false;
-			if (!RenderDebug::VerboseEnabled() && !s_timing_off_noted)
-			{
-				s_timing_off_noted = true;
-				RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-				    "VK submit split: per-draw prep/cmd timing is off (set r__debug_verbose 1); "
-				    "those two fields read 0.000, the counters are live");
-			}
-		}
-		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
-		    "VK submit split: prep %.3f cmd %.3f audit %.3f ms/frame (audit excluded from prep) | "
-		    "SUM %.3f ms/frame | draws %u/frame (PHASE_NORMAL "
-		    "only, %u frames) | pipeline lookup issued %u/%u bind %u/%u | dynstate issued %u elided %u "
-		    "| geom bind issued %u skipped %u | desc push %u skip %u | desc full avoid %u perf %u "
-		    "| desc img reuse %u rebuild %u | desc buf refresh %u rebuild %u | desc audit %u/%u stale %u "
-		    "| desc rebuild cause: fallback %u identity %u surf_gen %u rt_gen %u other %u "
-		    "| ring alloc %u/%u draws, %uKB | "
-		    "%.2f us/draw vs r5 submit %.2f us/draw (gap %.1f%%, r5_draws %u; both ~1 Hz, independently "
-		    "windowed - approximate)",
-		    ms_prep, ms_cmd, ms_audit, ms_sum, draws_per_frame, s_split_frames,
-		    lookup_issued, lookup_total, bind_issued, draws_all,
-		    dyn_issued, dyn_elided,
-		    bufs_issue, bufs_skip, desc_push, desc_skip,
-		    full_avoided, full_performed,
-		    img_reused, img_rebuilt, buf_refreshed, buf_rebuilt,
-		    audit_samples, full_avoided, desc_stale,
-		    rebuild_name_fallback, rebuild_texture_identity, rebuild_surface_generation, rebuild_rt_generation,
-		    rebuild_other,
-		    s_split_ring_draws, s_split_draws, u32(s_split_ring_bytes / 1024),
-		    us_draw_ours, us_draw_r5, gap_pct, r5_draws);
-
-		prev_draws_all = DrawStatsVK.draws;
-		prev_no_pipeline = DrawStatsVK.draws_no_pipeline;
-		prev_lookup_skip = DrawStatsVK.pipeline_lookups_skipped;
-		prev_bind_skip = DrawStatsVK.pipeline_binds_skipped;
-		prev_bufs_skip = DrawStatsVK.buffer_binds_skipped;
-		prev_bufs_issue = DrawStatsVK.buffer_binds_issued;
-		prev_desc_skip = DrawStatsVK.descriptor_pushes_skipped;
-		prev_desc_push = DrawStatsVK.descriptor_pushes;
-		prev_full_avoided = DrawStatsVK.descriptor_full_assembles_avoided;
-		prev_full_performed = DrawStatsVK.descriptor_full_assembles_performed;
-		prev_img_reused = DrawStatsVK.descriptor_image_entries_reused;
-		prev_img_rebuilt = DrawStatsVK.descriptor_image_entries_rebuilt;
-		prev_buf_refreshed = DrawStatsVK.descriptor_buffer_entries_refreshed;
-		prev_buf_rebuilt = DrawStatsVK.descriptor_buffer_entries_rebuilt;
-		prev_audit_samples = DrawStatsVK.descriptor_audit_samples;
-		prev_desc_stale = DrawStatsVK.descriptor_stale_mismatches;
-		prev_rebuild_name_fallback = DrawStatsVK.descriptor_full_rebuild_name_fallback;
-		prev_rebuild_texture_identity = DrawStatsVK.descriptor_full_rebuild_texture_identity;
-		prev_rebuild_surface_generation = DrawStatsVK.descriptor_full_rebuild_surface_generation;
-		prev_rebuild_rt_generation = DrawStatsVK.descriptor_full_rebuild_rt_generation;
-		prev_rebuild_other = DrawStatsVK.descriptor_full_rebuild_other;
-		for (u32 i = 0; i < VK_DynStateCount; ++i)
-		{
-			prev_dyn_issued2[i] = DrawStatsVK.dynstate_issued[i];
-			prev_dyn_elided2[i] = DrawStatsVK.dynstate_elided[i];
-		}
-
-		s_split_prep_ticks = 0;
-		s_split_cmd_ticks = 0;
-		s_split_draws = 0;
-		s_split_frames = 0;
-		s_split_ring_bytes = 0;
-		s_split_ring_draws = 0;
-		s_desc_audit_ticks = 0;
-
-		//	Gate lines. New lines only - the `VK submit split` line
-		//	above keeps its exact format (log parsers read it). Window deltas:
-		//	each counter is drained (zeroed) here.
-		{
-			//	The R5_DescWays-way assembly cache (s_desc_ways). Population: draws whose most
-			//	recently used way missed on the key.
-			{
-				const u32 ch = s_desc_cache_hits, cm = s_desc_cache_misses;
-				RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
-				    "VK desc cache: hits %u misses %u (%.1f%%) evicted %u stale %u [hit audits %u] | stream-race %u",
-				    ch, cm, (ch + cm) ? 100.0f * float(ch) / float(ch + cm) : 0.f, s_desc_cache_evicted,
-				    s_desc_cache_stale, s_desc_cache_hit_audits, s_desc_cache_stream_race);
-				s_desc_cache_hits = s_desc_cache_misses = s_desc_cache_evicted = 0;
-				s_desc_cache_stale = s_desc_cache_hit_audits = s_desc_cache_stream_race = 0;
-			}
-
-			//	Partial descriptor rebuilds (see VK_DrawStats::descriptor_partial_*).
-			RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
-			    "VK desc partial: %u draws re-resolved %u image entries in place (full assemble avoided; "
-			    "last second)",
-			    DrawStatsVK.descriptor_partial_rebuilds - prev_partial_draws,
-			    DrawStatsVK.descriptor_partial_entries - prev_partial_entries);
-			prev_partial_draws = DrawStatsVK.descriptor_partial_rebuilds;
-			prev_partial_entries = DrawStatsVK.descriptor_partial_entries;
-
-			r5_skin_bone_hist_flush();
-
-			//	Bulk bone-palette write + its 1-in-64-frame verify. `bad` must read 0;
-			//	the total is cumulative so a single bad window stays visible.
-			static u64 s_bp_bad_total = 0;
-			const u32 bp_calls = BonePaletteStatsVK.bulk_calls.exchange(0, std::memory_order_relaxed);
-			const u64 bp_rows = BonePaletteStatsVK.bulk_rows.exchange(0, std::memory_order_relaxed);
-			const u32 bp_vcalls = BonePaletteStatsVK.verify_calls.exchange(0, std::memory_order_relaxed);
-			const u64 bp_vrows = BonePaletteStatsVK.verify_rows.exchange(0, std::memory_order_relaxed);
-			const u32 bp_bad_calls = BonePaletteStatsVK.verify_bad_calls.exchange(0, std::memory_order_relaxed);
-			const u64 bp_bad_rows = BonePaletteStatsVK.verify_bad_rows.exchange(0, std::memory_order_relaxed);
-			s_bp_bad_total += bp_bad_rows;
-			RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
-			    "VK bone palette: bulk set_ca_rows %u calls %llu rows | verify %u ranges %llu rows checked, "
-			    "%u ranges / %llu rows MISMATCHED (total mismatched rows %llu)",
-			    bp_calls, bp_rows, bp_vcalls, bp_vrows, bp_bad_calls, bp_bad_rows, s_bp_bad_total);
-
-			//	Skinned-draw bone/ring probe (new line; the lines above keep their format).
-			r5_skin_probe_flush();
-			//	First-bind texture creation / UCalc_Mutex wait spikes (new line).
-			r5_spike_probe_flush();
-		}
-	}
 }
 
 // ---------------------------------------------------------------------------
 // 5B: grouped submission. See vk_submit_draw_group in vkDraw.h.
 // ---------------------------------------------------------------------------
-static VkMdiWindow s_mdi_window = {};
-
-//	The one place that names the ring's peak-usage accessor (commands written
-//	in the frame before the last OnFrameBegin reset).
-static u32 vk_mdi_ring_peak_cmds()
-{
-	return u32(IndirectRingVK.PeakCmds());
-}
-
 void vk_submit_draw_group(const VkDrawArgs* a, u32 n)
 {
 	if (!a || !n)
 		return;
 
-	//	Not phase-gated and no 'VK submit split' ticks: that report is
-	//	PHASE_NORMAL-only (see vk_submit_draw).
 	if (!RCache.PrepareDrawVK(TRUE))
-	{
-		DrawStatsVK.draws_skipped += n;
 		return;
-	}
-
 
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
-	++s_mdi_window.groups;
 
-	u32 sum_verts = 0, sum_polys = 0;
-	for (u32 i = 0; i < n; ++i)
-	{
-		sum_verts += a[i].countV;
-		sum_polys += a[i].PC;
-	}
-
+	//	The direct-draw loop below also takes whatever the indirect path leaves
+	//	over: n < 2, no multi-draw-indirect feature, or the indirect ring full.
 	u32 done = 0;
-	if (n >= 2 && r__vk_shadow_mdi_indirect)
+	if (n >= 2 && HWVK.has_multi_draw_indirect)
 	{
-		if (!HWVK.has_multi_draw_indirect)
+		const u32 max_k = _max(1u, HWVK.physical_device_props.limits.maxDrawIndirectCount);
+		while (done < n)
 		{
-			++s_mdi_window.nofeature_groups;
-		}
-		else
-		{
-			const u32 max_k = _max(1u, HWVK.physical_device_props.limits.maxDrawIndirectCount);
-			while (done < n)
+			const u32 k = _min(n - done, max_k);
+			VkDeviceSize offset = 0;
+			VkDrawIndexedIndirectCommand* cmds =
+			    static_cast<VkDrawIndexedIndirectCommand*>(IndirectRingVK.Alloc(k, offset));
+			if (!cmds)
+				break;
+			for (u32 j = 0; j < k; ++j)
 			{
-				const u32 k = _min(n - done, max_k);
-				VkDeviceSize offset = 0;
-				VkDrawIndexedIndirectCommand* cmds =
-				    static_cast<VkDrawIndexedIndirectCommand*>(IndirectRingVK.Alloc(k, offset));
-				if (!cmds)
-				{
-					++s_mdi_window.ring_full_groups;
-					break;
-				}
-				for (u32 j = 0; j < k; ++j)
-				{
-					const VkDrawArgs& d = a[done + j];
-					VkDrawIndexedIndirectCommand& c = cmds[j];
-					c.indexCount = 3 * d.PC;
-					c.instanceCount = 1;
-					c.firstIndex = d.startI;
-					c.vertexOffset = s32(d.baseV);
-					c.firstInstance = 0;
-				}
-				vkCmdDrawIndexedIndirect(cmd, IndirectRingVK.buffer, offset, k, sizeof(VkDrawIndexedIndirectCommand));
-				++s_mdi_window.indirect_calls;
-				s_mdi_window.indirect_cmds += k;
-				done += k;
+				const VkDrawArgs& d = a[done + j];
+				VkDrawIndexedIndirectCommand& c = cmds[j];
+				c.indexCount = 3 * d.PC;
+				c.instanceCount = 1;
+				c.firstIndex = d.startI;
+				c.vertexOffset = s32(d.baseV);
+				c.firstInstance = 0;
 			}
+			vkCmdDrawIndexedIndirect(cmd, IndirectRingVK.buffer, offset, k, sizeof(VkDrawIndexedIndirectCommand));
+			done += k;
 		}
 	}
 
 	for (u32 i = done; i < n; ++i)
 		vkCmdDrawIndexed(cmd, 3 * a[i].PC, 1, a[i].startI, s32(a[i].baseV), 0);
-	s_mdi_window.direct_cmds += n - done;
 
 	DrawStatsVK.draws += n;
-	DrawStatsVK.draw_verts += sum_verts;
-	DrawStatsVK.draw_polys += sum_polys;
-}
-
-void vk_mdi_window_take(VkMdiWindow& out)
-{
-	out = s_mdi_window;
-	out.ring_peak_cmds = vk_mdi_ring_peak_cmds();
-	s_mdi_window = VkMdiWindow{};
 }
 
 // ---------------------------------------------------------------------------
@@ -3453,20 +2735,15 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 	//	No recording command buffer outside a valid frame (skipped or minimized
 	//	frame, device loss): the same window every other R5 pass gates on.
 	if (!FrameLoopVK.m_frame_valid)
-	{
-		++DrawStatsVK.dispatches_skipped;
 		return;
-	}
 	if (VK_NULL_HANDLE == cs)
 	{
 		r5_report_gap("dispatch reached the backend with no compute shader bound");
-		++DrawStatsVK.dispatches_skipped;
 		return;
 	}
 	if (indirect && (VK_NULL_HANDLE == args_buf || 0 != (args_offset & 3)))
 	{
 		r5_report_gap("indirect dispatch has no args buffer or an unaligned offset - dispatch skipped");
-		++DrawStatsVK.dispatches_skipped;
 		return;
 	}
 
@@ -3495,7 +2772,6 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 	if (VK_NULL_HANDLE == pso.pipeline)
 	{
 		r5_report_gap("no compute pipeline for the recorded state - dispatch skipped");
-		++DrawStatsVK.dispatches_skipped;
 		return;
 	}
 
@@ -3563,7 +2839,6 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 				if (!dst)
 				{
 					r5_report_gap("constant ring slice full - dispatch skipped");
-					++DrawStatsVK.dispatches_skipped;
 					return;
 				}
 				memcpy(dst, shadow.Data(), shadow.ActiveSize());
@@ -3879,11 +3154,6 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 		post_barriers.Add(cmd, uav_images[i], FALSE);
 	}
 	post_barriers.Flush(cmd, post, post_count);
-
-	if (set_ready)
-		++DrawStatsVK.dispatches;
-	else
-		++DrawStatsVK.dispatches_skipped;
 }
 
 void vk_submit_dispatch(VkShaderModule cs, const R_constant_table* ctable,

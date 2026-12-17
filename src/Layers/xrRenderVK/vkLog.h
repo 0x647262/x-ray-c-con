@@ -26,11 +26,10 @@
 //                      present failure, validation ERROR, allocation
 //                      failure after every fallback, a correctness-degrading
 //                      fallback, fatal/assert paths, and an explicit
-//                      console-requested report (vk_stats dump, r5_sentinels).
+//                      console-requested report.
 // PreferDedicated   - Vulkan-only while the sink is on, Main-only while it
 //                      is off. Reserved for a producer whose own command
-//                      contract promises output regardless of sink state;
-//                      currently only periodic `vk_stats on` output uses it.
+//                      contract promises output regardless of sink state.
 using EVkLogVisibility = ERendererLogVisibility;
 
 // Thin forwarder to RendererLogV (xrCore/log.h). Any record that reaches Main
@@ -43,9 +42,34 @@ void VkLog(ELogCategory category, ELogSeverity severity, EVkLogVisibility visibi
 
 // Writes the single control/context record placed right after the *-r5-*.log
 // v1 header: renderer generation, Vulkan API level, device name/vendor/device
-// id and driver version, then the dxdebug/dxvalidate/-vkheapcheck/vk_stats
-// gate states. Paired field-for-field with R4's "R4 context:" record in
+// id and driver version, then the dxdebug/dxgi_dbg gate states. Paired field-for-field with R4's "R4 context:" record in
 // CHW::CreateDevice (xrRenderDX10/dx10HW.cpp). Called exactly once by
 // VK_HW::SelectPhysicalDevice when -dxdebug opens the sink; without
 // -dxdebug the sink never opens. No runtime console toggle/resume path.
 void VkLogWriteDeviceContext();
+
+// ---------------------------------------------------------------------------
+// Capped diagnostics: one budget table shared by every topic that reports a
+// few times and then goes silent. A topic is keyed by the message pointer its
+// caller passes (string literals have static storage, so identity is pointer
+// equality) and reports at most `limit` times per level. One frame issues
+// thousands of draws; a per-draw message would cost more than the draw did,
+// and the first occurrences carry the information.
+//
+// Budgets are per level, not per process: the first rendered frames are the
+// spawn/loading view, and a budget spent there silences the instrument for
+// the gameplay a reader actually cares about. r5_report_reset() is that
+// per-level tick, called at level load next to TexturesVK.ResetProbes()
+// (r5_loader.cpp), for the same reason the texture registry resets its own.
+//
+// r5_report_once answers "should I emit now?" and leaves the message to the
+// caller - for text with runtime content (texture names, multi-line dumps).
+// r5_report_gap takes a constant message and emits it itself as "~ VK: %s",
+// so a one-shot draw-drop site is a single call with no local state.
+// ---------------------------------------------------------------------------
+bool r5_report_once(LPCSTR what, u32 limit = 1);
+void r5_report_gap(LPCSTR what);
+void r5_report_reset();
+
+// One diagnostic line per distinct constant name; cleared by r5_report_reset.
+bool r5_slot_once(LPCSTR name);

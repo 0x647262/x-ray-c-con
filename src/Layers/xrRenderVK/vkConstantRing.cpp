@@ -8,12 +8,11 @@
 
 VK_ConstantRing ConstantRingVK;
 
-void VK_ConstantRing::NoteBudgetDrop(LPCSTR pass, VkDeviceSize allowance, VkDeviceSize cursor_at_break)
+void VK_ConstantRing::NoteBudgetDrop(LPCSTR pass, VkDeviceSize /*allowance*/, VkDeviceSize /*cursor_at_break*/)
 {
 	++budget_drops;
 	++budget_drops_total;
 	last_drop_pass = pass;
-	RenderScopeVK.NoteBudgetBreak(pass, allowance, cursor_at_break);
 }
 
 

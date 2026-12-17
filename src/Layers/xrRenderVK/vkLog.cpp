@@ -8,7 +8,6 @@
 #include "stdafx.h"
 #include "vkLog.h"
 #include "vkHW.h"
-#include "vkDraw.h" // r5_vk_stats_enabled() - the real "is periodic output armed" gate
 #include "../xrRender/RenderDebug.h"
 
 // MainAndDedicated/PreferDedicated-with-sink-off records reach the main log,
@@ -17,9 +16,8 @@
 // mark is decoration, never parsed back out to decide anything.
 //
 // PRODUCER BODY RULE (load-bearing): because the mark is added for you, a
-// producer's body must NOT carry its own leading mark - that printed
-// `* * VK cost:`. The body keeps its `VK <noun>:` token verbatim, so every
-// existing grep token (`VK cost`, `VK sentinels`, `VK smap face`) still hits.
+// producer's body must NOT carry its own leading mark (it would print twice).
+// The body keeps its `VK <noun>:` token verbatim so grep tokens still hit.
 void VkLog(ELogCategory category, ELogSeverity severity, EVkLogVisibility visibility, LPCSTR format, ...)
 {
 	va_list args;
@@ -45,14 +43,12 @@ void VkLogWriteDeviceContext()
 	//	CHW::CreateDevice (xrRenderDX10/dx10HW.cpp, "R4 context: ..."); the
 	//	leading renderer/api/gpu/vendor/device/driver run is identical in field
 	//	order, units and meaning on both sides. The gate tail is deliberately
-	//	NOT shared: each renderer names its own tail (-vkheapcheck/vkstats have
-	//	no DirectX counterpart at all). The gate switches are the unified
-	//	-dxdebug / -dxvalidate pair, spelled `dxdebug=`/`dxvalidate=` exactly as
-	//	R1..R4's context records do; the retired `vkdebug=`/`vkvalidate=` tokens
-	//	are gone. The `gpu=`/`driver=` tokens keep their spelling.
+	//	NOT shared: each renderer names its own tail. The gate switches are the
+	//	unified -dxdebug / -dxgi-dbg pair, spelled `dxdebug=`/`dxgi_dbg=`. The
+	//	`gpu=`/`driver=` tokens keep their spelling.
 	VkLog(ELogCategory::Control, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
 	    "VK context: renderer=\"r5\" api=\"Vulkan %u.%u.%u\" gpu=\"%s\" vendor=%04X device=%04X"
-	    " driver=\"%s\" dxdebug=%d dxvalidate=%d vkheapcheck=%d vkstats=%d",
+	    " driver=\"%s\" dxdebug=%d dxgi_dbg=%d",
 	    VK_VERSION_MAJOR(HWVK.physical_device_props.apiVersion),
 	    VK_VERSION_MINOR(HWVK.physical_device_props.apiVersion),
 	    VK_VERSION_PATCH(HWVK.physical_device_props.apiVersion),
@@ -61,7 +57,91 @@ void VkLogWriteDeviceContext()
 	    u32(HWVK.physical_device_props.deviceID),
 	    driver_version,
 	    RenderDebug::Enabled() ? 1 : 0,
-	    RenderDebug::ValidationEnabled() ? 1 : 0,
-	    Core.ParamsData.test(ECoreParams::vkheapcheck) ? 1 : 0,
-	    r5_vk_stats_enabled() ? 1 : 0);
+	    RenderDebug::ValidationEnabled() ? 1 : 0);
+}
+
+// One budget table for every capped diagnostic, keyed by the message pointer
+// (all keys are string literals with static storage). Counts the occurrences
+// actually reported, so "report at most N times" is one mechanism for both the
+// one-shot draw gaps (limit 1) and the probe budgets (limit 8).
+struct R5_ReportEntry
+{
+	LPCSTR what = nullptr;
+	u32 count = 0;
+};
+static R5_ReportEntry s_reports[32];
+
+bool r5_report_once(LPCSTR what, u32 limit)
+{
+	for (R5_ReportEntry& e : s_reports)
+	{
+		if (e.what == what)
+		{
+			//	Count EVERY occurrence and gate only the printing. A count that
+			//	froze at the limit would make a fault firing once and one firing
+			//	every frame produce byte-identical logs, so a gap happening 60
+			//	times a second would read exactly like a one-off at boot.
+			++e.count;
+			return e.count <= limit;
+		}
+		if (!e.what)
+		{
+			e.what = what;
+			e.count = 1;
+			return true;
+		}
+	}
+	//	32 topics is far past what the renderer knows; reaching here is a
+	//	wiring bug. Report rather than drop - silence is the failure mode this
+	//	table exists to prevent.
+	return true;
+}
+
+//	The budget above counts OCCURRENCES against one key, so a slot that misses
+//	every frame starves the rest: a 12-report budget spent entirely on two
+//	recurring slots hides however many others miss once. These diagnostics want
+//	one line per distinct slot instead, so they dedupe on the constant name -
+//	a shared_str, whose c_str() pointer is stable for the constant's lifetime.
+//	Cleared by r5_report_reset with everything else, so a level transition
+//	re-arms it rather than reporting the first level's slots forever.
+static LPCSTR s_slot_seen[64];
+
+bool r5_slot_once(LPCSTR name)
+{
+	for (LPCSTR& e : s_slot_seen)
+	{
+		if (e == name)
+			return false;
+		if (!e)
+		{
+			e = name;
+			return true;
+		}
+	}
+	return false;
+}
+
+void r5_report_gap(LPCSTR what)
+{
+	//	dxdebug MUST short-circuit first: r5_report_once() has the side
+	//	effect of marking `what` as seen and spending its budget slot, so
+	//	evaluating it while un-instrumented would silently consume the
+	//	first occurrence and leave a later -dxdebug run permanently
+	//	suppressed for that topic.
+	if (RenderDebug::Enabled() && r5_report_once(what))
+		RendererLog(ELogCategory::Gap, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+			"VK: %s", what);
+}
+
+void r5_report_reset()
+{
+	for (R5_ReportEntry& e : s_reports)
+	{
+		e.what = nullptr;
+		e.count = 0;
+	}
+	//	The per-slot set is capped; without this it fills during the loading
+	//	screen and goes permanently silent, which reads as "no problem".
+	for (LPCSTR& e : s_slot_seen)
+		e = nullptr;
 }

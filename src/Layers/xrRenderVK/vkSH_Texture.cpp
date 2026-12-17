@@ -18,7 +18,7 @@
 #include "vkSH_Texture.h"
 #include "vkResidency.h" // r5_vk_residency_unload_begin/_end, r5_vk_residency_task_pending, r5_vk_residency_emergency_evicted_this_frame
 #include "vkLog.h"
-#include "vkDraw.h" // vk_spike_note / vk_spike_event
+#include "vkDraw.h"
 #include "../../xrEngine/xrTheora_Surface.h"
 #include "../../xrEngine/tntQAVI.h"  // CAviPlayerCustom, the .avi decoder
 #include "../xrRender/gifPlayer.h"
@@ -333,18 +333,6 @@ ID3DBaseTexture* CTexture::surface_get_for_bind()
 	return surface_get_for_bind_impl(nullptr);
 }
 
-//	(-dxdebug only) one QPC pair around each synchronous CreatePrepared, any
-//	thread (surface_get can be reached off the render thread). `t0` is 0 when the
-//	probe is off, so the off path is one branch.
-static void r5_spike_create_prepared(const CTexture* t, u64 t0)
-{
-	if (!t0)
-		return;
-	const u64 dt = CPU::QPC() - t0;
-	if (vk_spike_note(0, 0, dt))
-		vk_spike_event(0, 0, t->cName.c_str(), dt);
-}
-
 // `payload` is non-null only when surface_get's synchronous reload already
 // claimed it (m_ram_materializing held, marker cleared, never in s_ram_order).
 // m_ram_materializing is released on EVERY exit path that holds it: surface
@@ -428,19 +416,15 @@ ID3DBaseTexture* CTexture::surface_get_for_bind_impl(VK_TexturePayload* payload)
 	u32 mem = 0;
 	const u32 pressure_skip = HWVK.HeapPressureSkip();
 	u32 effective_skip = payload->skipped_mips;
-	const u64 cp_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 	VkImage img = TexturesVK.CreatePrepared(cName.c_str(), *payload, mem,
 		pressure_skip, false, &effective_skip);
-	r5_spike_create_prepared(this, cp_t0);
 	if (!img && pressure_skip >= 4 && payload->original_mips > 1 &&
 		effective_skip < payload->original_mips - 1)
 	{
 		const u32 retry_skip = payload->original_mips - 1;
 		effective_skip = payload->skipped_mips;
-		const u64 cp_t1 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 		img = TexturesVK.CreatePrepared(cName.c_str(), *payload, mem,
 			retry_skip - payload->skipped_mips, false, &effective_skip);
-		r5_spike_create_prepared(this, cp_t1);
 	}
 	if (!img)
 	{

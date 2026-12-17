@@ -40,7 +40,7 @@
   <ItemDefinitionGroup>
     <ClCompile>
       <AdditionalIncludeDirectories>.;$(SolutionDir)3rd party\CxImage;$(SolutionDir)3rd party\vulkan-headers\include;$(VULKAN_SDK)\Include;$(VULKAN_SDK)\Include\dxc;$(SolutionDir)3rdParty\SPIRV-Reflect;$(SolutionDir)3rdParty\SPIRV-Reflect\include;$(SolutionDir)3rdParty\VulkanMemoryAllocator\include;$(SolutionDir)3rd party\imgui\;$(SolutionDir)3rd party\luajit-2\src\;$(SolutionDir)3rd party\luabind\;$(SolutionDir)xrCore;$(xrSdkDir)include;$(XRAY_16X_LIBS)OpenAutomate\inc;$(XRAY_16X_LIBS)nvapi;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>USE_VK;R5_DEV_TOOLS;WIN32;NDEBUG;_WINDOWS;_SECURE_SCL=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>USE_VK;WIN32;NDEBUG;_WINDOWS;_SECURE_SCL=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <EnableEnhancedInstructionSet Condition="'$(Configuration)|$(Platform)'=='ReleaseR5-AVX2|x64'">AdvancedVectorExtensions2</EnableEnhancedInstructionSet>
       <EnableEnhancedInstructionSet Condition="'$(Configuration)|$(Platform)'!='ReleaseR5-AVX2|x64'">NotSet</EnableEnhancedInstructionSet>
       <PrecompiledHeader>Use</PrecompiledHeader>
@@ -122,11 +122,8 @@
     <ClInclude Include="..\xrRenderVK\vkSH_Texture.h" />
     <ClInclude Include="..\xrRenderVK\vkResidency.h" />
     <ClInclude Include="..\xrRenderVK\vkRenderTarget.h" />
-    <ClInclude Include="..\xrRenderVK\vkDevTools.h" />
     <ClInclude Include="..\xrRenderVK\vkDraw.h" />
-    <ClInclude Include="..\xrRenderVK\vkStats.h" />
     <ClInclude Include="..\xrRenderVK\vkDStreams.h" />
-    <ClInclude Include="..\xrRenderVK\vkLog2Hist.h" />
     <ClInclude Include="..\xrRenderVK\vkSkinBones.h" />
   </ItemGroup>
   <ItemGroup>
@@ -157,7 +154,6 @@
     <ClCompile Include="..\xrRenderVK\vkConstantBuffer.cpp" />
     <ClCompile Include="..\xrRenderVK\vkR_constants_cache.cpp" />
     <ClCompile Include="..\xrRenderVK\vkDraw.cpp" />
-    <ClCompile Include="..\xrRenderVK\vkStats.cpp" />
     <ClCompile Include="..\xrRenderVK\vkDStreams.cpp" />
     <ClCompile Include="..\xrRenderVK\vkState.cpp" />
     <ClCompile Include="..\xrRenderVK\vkPipeline.cpp" />
