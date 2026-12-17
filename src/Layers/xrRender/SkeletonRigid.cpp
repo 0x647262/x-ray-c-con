@@ -8,14 +8,6 @@
 
 extern int psSkeletonUpdate;
 
-#if defined(USE_VK)
-// R5-only -vkdebug wait probes (defined in xrRenderVK/vkDraw.cpp); declared here rather than
-// included so non-VK renderers never see them. Site 1 = CalculateBones, 2 = Bone_GetAnimPos.
-#include "RenderDebug.h"
-bool vk_spike_note(u32 kind, u32 site, u64 ticks);
-void vk_spike_event(u32 kind, u32 site, const char* name, u64 ticks);
-#endif
-
 #ifdef DEBUG
 void check_kinematics(CKinematics* _k, LPCSTR s);
 #endif
@@ -82,18 +74,7 @@ void CKinematics::CalculateBones(BOOL bForceExact)
 	}
 #endif
 
-#if defined(USE_VK)
-	const u64 ucalc_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
-#endif
 	xrCriticalSectionGuard g(UCalc_Mutex);
-#if defined(USE_VK)
-	if (RenderDebug::Enabled())
-	{
-		const u64 dt = CPU::QPC() - ucalc_t0;
-		if (vk_spike_note(1, 1, dt))
-			vk_spike_event(1, 1, getDebugName().c_str(), dt);
-	}
-#endif
 	OnCalculateBones();
 	if (!bForceExact && (RDEVICE.dwTimeGlobal < (UCalc_Time + UCalc_Interval * update_rate_k))) return; // early out for "slow" update
 	if (Update_Visibility) Visibility_Update();
@@ -197,18 +178,7 @@ void CKinematics::CLBone(const CBoneData* bd, CBoneInstance& bi, const Fmatrix* 
 void CKinematics::Bone_GetAnimPos(Fmatrix& pos, u16 id, u8 mask_channel, bool ignore_callbacks)
 {
 	R_ASSERT(id < LL_BoneCount());
-#if defined(USE_VK)
-	const u64 ucalc_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
-#endif
 	xrCriticalSectionGuard guard(&UCalc_Mutex);
-#if defined(USE_VK)
-	if (RenderDebug::Enabled())
-	{
-		const u64 dt = CPU::QPC() - ucalc_t0;
-		if (vk_spike_note(1, 2, dt))
-			vk_spike_event(1, 2, getDebugName().c_str(), dt);
-	}
-#endif
 	CBoneInstance bi = LL_GetBoneInstance(id);
 	BoneChain_Calculate(&LL_GetData(id), bi, mask_channel, ignore_callbacks);
 #ifndef MASTER_GOLD
