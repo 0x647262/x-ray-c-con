@@ -236,6 +236,7 @@
     <ClCompile Include="r5_fluid.cpp" />
     <ClCompile Include="r5_fluid_sim.cpp" />
     <ClCompile Include="r5_rendertarget.cpp" />
+    <ClCompile Include="r5_rendertarget_accum.cpp" />
     <ClCompile Include="r5_rendertarget_pp.cpp" />
     <ClCompile Include="r5_rendertarget_ssfx.cpp" />
     <ClCompile Include="r5_debug_render.cpp" />
