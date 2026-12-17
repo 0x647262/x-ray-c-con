@@ -44,6 +44,7 @@
 #include "r5.h"
 #include "../xrRender/FBasicVisual.h"
 #include "r5_rendertarget.h"
+#include "r5_rt_ops.h"
 #include "r5_bus_passes.h" // r5_bus_post_needs_image
 #include "r5_hdr10.h" // r5_hdr10_create_targets/_destroy_targets - HDR10 bloom/flare targets
 #include "r5_ssfx_scope.h"
@@ -379,59 +380,6 @@ static void r5_set_pass(ID3DState* state, VkShaderModule ps, LPCSTR name,
 	RCache.set_PS((ID3DPixelShader*)ps, name);
 	RCache.set_Constants(table);
 	RCache.set_Textures(tex);
-}
-
-//	The scope open for a full-screen pass that binds `dst` ALONE (stage it with
-//	r5_set_single_RT first) and overwrites every pixel of it: DiscardNextOpen
-//	(VK-08, vkHW.h's safe-use list) when that is provable right now, otherwise
-//	the zero clear the pass always took. Either way `who` names the pass for
-//	the per-pass table and the validation label - a scope that takes no
-//	ClearNextOpen latch would otherwise open unnamed, so the discard arm names
-//	it through SetPassName.
-//
-//	What makes the discard legal is checked here at runtime, not assumed:
-//	  - the draw's viewport covers the whole target: the scope extent, or the
-//	    reduced-viewport override this pass has in force (`vp_w`/`vp_h` when the
-//	    caller is about to arm one, the live RCache override otherwise), which
-//	    must equal the target's own extent;
-//	  - no scissor is enabled, which would leave the rest of the target out of
-//	    the draw;
-//	  - `scale_one` is the caller's own ScaleFactor == 1.0f test for the AO/IL/
-//	    SSR passes (their coordinate range is pre-divided by the factor).
-//	The passes using this draw a vertex-id or full-device quad through a state
-//	with blend, depth and stencil off, no depth attachment, the default RGBA
-//	write mask, and a pixel body with no discard/clip, and none of them samples
-//	the target it writes. Any check failing keeps the clear.
-//
-//	set_RT_apply opens the scope right here, which consumes the latch; the
-//	TakeDiscardNextOpen after it drops a latch the open did not consume (the
-//	staged set was already bound and open), so it can never leak onto the next
-//	unrelated open.
-static void r5_open_overwrite(const ref_rt& dst, LPCSTR who, BOOL scale_one = TRUE,
-                              float vp_w = 0.f, float vp_h = 0.f)
-{
-	if (scale_one && FrameLoopVK.m_frame_valid && !!dst && dst->pRT && !RCache.m_scissor_enabled)
-	{
-		const VkExtent2D e = RenderTargetsVK.ExtentOf((VkImageView)dst->pRT);
-		const Fvector2& ov = RCache.get_ViewportSizeOverride();
-		if (!(vp_w > 0.f && vp_h > 0.f) && ov.x > 0.f && ov.y > 0.f)
-		{
-			vp_w = ov.x;
-			vp_h = ov.y;
-		}
-		const BOOL full = (vp_w > 0.f && vp_h > 0.f)
-			? (vp_w == float(e.width) && vp_h == float(e.height))
-			: TRUE;
-		if (full && e.width && e.height)
-		{
-			RenderScopeVK.SetPassName(who);
-			FrameLoopVK.DiscardNextOpen();
-			RCache.set_RT_apply();
-			(void)FrameLoopVK.TakeDiscardNextOpen();
-			return;
-		}
-	}
-	RenderScopeVK.ClearNextOpen(who, 0.f);
 }
 
 //	The c_combine constants every accumulation pass reads, uploaded per pass

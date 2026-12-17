@@ -9,6 +9,15 @@ class CRT;
 // frame is being recorded, then nothing was touched. The caller restores its bindings afterwards.
 BOOL r5_rt_close_scope();
 
+// Opens the scope for a full-screen pass that binds `dst` alone (stage it first: set_RT slot 0,
+// slots 1..3 and depth null) and overwrites every pixel of it. When the draw provably covers the
+// whole target (no scissor, viewport equal to the target extent, `scale_one`) the scope opens
+// with LOAD_OP_DONT_CARE; otherwise with a zero clear. `who` names the pass and must be a
+// literal or otherwise outlive the frame. The caller still guarantees the pass is opaque, has no
+// discard/clip, uses no stencil and does not sample `dst` (`vp_w`/`vp_h`: viewport the caller
+// is about to arm, 0 for the live one).
+void r5_open_overwrite(const ref_rt& dst, LPCSTR who, BOOL scale_one = TRUE, float vp_w = 0.f, float vp_h = 0.f);
+
 // Regenerates the mip chain of a mip-chained target after a write to level 0.
 // Closes the scope like r5_rt_close_scope; a no-op for a single-level target.
 void r5_rt_mips(CRT* rt);
