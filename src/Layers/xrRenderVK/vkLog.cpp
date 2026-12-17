@@ -30,12 +30,6 @@ void VkLog(ELogCategory category, ELogSeverity severity, EVkLogVisibility visibi
 
 void VkLogWriteDeviceContext()
 {
-	string64 driver_version;
-	xr_sprintf(driver_version, sizeof(driver_version), "%u.%u.%u",
-	    VK_VERSION_MAJOR(HWVK.physical_device_props.driverVersion),
-	    VK_VERSION_MINOR(HWVK.physical_device_props.driverVersion),
-	    VK_VERSION_PATCH(HWVK.physical_device_props.driverVersion));
-
 	//	Dedicated-only: a control/session marker (dedicated-only by
 	//	default), not something a user asked to see in *-xray-*.log. Emitted
 	//	only right after a first-time-open header, so the sink is always on
@@ -57,7 +51,7 @@ void VkLogWriteDeviceContext()
 	    HWVK.physical_device_props.deviceName,
 	    u32(HWVK.physical_device_props.vendorID),
 	    u32(HWVK.physical_device_props.deviceID),
-	    driver_version,
+	    HWVK.driver_desc,
 	    RenderDebug::Enabled() ? 1 : 0,
 	    RenderDebug::ValidationEnabled() ? 1 : 0);
 }

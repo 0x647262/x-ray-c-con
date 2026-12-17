@@ -520,6 +520,15 @@ class CRenderDeviceRenderR5 : public IRenderDeviceRender, public pureAppActivate
 {
 	HWND m_hwnd = nullptr;
 
+public:
+	~CRenderDeviceRenderR5()
+	{
+		// DestroyHW removes these too; this covers a device that is destroyed without it.
+		Device.seqAppActivate.Remove(this);
+		Device.seqAppDeactivate.Remove(this);
+	}
+
+private:
 	// Begin()'s retry gate for a failed RecreateSwapchainBracket on a surface
 	// that has pixels: without it a refused or failed recreate repeats the whole
 	// idle-wait / pipeline-purge / target-rebuild cycle every frame. First retry
@@ -1063,6 +1072,8 @@ public:
 		m_hwnd = hWnd;
 		//	New device and swapchain: start with no recreate backoff.
 		RecreateGateClear();
+		Device.seqAppActivate.Remove(this); // never double-registered
+		Device.seqAppDeactivate.Remove(this);
 		Device.seqAppActivate.Add(this);
 		Device.seqAppDeactivate.Add(this);
 		r5_fill_vid_mode_list();

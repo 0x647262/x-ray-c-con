@@ -1762,6 +1762,11 @@ void VK_PipelineManager::Destroy()
 	SaveDiskCache();
 	Invalidate();
 
+	//	A LoadDiskCache still running on a worker would otherwise publish its
+	//	cache handle after the one destroyed below. Taken before m_cache_rw,
+	//	the order LoadDiskCache itself uses.
+	std::lock_guard<std::mutex> load_guard(s_disk_cache_load_mutex);
+
 	//	Unique: waits out any SaveDiskCache still inside vkGetPipelineCacheData.
 	//	Lock order is m_cache_rw, then m_guard; SaveDiskCache never holds m_guard
 	//	while taking m_cache_rw, so the two cannot invert.

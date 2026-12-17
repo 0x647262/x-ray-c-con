@@ -3217,13 +3217,16 @@ BOOL CRenderTarget::pp_begin()
 				//	it the PQ swapchain would receive unencoded scene values. HDR10 is
 				//	decided at swapchain creation and by every target format, so the
 				//	only clean exit is a full rebuild with the request off: a full
-				//	rebuild re-reads r4_hdr10_on, and reset_end re-derives
+				//	rebuild re-reads the request, and reset_end re-derives
 				//	o.dx11_hdr10 from the swapchain that comes back. The rebuild runs
 				//	at the next frame's BeginFrame; this frame is the last unencoded one.
-				ps_r4_hdr10_on = 0;
+				//	The saved r4_hdr10_on setting is left alone (a transient failure
+				//	must not rewrite user.ltx); the suppression lasts until the device
+				//	is recreated.
+				HWVK.hdr10_suppressed = TRUE;
 				FrameLoopVK.ArmRecreate(FALSE);
 				VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
-				    "VK pp: setup failed under HDR10 - r4_hdr10_on forced to 0 and the swapchain is rebuilt as SDR");
+				    "VK pp: setup failed under HDR10 - HDR10 is suppressed for this session and the swapchain is rebuilt as SDR");
 			}
 			else
 				VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK pp: setup failed, actor post-process disabled");

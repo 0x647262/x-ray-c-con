@@ -867,6 +867,12 @@ VkImage VK_TextureRegistry::Create(LPCSTR debug_name, const Desc& desc, const vo
 	//	A cube DDS with arraySize > 1 carries 6 * arraySize layers and needs a
 	//	CUBE_ARRAY view; a CUBE view over more than 6 layers is invalid. The
 	//	array view type is only legal with the imageCubeArray device feature.
+	if (desc.cube && (desc.layers < 6 || 0 != desc.layers % 6))
+	{
+		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+		    "VK textures: cube '%s' has %u layers, which is not a multiple of 6", debug_name, desc.layers);
+		return VK_NULL_HANDLE;
+	}
 	const bool cube_array = desc.cube && desc.layers > 6;
 	if (cube_array && !HWVK.has_image_cube_array)
 	{
@@ -1731,6 +1737,12 @@ static BOOL r5_decode_dds(LPCSTR debug_name, const void* dds, size_t dds_size, u
 		default: break;
 		}
 		desc.layers = h10->arraySize ? h10->arraySize : 1;
+		if ((h10->miscFlag & 0x4 /*RESOURCE_MISC_TEXTURECUBE*/) && desc.layers > 0xFFFFFFFFu / 6u)
+		{
+			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+			    "VK textures: DDS cube array '%s' declares %u cubes, more than fit in a 32-bit layer count", debug_name, desc.layers);
+			return FALSE;
+		}
 		if (h10->miscFlag & 0x4 /*RESOURCE_MISC_TEXTURECUBE*/)
 		{
 			desc.cube = TRUE;

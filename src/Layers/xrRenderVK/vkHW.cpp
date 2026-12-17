@@ -487,14 +487,30 @@ void r5_note_hard_failure(LPCSTR what)
 //	delay-load exception at the first vk* call instead of reaching any
 //	message. Probed with the plain search order the delay-load helper itself
 //	uses; the module handle is deliberately never released, so the helper's
-//	own LoadLibrary resolves to this same already-mapped module. The
+//	own LoadLibrary resolves to this same already-mapped module. The loader
+//	must also be 1.3 or newer: the first 1.3 core export a 1.1/1.2 loader
+//	lacks (vkQueueSubmit2, vkCmdBeginRendering) would otherwise raise the
+//	same unhandled delay-load exception. A loader older than 1.1 does not
+//	export vkEnumerateInstanceVersion at all, which reads as 1.0. The
 //	verdict is latched: the first caller (VK_HW::test_hw) logs, later ones
 //	just read it.
 static bool r5_vulkan_loader_available()
 {
 	static const bool available = []() {
-		if (LoadLibraryA("vulkan-1.dll"))
-			return true;
+		if (const HMODULE loader = LoadLibraryA("vulkan-1.dll"))
+		{
+			u32 loader_version = VK_API_VERSION_1_0;
+			if (const auto enumerate_version = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
+			        GetProcAddress(loader, "vkEnumerateInstanceVersion")))
+				enumerate_version(&loader_version);
+			if (loader_version >= VK_API_VERSION_1_3)
+				return true;
+			VkLog(ELogCategory::Device, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+				"VK: the Vulkan loader (vulkan-1.dll) is version %u.%u.%u, R5 needs 1.3 or newer - update the GPU "
+				"driver (or the Vulkan Runtime), or start a DirectX build of the game.",
+				VK_VERSION_MAJOR(loader_version), VK_VERSION_MINOR(loader_version), VK_VERSION_PATCH(loader_version));
+			return false;
+		}
 		const DWORD err = GetLastError();
 		VkLog(ELogCategory::Device, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
 			"VK: vulkan-1.dll could not be loaded (Win32 error %lu). The Vulkan loader ships with the "
@@ -852,6 +868,8 @@ static u32 r5_find_graphics_present_family(VkPhysicalDevice pd, VkSurfaceKHR sur
 		const VkQueueFlags flags = families[i].queueFlags;
 		if (!((flags & VK_QUEUE_GRAPHICS_BIT) && (flags & VK_QUEUE_COMPUTE_BIT)))
 			continue;
+		if (VK_NULL_HANDLE == surface)
+			return i; // pre-window probe: the family itself is all that can be asked
 		VkBool32 present = VK_FALSE;
 		if (VK_SUCCESS == vkGetPhysicalDeviceSurfaceSupportKHR(pd, i, surface, &present) && present)
 			return i;
@@ -878,13 +896,17 @@ static R5DeviceOverride r5_parse_vkdevice_override()
 	constexpr size_t k_flag_len = 9; // strlen("-vkdevice")
 	for (const char* p = Core.Params; p && (p = strstr(p, "-vkdevice")); p += k_flag_len)
 	{
+		if (p != Core.Params && ' ' != p[-1] && '\t' != p[-1])
+			continue; // the text sits inside another token, not a flag of its own
 		const char* v = p + k_flag_len;
-		if (*v != ' ' && *v != '=')
+		if (*v != ' ' && *v != '\t' && *v != '=')
 			continue; // a longer flag that merely starts with -vkdevice
-		while (*v == ' ' || *v == '=')
+		while (*v == ' ' || *v == '\t' || *v == '=')
 			++v;
-		if (!*v || '-' == *v)
+		if (!*v)
 			break; // flag given without a value
+		if ('-' == *v)
+			continue; // bare flag before another one; a later -vkdevice may still carry the value
 		const char* end;
 		if ('"' == *v)
 		{
@@ -896,7 +918,7 @@ static R5DeviceOverride r5_parse_vkdevice_override()
 		else
 		{
 			end = v;
-			while (*end && ' ' != *end)
+			while (*end && ' ' != *end && '\t' != *end)
 				++end;
 		}
 		const size_t n = _min(size_t(end - v), sizeof(o.text) - 1);
@@ -983,13 +1005,15 @@ static bool r5_candidate_usable(VkPhysicalDevice pd, bool allow_cpu, VkSurfaceKH
 			xr_sprintf(why, why_size, "missing %s", reason ? reason : "unknown requirement");
 		return false;
 	}
-	if (VK_NULL_HANDLE != surface)
 	{
 		xr_vector<VkQueueFamilyProperties> families;
 		if (u32(-1) == r5_find_graphics_present_family(pd, surface, families))
 		{
-			xr_sprintf(why, why_size,
-				"no graphics+compute queue family can present to the game window (headless or compute-only GPU)");
+			if (VK_NULL_HANDLE != surface)
+				xr_sprintf(why, why_size,
+					"no graphics+compute queue family can present to the game window (headless or compute-only GPU)");
+			else
+				xr_sprintf(why, why_size, "no queue family with both graphics and compute (compute-only GPU)");
 			return false;
 		}
 	}
@@ -1105,6 +1129,8 @@ BOOL VK_HW::SelectPhysicalDevice()
 	VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
 	p2.pNext = &p12;
 	vkGetPhysicalDeviceProperties2(physical_device, &p2);
+	xr_sprintf(driver_desc, sizeof(driver_desc), "%s %s (raw 0x%08X)", p12.driverName, p12.driverInfo,
+	    physical_device_props.driverVersion);
 	VkLog(ELogCategory::Device, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
 	    "VK: GPU [vendor:%04X] %s, driver \"%s\" \"%s\" (driverID %d, raw version 0x%08X), device API %u.%u.%u",
 	    physical_device_props.vendorID, physical_device_props.deviceName,
@@ -1435,9 +1461,8 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 		"VK: sampleRateShading %s", sample_rate_shading ? "reported, enabled"
 		: "NOT reported (SV_SampleIndex shaders cannot be created)");
 
-	//	imageCubeArray degrades the same way: no R5 view is ever created with
-	//	VK_IMAGE_VIEW_TYPE_CUBE_ARRAY (see has_image_cube_array's own comment,
-	//	vkHW.h), so nothing observable changes when this is FALSE today.
+	//	imageCubeArray gates the CUBE_ARRAY views a DDS cube array needs
+	//	(vkTexture.cpp); without it such a DDS is refused with a log line.
 	has_image_cube_array = supported.imageCubeArray ? TRUE : FALSE;
 	f2.features.imageCubeArray = has_image_cube_array;   // sky cubes (plain VK_IMAGE_VIEW_TYPE_CUBE only)
 
@@ -3033,7 +3058,7 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 	//	that read the same cvar, so swapchain and targets stay in agreement.
 	//	The in-place rebuild keeps the targets, so it keeps the request.
 	if (relatch_hdr10_request)
-		hdr10_requested = !!ps_r4_hdr10_on;
+		hdr10_requested = !!ps_r4_hdr10_on && !hdr10_suppressed;
 	const BOOL want_hdr = hdr10_requested && ext_swapchain_colorspace;
 	BOOL is_hdr = FALSE, risky_fallback = FALSE;
 	VkSurfaceFormatKHR chosen = r5_select_swapchain_format(formats, want_hdr, &is_hdr, &risky_fallback);
@@ -3181,7 +3206,20 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 		ci.oldSwapchain = VK_NULL_HANDLE;
 		VkLog(ELogCategory::Presentation, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
 			"VK: vkCreateSwapchainKHR ran out of device memory - reclaiming retired resources and retrying once");
-		if (VK_SUCCESS == vkDeviceWaitIdle(device))
+		VkResult idle_res;
+		{
+			VK_QueueGuard queue_lock(queue_guard);
+			idle_res = vkDeviceWaitIdle(device);
+		}
+		if (VK_SUCCESS != idle_res)
+		{
+			VkLog(ELogCategory::Presentation, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+				"VK: vkDeviceWaitIdle before the swapchain retry failed (%d)", int(idle_res));
+			//	A lost device is not a memory shortage: report it as lost, not as OOM.
+			if (VK_ERROR_DEVICE_LOST == idle_res)
+				res = idle_res;
+		}
+		else
 		{
 			CollectStaticBuffers(TRUE);
 			TexturesVK.CollectGarbage(TRUE);
@@ -4656,6 +4694,7 @@ void VK_HW::DestroyAllStaticBuffers()
 void VK_HW::DestroyDevice()
 {
 	r5_swapchain_backoff_reset();
+	hdr10_suppressed = FALSE; // a new device gets a fresh chance at HDR10
 	//	One idle wait up front: everything below is destroyed against an idle
 	//	device.
 	if (VK_NULL_HANDLE != device)

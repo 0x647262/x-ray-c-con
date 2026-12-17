@@ -195,6 +195,9 @@ public:
 	VkPhysicalDevice physical_device = VK_NULL_HANDLE;
 	VkDevice device = VK_NULL_HANDLE;
 	VkPhysicalDeviceProperties physical_device_props{};
+	// "<driverName> <driverInfo> (raw 0x<driverVersion>)": driverVersion has a
+	// vendor-specific packing (NVIDIA, Intel), so it is only ever shown raw.
+	char driver_desc[160] = {};
 
 	u32 queue_family_graphics = u32(-1);
 	VkQueue queue_graphics = VK_NULL_HANDLE;
@@ -227,6 +230,10 @@ public:
 	// this value, so toggling the cvar takes effect on the next full rebuild, as
 	// in R4.
 	BOOL hdr10_requested = FALSE;
+	// Set by the post-process setup when it cannot run under HDR10: the next
+	// full rebuild then requests SDR without touching the saved r4_hdr10_on
+	// setting. Cleared when the device is destroyed.
+	BOOL hdr10_suppressed = FALSE;
 	// TRUE only while the live swapchain actually negotiated
 	// A2B10G10R10_UNORM_PACK32 + HDR10_ST2084_EXT. FALSE when HDR10 was not
 	// requested, was requested but unsupported, or no swapchain exists.
@@ -349,11 +356,10 @@ public:
 	// to CLAMP_TO_EDGE (closest remaining D3D MIRRORONCE behaviour).
 	BOOL has_mirror_clamp_to_edge = FALSE;
 
-	// imageCubeArray, probed at device creation. Degrades like
-	// tessellationShader: nothing in this backend creates a
-	// VK_IMAGE_VIEW_TYPE_CUBE_ARRAY view (point-light shadows are six flat
-	// 2D targets, env cubes are a plain VK_IMAGE_VIEW_TYPE_CUBE), so FALSE
-	// here has no observable effect today.
+	// imageCubeArray, probed at device creation. Gates the CUBE_ARRAY view a
+	// DDS cube array needs (vkTexture.cpp); without it such a DDS is refused
+	// with a log line. Point-light shadows are six flat 2D targets and env
+	// cubes are plain CUBE views, so nothing else depends on it.
 	BOOL has_image_cube_array = FALSE;
 
 	// multiDrawIndirect, probed at device creation. Gates VK_IndirectRing
