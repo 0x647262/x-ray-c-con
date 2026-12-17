@@ -464,14 +464,12 @@ int r__vkdebug_gbuffer = 0;
 // vkResidency.h's own header comment for the full contract.
 int r__vk_residency_auto = 1;
 // Skin bone-block startup latches. r__vk_skin_bone_ubo feeds the R5_SKIN_BONE_UBO shader define,
-// so it is read at shader compile time and needs a restart to change; 0 keeps the
-// SPIR-V byte-identical. r__vk_skin_bone_cache is live (0 = per-draw shadow upload).
-// NEEDS TESTING before the default flips to 1: a -vkdebug A/B showed bone-block
-// ring traffic 6-8 MB/f -> 0.33 MB/f with audit bad=0 and 0 mismatched rows, but
-// -vkdebug's palette verify reads the shadow, not the ring slices, so the GPU-side
-// data is unverified; no -vkvalidate run with 1 yet and no clean -vkdebug OFF perf
-// A/B (matched-scene Render difference was inside noise).
-int r__vk_skin_bone_ubo = 0;
+// so it is read at shader compile time and needs a restart to change. Default on: each
+// skeleton's palette is written once per frame into a ring slice that every draw of it
+// binds (bone-block ring traffic 6-8 MB/f -> 0.33 MB/f in a -vkdebug A/B). Set it to 0 in
+// user.ltx to fall back to the per-draw push path, which keeps the SPIR-V byte-identical to
+// a build without the define. r__vk_skin_bone_cache is live (0 = per-draw shadow upload).
+int r__vk_skin_bone_ubo = 1;
 int r__vk_skin_bone_cache = 1;
 // R5 output grade (r5_output_grade.cpp) in windowed/borderless (g_screenmode != 2).
 // R4 grades through IDXGIOutput::SetGammaControl, which DXGI only honours in

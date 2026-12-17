@@ -78,13 +78,24 @@ struct VK_SkinBonesState
 	};
 	VK_SkinCacheEntry table[Slots];
 	VK_SkinBind pending[2]; // [0] current palette, [1] previous palette
-	u32 hits = 0, fills = 0, extends = 0, legacy = 0, table_full = 0; // window counters
 };
 
 inline VK_SkinBonesState& vk_skin_state()
 {
 	static VK_SkinBonesState s;
 	return s;
+}
+
+// Forgets every entry and pending bind. The slices name ConstantRingVK's buffer, which a
+// device teardown destroys; the frame stamp alone would keep them live if the ring were
+// recreated inside the frame that wrote them.
+inline void vk_skin_reset()
+{
+	VK_SkinBonesState& st = vk_skin_state();
+	for (VK_SkinCacheEntry& e : st.table)
+		e = VK_SkinCacheEntry();
+	st.pending[0] = VK_SkinBind();
+	st.pending[1] = VK_SkinBind();
 }
 
 // The shadow of the block that holds `C` when that block is a skin palette: a VS-stage
@@ -165,10 +176,7 @@ inline u32 vk_skin_bones_begin(const void* parent, u32 ucalc_time, u64 visimask,
 	*cur_dst = *prev_dst = nullptr;
 	*cur_from = *prev_from = 0;
 	if (!r__vk_skin_bone_ubo || !r__vk_skin_bone_cache || bone_count == 0 || bone_count > R5_SKIN_MAX_BONES)
-	{
-		++st.legacy;
 		return 0;
-	}
 
 	u32 cur_index = 0, prev_index = 0;
 	const VK_ConstantBufferShadow* cur_shadow = vk_skin_block_of(T, array, cur_index);
@@ -176,18 +184,12 @@ inline u32 vk_skin_bones_begin(const void* parent, u32 ucalc_time, u64 visimask,
 	if (prev_shadow && cur_shadow && prev_index == cur_index)
 		prev_shadow = nullptr; // one block cannot hold both palettes
 	if (!cur_shadow && !prev_shadow)
-	{
-		++st.legacy;
 		return 0;
-	}
 
 	const u32 stamp = Device.dwFrame + 1;
 	VK_SkinCacheEntry* e = vk_skin_entry(st, parent, stamp);
 	if (!e)
-	{
-		++st.table_full;
 		return 0;
-	}
 
 	u32 bits = 0;
 	if (cur_shadow)
@@ -202,12 +204,6 @@ inline u32 vk_skin_bones_begin(const void* parent, u32 ucalc_time, u64 visimask,
 		if (r)
 		{
 			bits |= (r == 1) ? VKSKIN_CUR_HIT : VKSKIN_CUR_FILL;
-			if (r == 1)
-				++st.hits;
-			else if (*cur_from == 0)
-				++st.fills;
-			else
-				++st.extends;
 			st.pending[0] = VK_SkinBind{cur_shadow, e->cur.buffer, e->cur.offset};
 		}
 	}
