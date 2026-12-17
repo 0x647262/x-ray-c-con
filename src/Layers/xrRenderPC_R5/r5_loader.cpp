@@ -690,6 +690,10 @@ void CRender::PrewarmPipelines()
 			budget_hit = true;
 		return budget_hit;
 	};
+	//	The same water routing predicate render_scene_static applies
+	//	(o.ssfx_water || ssfx_ice_on()). The ice material resolves lazily, so
+	//	on a first load this is usually false and the ordinary path is warmed.
+	const bool ice_routed = ssfx_ice_on();
 	auto warm_element = [&](ShaderElement* E, const SDeclaration* decl, const R5WarmScope& sc, u32 category)
 	{
 		if (!E || !decl || !sc.ok)
@@ -737,7 +741,7 @@ void CRender::PrewarmPipelines()
 			//	render_scene_static's routing, so the G-buffer formats are only
 			//	applied to elements that actually draw into the G-buffer.
 			if (E->flags.iPriority / 2 != 0 || E->flags.bStrictB2F || E->flags.bWmark ||
-				(E->flags.isWater && o.ssfx_water))
+				(E->flags.isWater && (o.ssfx_water || ice_routed)))
 				continue;
 			for (u32 p = 0; p < E->passes.size(); ++p)
 			{
@@ -773,6 +777,9 @@ void CRender::PrewarmPipelines()
 		//	load this arm simply has nothing to warm.
 		ShaderElement* ssfx_e = (o.ssfx_water && Target->s_ssfx_water._get())
 			? Target->s_ssfx_water->E[0]._get() : nullptr;
+		//	Ice water is drawn with its own material into the G-buffer scope
+		//	(render_scene_water(true)), not the forward water scope.
+		ShaderElement* ice_e = ice_routed ? Target->s_ssfx_ice->E[0]._get() : nullptr;
 		for (dxRender_Visual* V : Visuals)
 		{
 			if (over_budget())
@@ -805,9 +812,12 @@ void CRender::PrewarmPipelines()
 				ShaderElement* E = V->shader->E[id]._get();
 				if (!E || E->flags.iScopeLense)
 					continue;
-				if (E->flags.isWater && o.ssfx_water)
+				if (E->flags.isWater && (o.ssfx_water || ice_routed))
 				{
-					warm_element(ssfx_e, decl, fwd_water, R5W_NONGBUF);
+					if (ice_routed)
+						warm_element(ice_e, decl, gbuf, R5W_NONGBUF);
+					else
+						warm_element(ssfx_e, decl, fwd_water, R5W_NONGBUF);
 					continue;
 				}
 				if (E->flags.iPriority / 2 != 0 || E->flags.bStrictB2F)

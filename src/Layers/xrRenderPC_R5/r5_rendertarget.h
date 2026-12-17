@@ -285,7 +285,9 @@ public:
 
 	//	Volumetric spot-cone accumulation. RGBA16F, same shape as
 	//	rt_Accumulator and same reason: additive across lights, cleared black
-	//	once per frame. R4's counterpart is rt_Generic_2 (phase_vol_accumulator,
+	//	by its first writer each frame, so it holds meaningless data on a frame
+	//	with no volumetric producer (see m_vol_spot_written_this_frame). R4's
+	//	counterpart is rt_Generic_2 (phase_vol_accumulator,
 	//	r4_rendertarget_phase_combine.cpp) - a dedicated scratch target rather
 	//	than drawing into rt_scene directly, because rt_scene doesn't exist yet
 	//	at phase_accumulate time (it's produced later, by phase_composite).
@@ -1449,6 +1451,14 @@ private:
 	BOOL vol_spot_init();
 	BOOL m_vol_spot_ready = FALSE;
 	BOOL m_vol_spot_failed = FALSE;
+	//	rt_vol_spot is cleared lazily by whichever writer touches it first
+	//	this frame (the local cones, or the legacy sun march), never
+	//	unconditionally: a frame with no volumetric producer then pays no clear
+	//	and the combine skips its full-screen pass. Reset at the top of
+	//	phase_accumulate; every writer MUST call ensure_vol_spot_ready_for_write()
+	//	before binding rt_vol_spot as a colour target.
+	void ensure_vol_spot_ready_for_write(ID3DDepthStencilView* zb);
+	BOOL m_vol_spot_written_this_frame = FALSE;
 	//	R4's accum_volumetric_lv (pfx_volumetric_mode 1): the same accumulator,
 	//	another producer. Built lazily the first frame the mode asks for it;
 	//	a failed build latches and leaves the slice pass in charge.

@@ -1932,72 +1932,18 @@ static void r5_spot_shadow_probe(CLight_R5* L, const Fmatrix& light_vp, VkImage 
 	s_spot_probe_primed[slot] = TRUE;
 }
 
-//The r2_sun_near remainder. R4 anchors -
-//r4_rendertarget_accum_direct.cpp (d_Z, accum_direct's own near-cascade quad
-//depth-clip - that function is R4's dead single-map predecessor of
-//accum_direct_cascade(); a search across xrRenderPC_R2/R3/R4/R_sun.cpp finds
-//zero live callers of accum_direct(SE_...) on any generation) and its exact
-//duplicate inside accum_direct_cascade() - the function R_sun.cpp ACTUALLY
-//dispatches, once per cascade, every frame the sun renders. The zMin/zMax
-//pair (accum_direct_cascade keeps its own copy) is built the same way per
-//phase: SE_SUN_NEAR (cascade 0) gets zMin=0/zMax=ps_r2_sun_near;
-//SE_SUN_MIDDLE/SE_SUN_FAR (cascades 1/2) both get
-//zMin=ps_r2_sun_near/zMax=OLES_SUN_LIMIT_27_01_07 (R_sun.cpp's own "actually
-//sun_far" alias) - each transformed through Device.mFullTransform into
-//clip-space Z exactly like d_Z. ZERO OBSERVABLE EFFECT in the live
-//copy: d_Z is written and never read again - the cuboid vertex fill
-//uses `corners[]` transformed by the cascade's own inverse xform, not d_Z
-//(only the DEAD accum_direct's own quad fill reads it). zMin/zMax feed
-//exactly one consumer each: a commented-out NV depth-bounds-test pair,
-//"TODO: DX10: Check if DX10 has analog for NV DBT" - never uncommented on
-//R2, R3, or R4. So on every renderer generation this port targets parity
-//against, ps_r2_sun_near's read HERE changes nothing about the rendered
-//frame; the cvar's one real, observable effect is the cascade SPLIT via
-//ps_ssfx_shadow_cascades elsewhere (R_sun.cpp init_cacades), unrelated to
-//this arithmetic. Ported as a genuine, discarded computation - not a no-op
-//stub - so the numbers a future consumer (an eventual R5 depth-bounds-test
-//path) would read are the SAME ones R4 computes. This is R4 PARITY, not a
-//missed feature: matching the quirk that the value is computed and unused,
-//rather than inventing a shading effect R4 does not have. Called once per
-//frame (r5_set_scene_shadow_constants, this frame's sun-shadow constant
-//block) rather than once per cascade: R4's three per-frame calls only ever
-//produce two distinct value pairs (near, and middle==far) - the loop below
-//reproduces both without repeating identical arithmetic three times for a
-//result nothing reads either way.
-static void r5_sun_near_zminmax_parity()
+//	First writer of rt_vol_spot this frame clears it; later writers load. The
+//	scope is opened here (with the caller's depth attachment, so the writer's
+//	own bind reuses it) because the clear is a load op that only happens when
+//	the scope opens.
+void CRenderTarget::ensure_vol_spot_ready_for_write(ID3DDepthStencilView* zb)
 {
-	extern float OLES_SUN_LIMIT_27_01_07; // R_sun.cpp - "actually sun_far"
-
-	Fvector center_pt;
-	//	R4_rendertarget_accum_direct.cpp (accum_direct_cascade's own copy of
-	//	//'s identical read).
-	center_pt.mad(Device.vCameraPosition, Device.vCameraDirection, ps_r2_sun_near);
-	Device.mFullTransform.transform(center_pt);
-	const float d_Z = center_pt.z;
-	(void)d_Z; // R4's own dead value once cascades replaced the single-map quad - see comment above
-
-	for (u32 cascade = 0; cascade < R5_SMAP_CASCADES; ++cascade)
-	{
-		float zMin, zMax;
-		if (0 == cascade) // SE_SUN_NEAR
-		{
-			zMin = 0.f;
-			zMax = ps_r2_sun_near;
-		}
-		else // SE_SUN_MIDDLE (cascade 1) / SE_SUN_FAR (cascade 2) - identical range on R4
-		{
-			zMin = ps_r2_sun_near;
-			zMax = OLES_SUN_LIMIT_27_01_07;
-		}
-		center_pt.mad(Device.vCameraPosition, Device.vCameraDirection, zMin);
-		Device.mFullTransform.transform(center_pt);
-		zMin = center_pt.z;
-		center_pt.mad(Device.vCameraPosition, Device.vCameraDirection, zMax);
-		Device.mFullTransform.transform(center_pt);
-		zMax = center_pt.z;
-		(void)zMin; // R4's own dead value - see this function's own header comment
-		(void)zMax;
-	}
+	if (m_vol_spot_written_this_frame)
+		return;
+	m_vol_spot_written_this_frame = TRUE;
+	r5_set_single_RT(rt_vol_spot->pRT, zb);
+	RenderScopeVK.ClearNextOpen("vol spot", 0.f);
+	RCache.set_RT_apply();
 }
 
 //	The shadow and lighting constants derived from the CAMERA and the SUN
@@ -2013,11 +1959,6 @@ static void r5_sun_near_zminmax_parity()
 //	the header.
 void r5_set_scene_shadow_constants(u32 smap_size, ref_rt* smap, BOOL minmax_generated)
 {
-	//	Part B: R4 dispatches accum_direct_cascade (and its d_Z/zMin/zMax
-	//	reads) once per cascade every frame the sun render loop runs,
-	//	independent of whether any cascade actually drew - this file's own
-	//	sun-shadow constant block is the R5 equivalent call site.
-	r5_sun_near_zminmax_parity();
 	//	Unconditional: fog rebuilds the view ray from this to get the radial
 	//	distance, so it is not only the shadow path that needs it.
 	RCache.set_c("c_proj", 1.f / Device.mProject._11, 1.f / Device.mProject._22, 0.f, 0.f);
@@ -4767,6 +4708,7 @@ void CRenderTarget::phase_occq()
 
 void CRenderTarget::phase_accumulate()
 {
+	m_vol_spot_written_this_frame = FALSE;
 	if (!Valid() || !rt_Accumulator)
 		return;
 	R5VolumeXformScope restore_world;
@@ -4810,19 +4752,19 @@ void CRenderTarget::phase_accumulate()
 	//	Only the colour clear is armed, so depth and stencil LOAD - the markers
 	//	the base pass and the sun left are exactly what the mask compares
 	//	against.
-	//	Same unconditional-clear contract as rt_Accumulator below, and for the
-	//	identical reason: phase_volumetric_spot samples rt_vol_spot every
-	//	frame it runs, regardless of whether any light actually drew a cone
-	//	this frame, so a frame with zero volumetric lights must still read a
-	//	zeroed buffer rather than the previous frame's cones. Opened ahead of
-	//	the accumulate scope below, so the phase does not open rt_Accumulator,
-	//	bounce to this target and reopen rt_Accumulator with the depth set.
-	if (rt_vol_spot)
-	{
-		r5_set_single_RT(rt_vol_spot->pRT, nullptr);
-		RenderScopeVK.ClearNextOpen("vol spot", 0.f);
-		RCache.set_RT_apply();
-	}
+	//	Unlike rt_Accumulator below, rt_vol_spot is NOT cleared here: its
+	//	writers clear it on first use (ensure_vol_spot_ready_for_write) and
+	//	phase_volumetric_spot skips the combine on a frame none of them ran.
+	//	Its other readers are gated on a writer having run this frame as well
+	//	(the SSFX volumetric blur on m_ssfxvol_active_frame, which is only set
+	//	by the cone writer). The buffer visualiser's raw view (mode 15) is the
+	//	one reader with no such gate, and the generic2 alias is overwritten by
+	//	the 3DSS reticle later in a frame, so that mode keeps the
+	//	clear-every-frame contract. Opened ahead of the accumulate scope below,
+	//	so the phase does not open rt_Accumulator, bounce to this target and
+	//	reopen rt_Accumulator with the depth set.
+	if (rt_vol_spot && 15 == r__vkdebug_gbuffer)
+		ensure_vol_spot_ready_for_write(nullptr);
 
 	r5_set_single_RT(rt_Accumulator->pRT, rt_Depth->pZRT);
 	RenderScopeVK.ClearNextOpen("accumulate", 0.f);
@@ -6520,6 +6462,7 @@ void CRenderTarget::phase_accumulate()
 			{
 				//	The volumetric accumulator, with the scene depth attached
 				//	so a body that relies on the depth test is occluded.
+				ensure_vol_spot_ready_for_write(rt_Depth->pZRT);
 				r5_set_single_RT(rt_vol_spot->pRT, rt_Depth->pZRT);
 				RCache.set_RT_apply();
 
@@ -7974,6 +7917,8 @@ void CRenderTarget::phase_volumetric_sun()
 	//	sum; sun-only and body-absent frames march into that accumulator
 	//	directly.
 	ref_rt& sun_target = mounted_combine ? rt_ssfx_accum : rt_vol_spot;
+	if (!mounted_combine)
+		ensure_vol_spot_ready_for_write(nullptr);
 	r5_set_single_RT(sun_target->pRT, nullptr);
 	RCache.set_RT_apply();
 
@@ -8137,8 +8082,11 @@ void CRenderTarget::phase_volumetric_spot()
 		                    color_rgba(0, 0, 0, 255));
 	}
 
-	//	Nothing wrote the accumulator this frame, so there is nothing to add.
-	if (!m_vol_spot_ready && !m_volsun_ready)
+	//	Nothing wrote the accumulator this frame, so there is nothing to add -
+	//	and it holds a previous frame's contents, not zeros. A mounted combine
+	//	frame always has a writer: m_ssfxvol_active_frame is set only by the
+	//	cone writer, which cleared rt_vol_spot first.
+	if (!m_vol_spot_written_this_frame)
 		return;
 	if (!r5_vol_combine_init(rt_scene, rt_vol_spot, rt_LUM_pool, rt_Position))
 		return;
