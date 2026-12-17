@@ -272,12 +272,16 @@ static u32 r5_fnv1a(u32 hash, const void* data, size_t len)
 static u32 r5_dxc_file_identity(HMODULE dxc, u32& outBytesHashed)
 {
     outBytesHashed = 0;
-    string_path path;
-    const DWORD pathLen = GetModuleFileNameA(dxc, path, sizeof(path));
-    if (pathLen == 0 || pathLen == sizeof(path))
+    // Wide end to end: the ANSI forms replace every character outside the
+    // active code page with '?', so an install under a Cyrillic/CJK/accented
+    // directory would fail to reopen its own module and lose the on-disk
+    // cache for the whole session.
+    wchar_t path[MAX_PATH * 2];
+    const DWORD pathLen = GetModuleFileNameW(dxc, path, (DWORD)std::size(path));
+    if (pathLen == 0 || pathLen >= std::size(path))
         return 0; // not found, or truncated - either way the path is not trustworthy
 
-    FILE* f = fopen(path, "rb");
+    FILE* f = _wfopen(path, L"rb");
     if (!f)
         return 0;
 
@@ -661,42 +665,53 @@ static void r5_build_codegen_args(
 // outResolvedDir receives the directory the module actually came from, with a
 // trailing separator, or an empty string when it cannot be determined - the
 // log has to be able to say "PATH answered, not the shipped copy".
+//
+// Paths stay wide until the log line: an install directory outside the active
+// code page would otherwise lose the by-full-path load (the ANSI path holds '?'
+// for each such character) and fall back to the bare-name search.
 static HMODULE r5_load_dxcompiler(string_path& outResolvedDir)
 {
     outResolvedDir[0] = 0;
 
     // Truncates a full module path to its directory, separator kept. FALSE when
     // the path carries no separator, which no GetModuleFileName result does.
-    auto keep_directory = [](string_path& path) -> BOOL
+    auto keep_directory = [](wchar_t* path) -> BOOL
     {
-        char* slash = strrchr(path, '\\');
+        wchar_t* slash = wcsrchr(path, L'\\');
         if (!slash)
             return FALSE;
         *(slash + 1) = 0;
         return TRUE;
     };
 
-    string_path exeDir;
-    const DWORD exeLen = GetModuleFileNameA(nullptr, exeDir, sizeof(exeDir));
-    if (exeLen != 0 && exeLen != sizeof(exeDir) && keep_directory(exeDir))
+    // The log wants UTF-8; an overflow leaves the directory unreported.
+    auto publish_directory = [&](const wchar_t* dir)
     {
-        string_path candidate;
-        xr_strcpy(candidate, exeDir);
-        xr_strcat(candidate, "dxcompiler.dll");
-        if (HMODULE beside = LoadLibraryA(candidate))
+        if (0 == WideCharToMultiByte(CP_UTF8, 0, dir, -1, outResolvedDir, (int)sizeof(outResolvedDir), nullptr, nullptr))
+            outResolvedDir[0] = 0;
+    };
+
+    wchar_t exeDir[MAX_PATH * 2];
+    const DWORD exeLen = GetModuleFileNameW(nullptr, exeDir, (DWORD)std::size(exeDir));
+    if (exeLen != 0 && exeLen < std::size(exeDir) && keep_directory(exeDir))
+    {
+        wchar_t candidate[MAX_PATH * 2 + 16];
+        wcscpy_s(candidate, exeDir);
+        wcscat_s(candidate, L"dxcompiler.dll");
+        if (HMODULE beside = LoadLibraryW(candidate))
         {
-            xr_strcpy(outResolvedDir, exeDir);
+            publish_directory(exeDir);
             return beside;
         }
     }
 
-    HMODULE dxc = LoadLibraryA("dxcompiler.dll");
+    HMODULE dxc = LoadLibraryW(L"dxcompiler.dll");
     if (dxc)
     {
-        string_path loadedDir;
-        const DWORD loadedLen = GetModuleFileNameA(dxc, loadedDir, sizeof(loadedDir));
-        if (loadedLen != 0 && loadedLen != sizeof(loadedDir) && keep_directory(loadedDir))
-            xr_strcpy(outResolvedDir, loadedDir);
+        wchar_t loadedDir[MAX_PATH * 2];
+        const DWORD loadedLen = GetModuleFileNameW(dxc, loadedDir, (DWORD)std::size(loadedDir));
+        if (loadedLen != 0 && loadedLen < std::size(loadedDir) && keep_directory(loadedDir))
+            publish_directory(loadedDir);
     }
     return dxc;
 }
