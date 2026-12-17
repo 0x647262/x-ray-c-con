@@ -429,11 +429,8 @@ float ps_r4_hdr10_sun_dusk_begin   = 18.5f; // r4-only, 24 hour format
 float ps_r4_hdr10_sun_dusk_end     = 21.0f; // r4-only, 24 hour format
 
 
-//	VK-only BUFFER VISUALISER, and the single most productive instrument in
-//	this port: the composite branches on it before the tonemap, so what
-//	reaches the screen is what is IN the buffer, ungraded. It has located the
-//	black sky layer, the dead distortion mask, the wet-sheen chain and the
-//	depth-poisoned sky dome, each in one run.
+//	VK-only BUFFER VISUALISER: the composite branches on it before the tonemap,
+//	so what reaches the screen is what is IN the buffer, ungraded.
 //
 //	     0  off - the lit scene
 //	G-buffer, decoded through the mounted shader closure:
@@ -460,41 +457,40 @@ float ps_r4_hdr10_sun_dusk_end     = 21.0f; // r4-only, 24 hour format
 int r__vkdebug_gbuffer = 0;
 #endif
 //	BISECT SWITCHES. Each turns a suspicion into one console toggle instead of
-//	a build cycle; every one of them has convicted or exonerated a subsystem
-//	at least once. Defaults are always the SHIPPING behaviour.
+//	a build cycle. Defaults are always the SHIPPING behaviour.
 //	0 = record every draw fully, bypassing the per-command-buffer state memo.
 #ifdef R5_DEV_TOOLS
 int r__vkdebug_elision = 1;
 #endif
-// RES-01 automatic residency controller (vkResidency.cpp) - default ON.
+// Automatic residency controller (vkResidency.cpp) - default ON.
 //
 // It has to be on by default because r__vk_streaming_budget below is on by
 // default: the load-time pressure gate (VK_HW::HeapPressureSkip) inflates a
 // texture's skip when the heap is tight and CANNOT undo it, so this
 // controller is the only thing that gives those textures their mips back.
 // With it off, whichever textures happened to load late stayed blurred for
-// the whole session - observed directly in run 053309. "Off" is now a
-// diagnostic (A/B the controller), not the shipping configuration.
+// the whole session. "Off" is a diagnostic (A/B the controller), not the
+// shipping configuration.
 //
 // The manual `vk_residency` command's exact-skip transition mechanism is
 // unchanged and always available regardless of this switch; ON layers a
 // throttled render-thread scan/rank/admit pass on the same mechanism - see
 // vkResidency.h's own header comment for the full contract.
 int r__vk_residency_auto = 1;
-// 5A-2 startup latches. r__vk_skin_bone_ubo feeds the R5_SKIN_BONE_UBO shader define,
+// Skin bone-block startup latches. r__vk_skin_bone_ubo feeds the R5_SKIN_BONE_UBO shader define,
 // so it is read at shader compile time and needs a restart to change; 0 keeps the
 // SPIR-V byte-identical. r__vk_skin_bone_cache is live (0 = per-draw shadow upload).
-// NEEDS TESTING before the default flips to 1: the A/B/A/B run (-vkdebug) showed
-// bone-block ring traffic 6-8 MB/f -> 0.33 MB/f with audit bad=0 and 0 mismatched
-// rows, but -vkdebug's palette verify reads the shadow, not the ring slices, so the
-// GPU-side data is unverified; no -vkvalidate run with 1 yet and no clean
-// -vkdebug OFF perf A/B (matched-scene Render difference was inside noise).
+// NEEDS TESTING before the default flips to 1: a -vkdebug A/B showed bone-block
+// ring traffic 6-8 MB/f -> 0.33 MB/f with audit bad=0 and 0 mismatched rows, but
+// -vkdebug's palette verify reads the shadow, not the ring slices, so the GPU-side
+// data is unverified; no -vkvalidate run with 1 yet and no clean -vkdebug OFF perf
+// A/B (matched-scene Render difference was inside noise).
 int r__vk_skin_bone_ubo = 0;
 int r__vk_skin_bone_cache = 1;
 // R5 output grade (r5_output_grade.cpp) in windowed/borderless (g_screenmode != 2).
 // R4 grades through IDXGIOutput::SetGammaControl, which DXGI only honours in
 // fullscreen, so 0 (default) is DX11 parity: windowed/borderless frames are not
-// graded. 1 grades them too (the pre-W8 R5 behaviour). Fullscreen is always
+// graded. 1 grades them too (the earlier R5 behaviour). Fullscreen is always
 // graded regardless. Read per frame, live.
 int r__vk_grade_windowed = 0;
 // Fraction of the PHYSICAL device-local heap that bounds the residency
@@ -504,32 +500,23 @@ int r__vk_grade_windowed = 0;
 // real available VRAM (other applications, the desktop compositor) instead
 // of assuming the whole physical heap is always free; this fraction only
 // stops that default from ever climbing past a fixed slice of physical
-// VRAM even if the driver briefly over-reports. 0.75 leaves a fixed 25% of
-// physical VRAM for the desktop and other applications.
+// VRAM even if the driver briefly over-reports. The default 0.80 leaves a fixed
+// 20% of physical VRAM for the desktop and other applications.
 //
-// HISTORY - this default was 0.90, and an earlier 0.75 was reverted for
-// having "throttled well below memory that was genuinely available", i.e.
-// blurred textures while the live budget still had room. It is back at 0.75
-// by operator directive, on evidence that reading did not have: with
-// load-time enforcement bypassed (r__vk_pressure_skip 0) a 16368 MB heap ran
-// usage to 14276 MB against a raw budget of 14276 MB - raw-free 0 MB - and
-// GPU work per frame went from 3.55-11.41 ms to 186-194 ms (~5 fps), with the
-// frame period tracking GPU work almost exactly
-// (d031d45d9aa7e58f-r5-20260901t061134.465z.log). Saturating the driver's
-// live budget costs an order of magnitude more than reduced mips do. The
-// margin is taken against PHYSICAL heap size, so it also bounds the case
-// where the live budget itself over-reports.
+// Why a ceiling at all: with load-time enforcement bypassed (r__vk_pressure_skip
+// 0) a 16368 MB heap ran usage to 14276 MB against a raw budget of 14276 MB
+// (raw-free 0 MB) and GPU work per frame went from 3.55-11.41 ms to 186-194 ms
+// (~5 fps). Saturating the driver's live budget costs an order of magnitude more
+// than reduced mips do. The margin is taken against PHYSICAL heap size, so it
+// also bounds the case where the live budget itself over-reports.
 //
-// The blur cost of a lower ceiling is real and unchanged: a tighter ceiling
-// makes load-time degradation bind EARLIER. If textures are blurry while
-// `vk_residency auto` reports headroom, this fraction is the first suspect.
-// 0.80 (2026-09-04): at 0.75 a 16368 MB heap with a 14456 MB live budget
-// settled in the controller's dead band at target_headroom 28 MB with ~150
-// textures / ~500 MB of unmet promote deficit and 1.8 GB of raw headroom
-// idle (bba71989bdd042ec-xray-20260904t025755.940z.log). The reserve baked
-// into DeviceLocalStreamingBudget now protects the raw-free-0 cliff the
-// 0.75 directive was written against; 0.80 leaves ~1.3 GB of raw headroom
-// at full target on that GPU.
+// A tighter ceiling makes load-time degradation bind EARLIER. If textures are
+// blurry while `vk_residency auto` reports headroom, this fraction is the first
+// suspect. At 0.75, a 16368 MB heap with a 14456 MB live budget settled in the
+// controller's dead band (target_headroom 28 MB) with ~150 textures / ~500 MB of
+// unmet promote deficit and 1.8 GB of raw headroom idle. The reserve baked into
+// DeviceLocalStreamingBudget now protects the raw-free-0 cliff, so 0.80 leaves
+// ~1.3 GB of raw headroom at full target on that GPU.
 //
 // A SOFT target, not a cap: render targets, static buffers, the swapchain and
 // the constant rings are not demotable, so if those alone exceed it the
@@ -544,7 +531,7 @@ float r__vk_streaming_budget = 0.80f;
 //	vkDraw.cpp:PrepareDrawVK), so every material first seen mid-traversal is a
 //	multi-millisecond stall inside the frame. CRender::PrewarmPipelines
 //	(r5_loader.cpp) spends this many ms at level load building those pipelines
-//	up front instead. Also the A/B knob: 0 restores the pre-2026-08-11 load time
+//	up front instead. Also the A/B knob: 0 restores the original load time
 //	and the in-frame builds with it.
 int r__vk_prewarm_ms = 1500;
 //	Cap, in MB, on the decoded DDS payloads the RAM-first texture path parks in
@@ -562,10 +549,9 @@ int r__vk_ram_payload_mb = 1536;
 int r__vk_sunshafts_debug = 0;
 #endif
 // r5-only DIAGNOSTIC for the sun shadow pass. 1 = draw it (default, R4 behaviour);
-// 0 = skip it, for measuring its cost. It exists because the pass was enabled with
-// its cost UNMEASURED and the scene walk then went from 6.57 ms to 44-68 ms - and
-// with no switch there was no way to attribute that. Not a correctness switch: the
-// default is R4's behaviour and 0 is for measurement only.
+// 0 = skip it, for measuring its cost (enabling it took the scene walk from 6.57 ms
+// to 44-68 ms, and without a switch that could not be attributed). Not a
+// correctness switch.
 #ifdef R5_DEV_TOOLS
 int r__vkdebug_smap = 1;
 #endif
@@ -576,8 +562,8 @@ int r__vkdebug_smap = 1;
 // than fail a device-local allocation - MAY, never must, and never for
 // host-local memory).
 //
-// Exists because the gate's founding premise ("R5 cannot page") predates that
-// extension being enabled by thirteen days and was never re-tested. Read the
+// Exists to re-test the gate's founding premise ("R5 cannot page"), which
+// predates VK_EXT_pageable_device_local_memory being enabled. Read the
 // answer from hard_failures / hard_failure_first and the once-only "refused
 // both placements" error: clean plus full-resolution textures means the driver
 // paged; any hard failure or 1x1 stand-in means the premise still holds.
@@ -593,9 +579,9 @@ int r__vk_pressure_skip = 1;
 #ifdef R5_DEV_TOOLS
 int r__vkdebug_rainpasses = 3; // r5-only rain-pass bisect: 3 = all passes (default), 0 = off
 #endif
-//	r5-only stage-bypass bitmask for the SSFX stages restored 2026-08-25
-//	(d0f920c6 + follow-ups) - convicts/exonerates one stage per console
-//	toggle instead of a build cycle, same doctrine as the switches above.
+//	r5-only stage-bypass bitmask for the SSFX stages - convicts/exonerates one
+//	stage per console toggle instead of a build cycle, same doctrine as the
+//	switches above.
 //	Bits SKIP a stage: 1=ssfx_ssr 2=ssfx_il 4=pp blur draws 8=dof draws
 //	16=ssfx_sss_ext 32=gasmask dudv/drops. 0 = shipping behaviour.
 #ifdef R5_DEV_TOOLS
@@ -1190,10 +1176,9 @@ public:
 	}
 };
 
-//	RES-01 manual vertical slice, plus the automatic controller's status
+//	Manual residency demotion/promotion, plus the automatic controller's status
 //	line (r__vk_residency_auto is the control - a cvar, not a command
-//	argument, per RES-01's "sane fixed defaults preferred / only essential
-//	tuning controls" - this grammar only adds a read-only report):
+//	argument; this grammar only adds a read-only report):
 //	  vk_residency <texture_name> <skip>   - request exact resident top-mip skip
 //	  vk_residency status <texture_name>   - report requested/wanted/resident/pending/state
 //	  vk_residency auto                    - report the automatic controller's status line
@@ -1213,10 +1198,9 @@ public:
 
 		if (EQ(tok1, "auto"))
 		{
-			// RES-01 emergency-eviction telemetry follow-up: the status
-			// line now also carries per-pass scan/reject counters and the
-			// last no-action reason (vkResidency.cpp), string256 no longer
-			// fits it without truncation.
+			// The status line carries per-pass scan/reject counters and the last
+			// no-action reason (vkResidency.cpp); string256 does not fit it without
+			// truncation.
 			string1024 out;
 			r5_vk_residency_auto_status(out, sizeof(out));
 			Msg("- vk_residency auto: %s", out);
@@ -1878,13 +1862,10 @@ public:
 //
 //	Why this exists: r__vk_pressure_skip bypasses load-time mip degradation. Left
 //	at 0 it lets the texture loader run device-local memory up to the driver's
-//	live budget - a run measured usage 14332 MB against a 14331 MB budget with an
-//	effective streaming target of 12276 MB, GPU work per frame at 186-194 ms
-//	against 3.55-11.41 ms healthy (~5 fps), and the desktop compositor stuttering
-//	alongside. The console had saved it into user.ltx, so it survived every
-//	restart while the source comment claimed it was unpersisted. A switch whose
-//	wrong setting is invisible in-game, costs ~30x frame time, and degrades the
-//	whole machine must not outlive the session that armed it.
+//	live budget (usage 14332 MB against a 14331 MB budget, GPU work per frame
+//	186-194 ms against 3.55-11.41 ms healthy, desktop compositor stuttering
+//	alongside). A switch whose wrong setting is invisible in-game, costs ~30x
+//	frame time, and degrades the whole machine must not survive a restart.
 class CCC_IntegerNoSave : public CCC_Integer
 {
 public:
@@ -2266,7 +2247,7 @@ void xrRender_initconsole()
 #endif
 	CMD1(CCC_R5_Sentinels, "r5_sentinels"); // r5-only: dump the Phase 0 failure-sentinel + validation counters on demand
 	CMD1(CCC_VK_Stats, "vk_stats"); // r5-only: one-second Vulkan draw/CPU/pipeline/ring performance window
-	CMD1(CCC_VK_Residency, "vk_residency"); // r5-only: RES-01 manual mip-residency demotion/promotion proof
+	CMD1(CCC_VK_Residency, "vk_residency"); // r5-only: manual mip-residency demotion/promotion proof
 #else
 	//	Inert here: the VK-only monitors below are persisted by R5 (vk_stats on) and
 	//	an R4 session sharing user.ltx would otherwise print "Unknown command" on
@@ -2283,7 +2264,7 @@ void xrRender_initconsole()
 	//	"! Unknown command" on load and drops the line when it saves, silently
 	//	wiping the other renderer's setting. The variables are plain ints/floats
 	//	defined above, so R1-R4 carry them inertly.
-	CMD4(CCC_Integer, "r__vk_residency_auto", &r__vk_residency_auto, 0, 1); // r5-only: RES-01 demand-aware residency controller, default ON (0 = A/B diagnostic)
+	CMD4(CCC_Integer, "r__vk_residency_auto", &r__vk_residency_auto, 0, 1); // r5-only: demand-aware residency controller, default ON (0 = A/B diagnostic)
 	CMD4(CCC_Integer, "r__vk_skin_bone_ubo", &r__vk_skin_bone_ubo, 0, 1);
 	CMD4(CCC_Integer, "r__vk_skin_bone_cache", &r__vk_skin_bone_cache, 0, 1);
 	CMD4(CCC_Integer, "r__vk_grade_windowed", &r__vk_grade_windowed, 0, 1); // r5-only: 1 = also grade windowed/borderless (0 = DX11 parity, SetGammaControl is fullscreen-only)

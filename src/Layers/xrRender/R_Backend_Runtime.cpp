@@ -370,8 +370,8 @@ void CBackend::set_Textures(STextureList* _T)
 
 #if defined(USE_VK)
 	//	VK: occupancy-bitmask stale-slot tracking (SlotOccupancy, R_Backend.h).
-	//	See R_Backend.h:331 for why VK needs this and DX below deliberately
-	//	does not: the draw-time unbound-slot diagnostic depends on a slot's
+	//	See SlotOccupancy's comment in R_Backend.h for why VK needs this and DX
+	//	below deliberately does not: the draw-time unbound-slot diagnostic depends on a slot's
 	//	true state, including the holes below the incoming list's highest
 	//	slot that a high-water mark cannot see.
 
@@ -631,9 +631,8 @@ void CBackend::set_Textures(STextureList* _T)
 		});
 
 #elif defined(USE_DX10) || defined(USE_DX11)
-	//	DX: reproduces HEAD's set_Textures (pre-R5) byte-for-byte in
-	//	behaviour - see `git show HEAD:src/Layers/xrRender/R_Backend_Runtime.cpp`.
-	//	Deliberately NOT the VK bitmask above: see R_Backend.h:331 for why DX
+	//	DX: reproduces the pre-R5 set_Textures byte-for-byte in behaviour.
+	//	Deliberately NOT the VK bitmask above: see SlotOccupancy in R_Backend.h for why DX
 	//	keeps the high-water mark's exact reference semantics, holes and all,
 	//	on purpose.
 

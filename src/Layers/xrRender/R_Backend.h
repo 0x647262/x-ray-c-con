@@ -87,7 +87,7 @@ public:
 	ICF void apply_static() { if (count) write_defaults(); }
 };
 #if defined(USE_VK)
-// 5B: one logical draw of a grouped submission = CBackend::Render's
+// One logical draw of a grouped submission = CBackend::Render's
 // (baseV, countV, startI, PC) for a D3DPT_TRIANGLELIST indexed draw.
 struct VkDrawArgs
 {
@@ -722,7 +722,7 @@ public:
 	ICF void Render(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC);
 	ICF void Render(D3DPRIMITIVETYPE T, u32 startV, u32 PC);
 #if defined(USE_VK)
-	// 5B: n >= 1 indexed TRIANGLELIST draws sharing one pass + geometry, one prepare.
+	// n >= 1 indexed TRIANGLELIST draws sharing one pass + geometry, one prepare.
 	ICF void RenderGroupVK(const VkDrawArgs* a, u32 n);
 #endif
 

@@ -80,154 +80,48 @@ public:
 	ref_rt rt_Position;      // P.xyz + material
 	ref_rt rt_Color;         // albedo + gloss
 	ref_rt rt_Heat;          // heat vision mask
-	//	STILL created/bound/destroyed, STILL NO BASE/STATIC-PASS WRITER - this
-	//	wave's G-buffer pass does NOT write to this target (rain's forward pass
-	//	gained an unrelated active slot-2 writer later - see this member's own
-	//	Final disposition below). What it lands is the history/reprojection
-	//	INFRASTRUCTURE a producer (of either arm below) or a screen-space
-	//	consumer would read from: CRender::CaptureFrameHistory (r5.cpp/
-	//	r5_rendertarget.cpp) captures
-	//	m_prev_view/m_prev_project/m_prev_full/m_prev_cam_pos (r5.h) and
-	//	rt_prev_color every real scene frame. Do not read that as "the
-	//	static/camera arm is delivered" - see why below. Both arms names -
-	//	static/camera AND dynamic/skinned - have the SAME unresolved
-	//	prerequisite: the actual per-pixel write into THIS target happens in
-	//	R4's G-buffer PS, and that shader (r3\ screenspace_mvectors.h) is an
-	//	external corpus asset this repository does not contain. What IS
-	//	verified in-repo: - R4 binds rt_ssfx_motion_vectors as G-buffer MRT
-	//	slot 3 (r4_rendertarget_phase_scene.cpp's
-	//	CRenderTarget::phase_scene_begin), gated by o.ssfx_motionvectors - R5
-	//	already mirrors the bind (this file's own Create()/phase_scene_begin)
-	//	and already probes the identical capability flag (r5.h/r5_stubs.cpp). -
-	//	Nearly every downstream R4 consumer (blur, combine, smaa, bloom -
-	//	blender_blur.cpp, blender_combine.cpp, blender_smaa.cpp) samples it as
-	//	"s_motion_vectors", so it is read as real per-pixel data, not an
-	//	unused/vestigial slot - which means the hypothesis that static needs no
-	//	G-buffer write - only the matrices below - is NOT settled. The writer
-	//	shader is the only thing that could confirm or refute it, and this
-	//	repository does not have it. - R4's
-	//	Matrix_previous/Matrix_current/Position_previous
-	//	(m_prev_view/m_prev_project/m_prev_full/m_prev_cam_pos) ARE
-	//	independently read by several of those same consumers via
-	//	RCache.set_c("cam_pos"/"m_current"/"m_previous",...) - that binding is
-	//	real and verified, but it is evidence the MATRICES are a genuine,
-	//	separate consumer input, not evidence that they SUBSTITUTE for a
-	//	G-buffer velocity sample. - RCache.xforms.m_v_prev/m_p_prev
-	//	(R_Backend_xform.{h,cpp}) - the shared previous-view/project cache
-	//	SkeletonX.cpp's RM_SINGLE arm reads - is NOT unfed.
-	//	xrEngine/device.cpp's per-frame Update saves
-	//	mView/mProject into mView_saved/ mProject_saved at its own tail,
-	//	reads them back as mView_prev/mProject_prev at its own head
-	//	next frame, and feeds RCache every frame via
-	//	IRender_interface:: SetCacheXform_prev(mView_prev, mProject_prev)
-	//	-> CBackend::set_xform_view_prev/set_xform_project_prev ->
-	//	xforms.set_V_prev/set_P_prev - R5's OWN SetCacheXform_prev override
-	//	does exactly this, so the cache IS live and correct for R5 today. This
-	//	is engine-level, renderer-agnostic infrastructure that ALREADY exists
-	//	independently of this port, and the dynamic/skinned arm is not blocked
-	//	on it. - One question is left open here: device.cpp's block has no
-	//	visible SVP-frame guard (unlike R4's own Matrix_previous/Matrix_current
-	//	capture, and unlike CaptureFrameHistory here, both explicitly gated on
-	//	!IsSVPFrame()/!m_svp_frame). Whether Device.mView/ mProject genuinely
-	//	hold the SCOPE camera's values at the exact point this block runs on an
-	//	SVP frame (contaminating next frame's mView_prev/mProject_prev and
-	//	therefore RCache.xforms. m_v_prev/m_p_prev), or whether
-	//	CCameraManager::ApplyDevice's swap is scoped/restored before this block
-	//	runs, is NOT established here - it is xrEngine shared code. Any
-	//	consumer that reads RCache.xforms.m_v_prev/m_p_prev rather than
-	//	m_prev_view/m_prev_project MUST verify it first. State:
-	//	history/reprojection infra (matrices + rt_prev_color, explicitly
-	//	SVP/menu-gated) is present and verified against R4's C++-side evidence,
-	//	ALONGSIDE an already-existing engine-level previous-view/project cache
-	//	(RCache.xforms.m_v_prev/m_p_prev) whose SVP-safety is unresolved. A
-	//	G-buffer motion-vector WRITE for either arm is a SEPARATE unresolved
-	//	prerequisite: settling it needs either the missing corpus shader or
-	//	shared/xrRenderVK changes outside this port's scope. The
-	//	dynamic/skinned arm additionally has its OWN blockers even once a
-	//	writer shader exists. Per-object/per-bone previous- transform state
-	//	(Parent->Matrix_Prev/Matrix_Temp on CKinematics,
-	//	CBoneInstance::mRenderTransform_prev/_temp) lives ENTIRELY in shared
-	//	xrRender/SkeletonX.cpp's CSkeletonX::_Render, not in
-	//	CRender/CRenderTarget - R4 itself never puts it here, so there is no
-	//	version of this plumbing that belongs in
-	//	r5.{h,cpp}/r5_rendertarget.{h,cpp}. 2. That whole block is
-	//	`#if defined(USE_DX11) || defined(USE_VK)` (SkeletonX.cpp) and
-	//	xrRender_R5.vcxproj defines USE_VK, so it IS compiled into R5; at
-	//	runtime it is gated on o.ssfx_motionvectors (r5.h/r5_stubs.cpp), the
-	//	same capability flag R4 probes, and the RCache.xforms.m_v_prev/
-	//	m_p_prev data it reads IS already live for R5 (see the correction
-	//	above). Not a blocker. 3. Even with
-	//	(1)/(2) solved, the vertex shader still needs the previous bone palette
-	//	wired through (SkeletonX.cpp's m_wvp_prev constant), and the G-buffer
-	//	PS still needs the actual per-pixel write into THIS target - both
-	//	xrRenderVK shader plumbing this port's scope requires reporting before
-	//	touching, and the PS half is the exact corpus- divergence risk this
-	//	port named up front (deffer_base_bump.ps is DXC-compiled from the
-	//	corpus per r5_stubs.cpp; any corpus-side write depends on
-	//	screenspace_mvectors.h, which this repository does not ship - it is a
-	//	VFS asset, so whether it resolves at all is a property of the install's
-	//	active provider set, and BOTH answers are live. On the stock unpacked r3
-	//	tree the header is absent, gbuffer_stage.h's f_deffer declares exactly
-	//	TWO targets (SV_Target0 position/normal, SV_Target1 albedo/gloss),
-	//	pack_gbuffer() fills only those two and deffer_base_bump.ps adds no
-	//	third - so on TRUE vanilla R4's own base pass writes nothing into
-	//	rt_ssfx_motion_vectors, despite unconditionally binding it as MRT slot 3
-	//	(r4_rendertarget_phase_scene.cpp's CRenderTarget::phase_scene_begin)
-	//	exactly as R5 already does. On an install where a screen-space shader
-	//	pack wins those paths the header DOES resolve: o.ssfx_motionvectors
-	//	probes TRUE, the winning gbuffer_stage.h includes
-	//	screenspace_mvectors.h and extends f_deffer to FOUR targets
-	//	(SV_Target2 heat, SV_Target3 velocity), and the winning
-	//	deffer_base_bump.ps assigns that velocity itself after pack_gbuffer -
-	//	the base pass DOES write slot 3, the slot phase_scene_begin already
-	//	binds. "No base-pass writer" is therefore a statement about the corpus
-	//	in front of the renderer, never about the renderer: nothing here may be
-	//	special-cased on either answer, and any claim about what this target
-	//	contains has to name the install it was measured on. What is
-	//	renderer-side and invariant: create it, bind it at slot 3 for the
-	//	G-buffer scope, expose it under R4's own names to the mounted
-	//	consumers, and let the mounted body decide what lands in it. That
-	//	consumer surface (blender_blur.cpp/_combine.cpp/_smaa.cpp/
-	//	_bloom_build.cpp's "s_motion_vectors"/"ssfx_motion_vectors" binds) is
-	//	the shader pack's add-on, not a vanilla base-game feature. It is NOT
-	//	the whole story here: rain's forward pass (effects_rain.ps, SV_Target2,
-	//	bound by phase_forward_begin) DOES write velocity/mask into slot 2 of
-	//	this same target every rain frame - see s_hud_mask's own read site
-	//	(r5_rendertarget.cpp) for the one active consumer. Final disposition,
-	//	per arm: - BASE/STATIC: derive-in-consumer, CONFIRMED (not R4-inferred
-	//	anymore) - no vanilla G-buffer write exists to parity-match. Any future
-	//	consumer wanting camera-uniform reprojection reads
-	//	m_prev_full/m_prev_view/m_prev_project/m_prev_cam_pos (r5.h) and
-	//	composes Matrix_previous itself, exactly as mblur port (the mounted
-	//	combine_2_naa_d.ps's mblur, whose m_current/ m_previous
-	//	phase_combine_final uploads) now does for the one vanilla consumer of
-	//	this technique - no rt_MotionVectors texture read involved, matching
-	//	R4's own AO/IL consumers' identical
-	//	RCache.set_c("m_current"/"m_previous",...) pattern alongside,
-	//	separately from, their (inert-on-vanilla) rt_ssfx_motion_vectors
-	//	texture bind. - RAIN: active writer, landed - effects_rain.ps writes
-	//	velocity/ mask to SV_Target2 every frame phase_forward_begin binds it,
-	//	consumed by s_hud_mask (r5_rendertarget.cpp) for the wet-surface HUD-
-	//	mask/rain-patch-normal read. - SKY: active writer, landed - skybox_2t's
-	//	E[1] (ssfx_sky_mv, SV_Target2) is drawn into this target ALONE, ahead of
-	//	the G-buffer bind, by CRender::Render's producer (r5.cpp) under R4's own
-	//	o.ssfx_motionvectors gate; phase_scene_begin then drops slot 3 from its
-	//	clear mask on those frames (m_sky_mv_drawn) so that velocity survives
-	//	into the pass, matching R4's non-clearing rebind. Rain and sky are the
-	//	two arms of this target that are NOT parity no-ops.
-	//	- DYNAMIC/SKINNED: remaining-with-prerequisite,
-	//	unchanged from the analysis above (points 1-3) - SkeletonX.cpp's per-
-	//	bone previous-transform state is shared xrRender code with no home in
-	//	r5.{h,cpp}/r5_rendertarget.{h,cpp}, is compiled out under USE_DX11 with
-	//	no USE_VK arm (a shared-code edit this port's constraints exclude), and
-	//	even with that solved still needs xrRenderVK vertex/pixel shader
-	//	plumbing this port's scope requires reporting before touching. Nothing
-	//	here is achievable within these files; the SSS-mod-only finding above
-	//	does not change that - the dynamic arm is a genuine R4/SSS mechanism
-	//	(SkeletonX.cpp IS in this repository, unconditionally, independent of
-	//	any corpus probe), not another inert- on-vanilla surface. This remains
-	//	an open corpus prerequisite regardless of rain's unrelated slot-2
-	//	write.
+	//	Created, bound at G-buffer MRT slot 3 and destroyed here (R4's
+	//	rt_ssfx_motion_vectors, gated on o.ssfx_motionvectors); what lands in it is
+	//	decided by the mounted shaders, not by the renderer. R5's own base pass writes
+	//	nothing into it: the per-pixel velocity write lives in the corpus G-buffer PS
+	//	(r3\screenspace_mvectors.h). On the stock unpacked r3 tree that header is
+	//	absent, gbuffer_stage.h's f_deffer declares two targets, and R4's own base pass
+	//	writes nothing into slot 3 despite binding it. Where a screen-space shader pack
+	//	wins, the header resolves, o.ssfx_motionvectors probes TRUE, f_deffer extends to
+	//	four targets (SV_Target2 heat, SV_Target3 velocity) and deffer_base_bump.ps
+	//	assigns the velocity itself. Nothing here may be special-cased on either answer,
+	//	and any claim about what this target contains must name the install it was
+	//	measured on. Renderer-side invariant: create it, bind it at slot 3 for the
+	//	G-buffer scope, expose it under R4's names to the mounted consumers
+	//	(blender_blur/_combine/_smaa/_bloom_build's "s_motion_vectors"), and let the
+	//	mounted body decide what lands in it.
+	//
+	//	Reprojection history, independent of this target: CRender::CaptureFrameHistory
+	//	(r5.cpp) captures m_prev_view/m_prev_project/m_prev_full/m_prev_cam_pos (r5.h)
+	//	and rt_prev_color every real scene frame (SVP and menu frames excluded). A
+	//	consumer that wants camera-uniform reprojection composes Matrix_previous from
+	//	those itself, as the mounted combine_2_naa_d.ps mblur does (m_current/m_previous
+	//	uploaded by phase_combine_final) and as R4's AO/IL consumers do alongside their
+	//	rt_ssfx_motion_vectors bind. RCache.xforms.m_v_prev/m_p_prev is fed every frame
+	//	by engine device.cpp (SetCacheXform_prev, which R5 overrides identically), but
+	//	device.cpp has no visible SVP-frame guard, so whether the scope camera
+	//	contaminates it on an SVP frame is unresolved: a consumer reading
+	//	m_v_prev/m_p_prev instead of m_prev_view/m_prev_project MUST verify that first.
+	//
+	//	Writers that DO land here:
+	//	- RAIN: effects_rain.ps writes velocity/mask to SV_Target2 whenever
+	//	  phase_forward_begin binds it; s_hud_mask (r5_rendertarget.cpp) reads it for
+	//	  the wet-surface HUD mask / rain-patch normal.
+	//	- SKY: skybox_2t's E[1] (ssfx_sky_mv, SV_Target2) is drawn into this target
+	//	  ALONE, ahead of the G-buffer bind, by CRender::Render's producer (r5.cpp) under
+	//	  o.ssfx_motionvectors; phase_scene_begin then drops slot 3 from its clear mask
+	//	  on those frames (m_sky_mv_drawn) so the velocity survives, matching R4's
+	//	  non-clearing rebind.
+	//	Not delivered: the DYNAMIC/SKINNED arm. Per-bone previous-transform state lives
+	//	in shared xrRender/SkeletonX.cpp (CSkeletonX::_Render), not in
+	//	CRender/CRenderTarget; it would also need the previous bone palette
+	//	(m_wvp_prev) in the vertex shader and a per-pixel write in the G-buffer PS,
+	//	both outside this renderer.
 	ref_rt rt_MotionVectors; // HUD mask + velocity
 	ref_rt rt_Depth;
 	//	3DSS (3D Shader Scopes) producer target - R4's rt_tempzb
@@ -287,7 +181,7 @@ public:
 	//	scratch destination before that copy - R4 reuses this SAME buffer for
 	//	volumetric accumulation elsewhere in its own frame (r2_types.h's
 	//	r2_RT_ssfx_accum define, "SSS Volumetric"); R5's own volumetric
-	//	accumulator is the unrelated, already-landed rt_vol_spot (full-
+	//	accumulator is the unrelated, rt_vol_spot (full-
 	//	resolution, a different shape for a different reason - see its own
 	//	header comment), so no multiplexing is needed here and this pair stays
 	//	TAA-dedicated.
@@ -424,7 +318,7 @@ public:
 
 	//	R4's shared scratch trio (r4_rendertarget.cpp's
 	//	CRenderTarget::CRenderTarget()) - rt_ssfx_temp/rt_ssfx_temp3 ping-pong
-	//	across BOTH phase_ssfx_ao's own blur chain and (a later commit's)
+	//	across BOTH phase_ssfx_ao's own blur chain and
 	//	phase_ssfx_il's, since R4 never runs the two concurrently within a
 	//	frame (r4_rendertarget_phase_combine.cpp's
 	//	CRenderTarget::phase_combine: AO's four blur draws finish before IL's
@@ -445,10 +339,9 @@ public:
 	//	rt_Position), R4's rt_ssfx_prevPos. Refreshed once per frame - a plain
 	//	copy of THIS frame's rt_Position - after every SSFX consumer that reads
 	//	last frame's value has had its turn: R4's ssfx_PrevPos_Requiered flag
-	//	collapses phase_ssfx_ao/phase_ssfx_il(/phase_ssfx_ssr, not in this
-	//	wave's scope) into ONE copy per frame, not one per consumer;
-	//	ssfx_prevpos_update() below is that copy, and the r5.cpp call site's own
-	//	local bool is the R5 mirror of R4's flag.
+	//	collapses the AO/IL/SSR refreshes into ONE copy per frame, not one per
+	//	consumer; ssfx_prevpos_update() below is that copy, and the r5.cpp call
+	//	site's local bool mirrors R4's flag.
 	ref_rt rt_ssfx_prevPos;
 
 	//	rt_ssfx_temp3 above is SHARED with phase_ssfx_ao's own blur chain (see
@@ -460,29 +353,27 @@ public:
 	ref_rt rt_ssfx_temp2;
 	ref_rt rt_ssfx_il;
 
-	//	R4's exact registry aliases/sizes/ formats. Gated on o.ssfx_bloom AT
+	//	R4's exact registry aliases/sizes/formats. Gated on o.ssfx_bloom AT
 	//	CREATE TIME - R4's own choice for this effect (unlike rt_ssfx_ao/
 	//	rt_ssfx_temp/rt_ssfx_il/rt_ssfx_temp2 above, which R4 creates
 	//	unconditionally - see rt_ssfx_ao's own comment for the contrast).
-	//	PARITY DEFECT CLOSED: R4's final combine reads the completed bloom
-	//	pyramid as "s_ssfx_bloom" (blender_combine.cpp) and, when o.ssfx_bloom
-	//	is live, ALSO redraws r_dsgraph_render_emissive's list a second time
-	//	into rt_ssfx_bloom_emissive. R5 has both halves now:
-	//	CRender::render_scene_emissive (r5.cpp) redraws its collected list into
-	//	rt_ssfx_bloom_emissive, gated on o.ssfx_bloom, before clearing that
-	//	list - phase_ssfx_bloom's BUILD pass samples it as s_emissive
-	//	(r5_rendertarget.cpp). rt_ssfx_bloom1 (the bloom pyramid's final
-	//	result) is still OFFERED to the final combine as "s_ssfx_bloom" by
-	//	final_init, but on THIS install nothing consumes it there, and that is
-	//	the corpus speaking rather than a gap: combine_2_naa.ps picks
-	//	s_ssfx_bloom over s_bloom under `#ifdef SSFX_BLOOM`, and the winning
-	//	check_screenspace_BLOOM.h is `//#define SSFX_BLOOM` - COMMENTED OUT -
-	//	so the mounted body never declares the resource and `#else` takes
-	//	s_bloom. final_init's bind is therefore reflection-optional: it lands
-	//	the moment a mod flips that define back on and costs one table lookup
-	//	until then. g_FinalAAPS (R2FLAG_AA, legacy path) is the same shape for
-	//	its own reason - the SSFX corpus ships no combine_2_aa.ps override, so
-	//	R4's own r2_aa path never samples it either.
+	//	R4's final combine reads the completed bloom pyramid as "s_ssfx_bloom"
+	//	(blender_combine.cpp) and, when o.ssfx_bloom is live, ALSO redraws
+	//	r_dsgraph_render_emissive's list a second time into
+	//	rt_ssfx_bloom_emissive. R5 does both: CRender::render_scene_emissive
+	//	(r5.cpp) redraws its collected list into rt_ssfx_bloom_emissive, gated on
+	//	o.ssfx_bloom, before clearing that list, and phase_ssfx_bloom's BUILD
+	//	pass samples it as s_emissive (r5_rendertarget.cpp). rt_ssfx_bloom1 (the
+	//	pyramid's final result) is OFFERED to the final combine as "s_ssfx_bloom"
+	//	by final_init, but with the stock corpus nothing consumes it there:
+	//	combine_2_naa.ps picks s_ssfx_bloom over s_bloom under `#ifdef
+	//	SSFX_BLOOM`, and the winning check_screenspace_BLOOM.h has `//#define
+	//	SSFX_BLOOM` COMMENTED OUT, so the mounted body never declares the
+	//	resource and `#else` takes s_bloom. final_init's bind is therefore
+	//	reflection-optional: it takes effect once a mod re-enables that define
+	//	and costs one table lookup until then. g_FinalAAPS (R2FLAG_AA, legacy
+	//	path) is the same shape for its own reason - the SSFX corpus ships no
+	//	combine_2_aa.ps override, so R4's own r2_aa path never samples it either.
 	ref_rt rt_ssfx_bloom1;
 	ref_rt rt_ssfx_bloom_emissive;
 	ref_rt rt_ssfx_bloom_lens;
@@ -501,10 +392,9 @@ public:
 	//	(r4_rendertarget.cpp: r2_RT_ssfx_volumetric/_tmp, w/8, h/8,
 	//	D3DFMT_A16B16G16R16F) - created UNCONDITIONALLY, R4's own choice (that
 	//	creation line sits outside the o.ssfx_bloom/o.ssfx_sss guards
-	//	immediately above it). Size is now m_width/m_height /
-	//	RImplementation.o.volsize (r5_rendertarget.cpp's Create()), o.volsize
-	//	derived in r5_stubs.cpp from R4's -volumetric1/2/4 launch switches -
-	//	default 8, identical to the flat literal this replaced.
+	//	immediately above it). Size is m_width/m_height / RImplementation.o.volsize
+	//	(r5_rendertarget.cpp's Create()); o.volsize is derived in r5_stubs.cpp
+	//	from R4's -volumetric1/2/4 launch switches, default 8.
 	ref_rt rt_ssfx_volumetric;
 	ref_rt rt_ssfx_volumetric_tmp;
 
@@ -515,7 +405,7 @@ public:
 	//	NOT rt_rain_patch (this file's own vanilla wet-surface scratch,
 	//	phase_rain's E1/E2/E3 set) - orthogonal targets under two different
 	//	registry names feeding two unrelated shader groups; see
-	//	phase_ssfx_rain's own header comment for the full disposition.
+	//	phase_ssfx_rain's own header comment for the full rationale.
 	ref_rt rt_ssfx_rain;
 
 	//	R4's build scratch (r2_RT_ssfx, "$user$ssfx", r4_rendertarget.cpp) -
@@ -548,32 +438,24 @@ public:
 	//	R4's screen-space shadow targets, created GATED on o.ssfx_sss AT CREATE
 	//	TIME - R4's own choice for this effect (unlike
 	//	rt_ssfx_ao/rt_ssfx_temp/rt_ssfx above, which R4 creates unconditionally
-	//	- see rt_ssfx_ao's own header comment for the contrast; this matches
-	//	rt_ssfx_bloom1's own gated-at-create precedent instead). rt_ssfx_sss is
-	//	phase_ssfx_sss's own persistent history, landed alongside it.
-	//	rt_ssfx_sss_ext/rt_ssfx_sss_ext2/rt_ssfx_sss_tmp are R4's EXTENDED
-	//	(point/spot-light) SSS arm's own targets - created here for the SAME
-	//	create-time parity. PARITY DEFECT CLOSED: R4 runs phase_ssfx_sss_ext to
-	//	write per-light point/spot screen-space shadow masks into these targets
-	//	every frame o.ssfx_sss is live and ps_ssfx_sss_quality.w > 0. R5 now
-	//	has a producer - CRenderTarget::phase_ssfx_sss_ext
-	//	(r5_rendertarget.cpp) - see that method's own declaration below for the
-	//	full architecture-seam adaptation (R5's CLight_R5 carries no R4 light-
-	//	class SSS-slot fields to attach to; a static side table keyed by
-	//	CLight_R5*, validated against RImplementation.v_all_lights before every
-	//	dereference, stands in instead - see that declaration for why editing
-	//	CLight_R5 was avoided). rt_ssfx_sss_ext/rt_ssfx_sss_ext2 are the
-	//	producer's own two-slot temporal history (R4's CopyResource
-	//	destinations); rt_ssfx_sss_tmp is BOTH its build scratch AND its final
-	//	combined output - the buffer R4's
+	//	- see rt_ssfx_ao's own comment for the contrast; this matches
+	//	rt_ssfx_bloom1's gated-at-create precedent instead). rt_ssfx_sss is
+	//	phase_ssfx_sss's own persistent history.
+	//	rt_ssfx_sss_ext/rt_ssfx_sss_ext2/rt_ssfx_sss_tmp are the targets of R4's
+	//	EXTENDED (point/spot-light) SSS arm, created under the SAME create-time
+	//	gate and written every frame o.ssfx_sss is live and
+	//	ps_ssfx_sss_quality.w > 0 by CRenderTarget::phase_ssfx_sss_ext
+	//	(r5_rendertarget.cpp; see its declaration below for the side table keyed
+	//	by CLight_R5* that stands in for R4's per-light SSS slot fields).
+	//	rt_ssfx_sss_ext/rt_ssfx_sss_ext2 are the producer's two-slot temporal
+	//	history (R4's CopyResource destinations); rt_ssfx_sss_tmp is BOTH its
+	//	build scratch AND its final combined output - the buffer R4's
 	//	blender_light_point.cpp/blender_light_spot.cpp sample as "s_ssfx_sss".
-	//	CONSUMER GAP CLOSED (this landing): g_AccumPointPS/ g_AccumSpotPS
-	//	(r5_rendertarget.cpp) now declare and sample "s_ssfx_sss" through
-	//	"smp_rtlinear", gated per-light by an "sss_id" cbuffer field
-	//	CRenderTarget::phase_accumulate uploads from r5_ssfxsssext_slot_of(L)
-	//	(r5_rendertarget.cpp, the same eight-slot table this method's own
-	//	declaration below describes) - exactly R4's accum_base.ps gate/sample
-	//	shape. accum_init (r5_rendertarget.cpp) binds this target's texture
+	//	g_AccumPointPS/g_AccumSpotPS (r5_rendertarget.cpp) declare and sample
+	//	"s_ssfx_sss" through "smp_rtlinear", gated per-light by an "sss_id"
+	//	cbuffer field CRenderTarget::phase_accumulate uploads from
+	//	r5_ssfxsssext_slot_of(L) (the same eight-slot table) - exactly R4's
+	//	accum_base.ps gate/sample shape. accum_init binds this target's texture
 	//	into both reflections the same way it binds s_lmap above.
 	ref_rt rt_ssfx_sss;
 	ref_rt rt_ssfx_sss_ext;
@@ -603,27 +485,20 @@ public:
 	//	Per-light spot shadow map. ONE physical target, reused serially - see
 	//	CRender::render_spot_smap (r5.cpp) for why there is no atlas. Small and
 	//	fixed: this lights a room-scale radius, not the sun's whole view
-	//	frustum, so it does not need cascade-sized resolution.: RETIRED the
-	//	pool (R5_SPOT_SMAP_TRACK_LIGHTS-many targets, one per tracked light
-	//	identity, so a light that lost a given frame's cap-ranking could keep
-	//	sampling its own stale-but-recent depth instead of falling back to
-	//	unshadowed - see r5.h's retirement note on that history). With the cap
-	//	gone, every shadowing spot renders and is consumed the SAME frame,
-	//	inside the SAME light's own loop iteration
-	//	(CRenderTarget::phase_accumulate) - so a single physical target,
-	//	overwritten by each shadowing spot in turn and sampled by that same
-	//	light's accumulate draw before the loop moves on, is the R4- parity
-	//	minimum: R4 renders into one smap per light per frame and consumes it
-	//	immediately too, it just does so through atlas rect offsets into one
-	//	shared texture rather than a whole-texture swap; the whole-texture swap
-	//	is cheaper here and needs no allocator. No cross-frame identity
-	//	tracking survives this target at all - unlike the retired pool, nothing
-	//	needs to know WHICH light last rendered into it, because nothing ever
-	//	samples it again after that light's own draw this same frame.
+	//	frustum, so it does not need cascade-sized resolution.
+	//	Every shadowing spot renders and is consumed the SAME frame, inside the
+	//	SAME light's loop iteration (CRenderTarget::phase_accumulate), so a single
+	//	physical target, overwritten by each shadowing spot in turn and sampled by
+	//	that light's accumulate draw before the loop moves on, is the R4-parity
+	//	minimum: R4 also renders into one smap per light per frame and consumes it
+	//	immediately, through atlas rect offsets into one shared texture, where a
+	//	whole-texture swap is cheaper here and needs no allocator. Nothing needs to
+	//	know WHICH light last rendered into it, so there is no cross-frame
+	//	identity tracking.
 	ref_rt rt_spot_smap;
 	//	Four cached physical targets, one per fixed bucket size
 	//	(768/1024/1280/1536), backing rt_spot_smap above. rt_spot_smap itself
-	//	is now just a REPOINTABLE ALIAS into whichever bucket the frame's
+	//	is a REPOINTABLE ALIAS into whichever bucket the frame's
 	//	current light needs - these four own the actual GPU allocations and are
 	//	never destroy()ed once created, so switching buckets never reallocates.
 	//	Lazily created: a scene that never asks for the 1536 bucket never pays
@@ -632,34 +507,29 @@ public:
 
 	//	Six faces of ONE point light's shadow, index order
 	//	CRender::build_point_xform's own (+X,-X,+Y,-Y, +Z,-Z). Six flat 2D
-	//	depth targets, NOT a real Vulkan cube image with array layers:
-	//	measured, not assumed - the measured policy's own number (a full
-	//	static-caster walk over the 28,718-visual level runs ~2.0-2.1ms CPU,
-	//	dominated by the walk itself, 0.6% hit rate) means six per-face caster
+	//	depth targets, NOT a Vulkan cube image with array layers: a full
+	//	static-caster walk over a 28,718-visual level runs ~2.0-2.1ms CPU,
+	//	dominated by the walk itself (0.6% hit rate), so six per-face caster
 	//	walks cost roughly SIX TIMES that regardless of what the target looks
 	//	like, and per-face frustum culling (build_point_xform's
 	//	out_center/out_radius, reused with CFrustum::testSphere_dirty exactly
-	//	as render_spot_smap already does) is what actually buys anything - not
-	//	the target's memory layout. A true cube render target would also cut
-	//	accumulate from six draws to one, but VK_RenderTargets::Create is
-	//	2D-only today (arrayLayers pinned to 1, vkRenderTarget.cpp) and
-	//	teaching it CUBE_COMPATIBLE layers plus six per-layer attachment views
-	//	is new plumbing this stage does not need to pay for just to save a
-	//	handful of full-screen accumulate draws next to a walk costing orders
-	//	of magnitude more. Six 512x512 D32_SFLOAT targets (D24S8 only if the
-	//	device cannot attach+sample+filter D32_SFLOAT), same flat-guess size as
-	//	rt_spot_smap above, reusing CRender::render_spot_smap's own shape one
-	//	face at a time is the cheap path takes. ONE point light's worth AT A
-	//	TIME, not one set per light: expanded every shadowing point light to
-	//	get its own six-face render and accumulate draws each frame - the same
-	//	reused-serially-per-light storage decision that commit made for spot's
-	//	rt_spot_smap (see that member's own comment) - so this set is
-	//	overwritten by each shadowing point light in turn and sampled by that
-	//	same light's up-to-six accumulate draws before the loop moves to the
-	//	next one, never held across two different lights' turns. No cap, no
+	//	as render_spot_smap does) is what actually buys anything. A true cube
+	//	render target would also cut accumulate from six draws to one, but
+	//	VK_RenderTargets::Create is 2D-only (arrayLayers pinned to 1,
+	//	vkRenderTarget.cpp), and CUBE_COMPATIBLE layers plus six per-layer
+	//	attachment views are not worth that plumbing to save a handful of
+	//	full-screen accumulate draws next to a walk costing orders of magnitude
+	//	more. Six 512x512 D32_SFLOAT targets (D24S8 only if the device cannot
+	//	attach+sample+filter D32_SFLOAT), the same flat-guess size as
+	//	rt_spot_smap above.
+	//	ONE point light's worth AT A TIME, not one set per light - the same
+	//	reused-serially-per-light storage as rt_spot_smap (see that member's
+	//	comment): the set is overwritten by each shadowing point light in turn
+	//	and sampled by that light's up-to-six accumulate draws before the loop
+	//	moves to the next one, never held across two lights' turns. No cap, no
 	//	ranking, no ownership pick: every shadowing point light renders,
-	//	matching R4 parity the same way spot's cap removal did. Sector-scoped
-	//	gather already bounds the per-face walk cost the way it bounds spot's.
+	//	matching R4. Sector-scoped gather already bounds the per-face walk cost
+	//	the way it bounds spot's.
 	ref_rt rt_point_smap[6];
 	//	Same bucket-cache mechanism as rt_spot_smap_bucket above, one set of
 	//	four per face - see ensure_point_smap_size's own comment.
@@ -678,44 +548,31 @@ public:
 	ref_rt rt_bloom_2;
 
 	//	Last frame's composited scene colour, for the screen-space reprojection
-	//	consumers lists (SSR, water blur, motion blur, SSS...). R4 ties its own
-	//	copy (rt_ssfx_prev_frame, r4_rendertarget.h) to TAA alone -
-	//	phase_ssfx_taa (rendertarget_phase_smaa.cpp) is its ONLY writer, and
-	//	TAA is the LAST consumer to land, only after every history input is
-	//	stable - so mirroring that exact wiring here would leave every OTHER
-	//	consumer without a previous-colour source until TAA exists. Captured
-	//	unconditionally instead (CRender::CaptureFrameHistory, r5.cpp) whenever
-	//	a real scene frame renders - same reasoning rt_MotionVectors itself
-	//	already follows - infra a later consumer reads without also having to
-	//	wire its own trigger (created/bound/destroyed - see rt_MotionVectors'
-	//	own declaration comment, above, for producer status). Source is
-	//	FinalCompositeSource() (declared below, next to SceneComposited()) -
-	//	m_smaa_drew ? rt_smaa_out: pp_chain_src() - NOT unconditionally
-	//	rt_scene: a live postprocess effector (DoF, gas-mask) or SMAA can leave
-	//	the frame's true latest image in rt_pp_scratch or rt_smaa_out instead,
-	//	and blitting a fixed rt_scene would history a stale intermediate on
-	//	those frames (see Final CompositeSource's own comment). NOT a same-
-	//	named "rt_Color" either - R5 has no analogue of R4's rt_Color (R4's
-	//	fully composited main scene target); R5's OWN rt_Color (top of this
-	//	file) is the G-buffer albedo+gloss attachment, a completely different
-	//	thing, and blitting IT here would capture pre-lighting data, not a
-	//	frame. rt_scene itself (R4's rt_Generic_0, "the composite's dual
-	//	output" - this block's own comment above), FinalCompositeSource()'s
+	//	consumers (SSR, water blur, motion blur, SSS...). R4 ties its own copy
+	//	(rt_ssfx_prev_frame, r4_rendertarget.h) to TAA alone - phase_ssfx_taa
+	//	(rendertarget_phase_smaa.cpp) is its ONLY writer - so mirroring that wiring
+	//	would leave every OTHER consumer without a previous-colour source. It is
+	//	captured unconditionally instead (CRender::CaptureFrameHistory, r5.cpp)
+	//	whenever a real scene frame renders, like rt_MotionVectors' infrastructure.
+	//	Source is FinalCompositeSource() (declared below, next to
+	//	SceneComposited()) - m_smaa_drew ? rt_smaa_out : pp_chain_src() - NOT
+	//	always rt_scene: a live postprocess effector (DoF, gas-mask) or SMAA can
+	//	leave the frame's latest image in rt_pp_scratch or rt_smaa_out, and
+	//	blitting a fixed rt_scene would capture a stale intermediate on those
+	//	frames. NOT "rt_Color" either: R5 has no analogue of R4's rt_Color (R4's
+	//	fully composited main scene target); R5's OWN rt_Color (top of this file)
+	//	is the G-buffer albedo+gloss attachment, and blitting it here would
+	//	capture pre-lighting data. rt_scene (R4's rt_Generic_0), FinalCompositeSource()'s
 	//	fallback and common case, is the earliest point R5 holds a FULLY
 	//	composited frame, written unconditionally by the deferred lighting
-	//	composite before the optional bloom/final-gamma refinements touch it -
-	//	present on every real scene frame regardless of which of THOSE optional
-	//	stages ran or failed, which is exactly the "no garbage on frame one,
-	//	stable across every render- quality combination" property the contract
-	//	acceptance criteria need. Same size/format as rt_scene (Create()) so
-	//	the capture blit never stretches even on the common rt_scene-source
-	//	frame. Registry name is R4's own r2_RT_ssfx_taa_pv_frame (Create(),
-	//	r5_rendertarget.cpp) - see that call site for why the STRING is R4's
-	//	even though the write trigger is not. SceneComposited() above is the
-	//	public query for whether phase_composite() wrote anything real THIS
-	//	frame at all; CaptureFrame History checks it before blitting, so this
-	//	stays whatever it last held (uninitialized on a session where composite
-	//	never once succeeds) rather than copying garbage forward.
+	//	composite before the optional bloom/final-gamma refinements, so it is
+	//	present on every real scene frame whichever of THOSE stages ran or
+	//	failed. Same size/format as rt_scene (Create()) so the capture blit
+	//	never stretches. The registry name is R4's r2_RT_ssfx_taa_pv_frame
+	//	(Create(), r5_rendertarget.cpp) even though the write trigger differs.
+	//	CaptureFrameHistory checks SceneComposited() before blitting, so when
+	//	composite never once succeeds this stays whatever it last held
+	//	(uninitialized) rather than copying garbage forward.
 	ref_rt rt_prev_color;
 	//	R4's sunshafts pair (r4_rendertarget.cpp), full resolution, ping-ponged
 	//	by the three radial blurs between the mask and the blend.
@@ -745,7 +602,7 @@ public:
 	//	all, the descriptor push substitutes the 1x1 transparent-black stand-in
 	//	(VK_TextureRegistry::View), and pda_overlay.ps returns
 	//	float4(0,0,0, pda_params.x) * pda_params.z - opaque black over the
-	//	whole screen face, which is exactly the reported defect. The detector
+	//	whole screen face, which is the failure mode. The detector
 	//	and dosimeter screens are unaffected because they go through
 	//	CHudItem::render_item_3d_ui / UIRender instead and never touch a target.
 	ref_rt rt_ui_pda;
@@ -757,8 +614,7 @@ public:
 	//
 	//	Dedicated rather than borrowed for the reason rt_rain_patch is: the
 	//	obvious donor, rt_bloom_src, is dead by combine_2 time only as long as
-	//	nothing later in the chain moves - and three passes in this file are
-	//	under concurrent development.
+	//	nothing later in the chain reuses it.
 	ref_rt rt_pp;
 
 	//	The blur octave chain, R4's exact registry names and sizes - three
@@ -833,10 +689,10 @@ public:
 	//	Create(), cleared by Destroy().
 	R5LightConstNames m_const_names;
 
-	//	Destroy() owns the shader modules, and nothing was calling it: CRender's
-	//	destroy() does xr_delete(Target), which ran the implicit destructor and
-	//	left four VkShaderModules alive at vkDestroyDevice. Teardown belongs to
-	//	the object, not to whoever happens to delete it.
+	//	Destroy() owns the shader modules. CRender's destroy() does
+	//	xr_delete(Target), so without this the implicit destructor would leave
+	//	VkShaderModules alive at vkDestroyDevice. Teardown belongs to the
+	//	object, not to whoever happens to delete it.
 	~CRenderTarget() { Destroy(); }
 
 	BOOL Valid() const
@@ -923,32 +779,28 @@ public:
 	//	must not leak into this light's test. rt_spot_smap is re-pointed at one
 	//	of four cached physical targets (rt_spot_smap_bucket[], see that
 	//	member's own comment) by ensure_spot_smap_size below - not resized in
-	//	place. resized rt_spot_smap IN PLACE via destroy()+create() every time
-	//	r5_compute_smap_size's per-light continuous value crossed the 1%
-	//	hysteresis band - correct in isolation, but the ONE physical target is
-	//	shared by every shadowing light THAT SAME FRAME, so two lights wanting
-	//	different sizes thrashed it every single frame (measured: smapP
-	//	103-109ms vs a 34.5ms baseline on the same scene, warm-run '* VK
-	//	cost'). ensure_spot_smap_size now snaps the requested size UP to the
-	//	nearest of four fixed buckets (768/1024/1280/1536,
-	//	r5_rendertarget.cpp's own s_smap_bucket_sizes) and repoints
-	//	rt_spot_smap at that bucket's CACHED target - created once, on first
-	//	use, and never destroy()ed again, so a light alternating between buckets
-	//	frame to frame costs a pointer swap plus a texture-table repoint, never
-	//	a GPU realloc. R4-parity density is preserved: rounding UP means the
-	//	bound target's real texel density is never coarser than
-	//	r5_compute_smap_size asked for, only ever quantized to a coarser step -
-	//	c_smap_meta (uploaded from the bound target's own dwWidth,
-	//	r5_rendertarget.cpp phase_accumulate) already reads the REAL bound
-	//	size, so this needed no shader change. Since retired the per-light
-	//	rebind, a genuine bucket switch still needs every table entry
+	//	place: the ONE physical target is shared by every shadowing light THAT
+	//	SAME FRAME, so destroy()+create() every time r5_compute_smap_size's
+	//	per-light value crossed the 1% hysteresis band thrashed it every frame
+	//	whenever two lights wanted different sizes (smapP 103-109ms vs a 34.5ms
+	//	baseline on the same scene).
+	//	ensure_spot_smap_size snaps the requested size UP to the nearest of four
+	//	fixed buckets (768/1024/1280/1536, r5_rendertarget.cpp's
+	//	s_smap_bucket_sizes) and repoints rt_spot_smap at that bucket's CACHED
+	//	target - created once, on first use, and never destroy()ed again, so a
+	//	light alternating between buckets costs a pointer swap plus a
+	//	texture-table repoint, never a GPU realloc. R4-parity density is
+	//	preserved: rounding UP means the bound target's real texel density is
+	//	never coarser than r5_compute_smap_size asked for, and c_smap_meta
+	//	(uploaded from the bound target's own dwWidth, r5_rendertarget.cpp
+	//	phase_accumulate) already reads the REAL bound size, so no shader change
+	//	is needed. A genuine bucket switch must re-point every table entry
 	//	accum_init/vol_spot_init snapshotted against the OLD pTexture
-	//	(g_accum_sp_shadowed.tex/g_vol_spot_tex, r5_rendertarget.cpp) re-
-	//	pointed at the new one - see this method's own definition comment for
-	//	why point's own table needs no equivalent call. Called from
-	//	CRender::render_spot_smap (r5.cpp) before phase_spot_smap_begin below
-	//	opens the depth-clear scope - a bucket switch must land before anything
-	//	binds/clears the old image.
+	//	(g_accum_sp_shadowed.tex/g_vol_spot_tex, r5_rendertarget.cpp) - see this
+	//	method's definition comment for why point's own table needs no
+	//	equivalent call. Called from CRender::render_spot_smap (r5.cpp) before
+	//	phase_spot_smap_begin below opens the depth-clear scope - a bucket switch
+	//	must land before anything binds/clears the old image.
 	void ensure_spot_smap_size(u32 size);
 	//	Same mechanism as ensure_spot_smap_size above, per rt_point_smap [face]
 	//	against its own rt_point_smap_bucket[face][] cache - one set of four
@@ -964,10 +816,10 @@ public:
 	//	Depth-only scope for one face of rt_point_smap[6]. Same shape as
 	//	phase_spot_smap_begin - clears every call, so the previous point
 	//	light's (or previous face's) occluders never leak into this face's
-	//	test. opens once per FACE per shadowing point light this frame (every
-	//	one of them, no ownership pick any more - see rt_point_smap's own
-	//	comment), not once per face of a single frame-wide owner. 'face' is
-	//	0..5, build_point_xform's own +X,-X,+Y,-Y,+Z,-Z order.
+	//	test. Opens once per FACE per shadowing point light this frame (every
+	//	one of them, no ownership pick - see rt_point_smap's own
+	//	comment). 'face' is 0..5, build_point_xform's own
+	//	+X,-X,+Y,-Y,+Z,-Z order.
 	void phase_point_smap_begin(u32 face);
 
 	// Meters rt_bloom_src - the composite's high output, R4's rt_Generic_1 -
@@ -1083,14 +935,11 @@ public:
 	//	effector list costs nothing - not a pass, not a target bind.
 	void phase_pp();
 
-	//	The foundation task for through. R4 runs seven separate phase functions
-	//	between bloom and SMAA; this collapses them to ONE call site so no
-	//	later corpus task ever has to edit r5.cpp again - they append their own
-	//	stages inside this function instead. R4's slot: after phase_bloom(),
-	//	before phase_smaa(). Landed with two stages only (blur, pp_bloom); the
-	//	call site (R5_PHASE(R5P_ppchain); Target->phase_pp_chain()) and the
-	//	R5P_ppchain census slot (eR5Phase, r5.h) landed in r5.cpp/r5.h ("(i)")
-	//	- this function has run every frame, in R4's slot, since that commit.
+	//	R4 runs seven separate phase functions between bloom and SMAA; this
+	//	collapses them to ONE call site (R5_PHASE(R5P_ppchain);
+	//	Target->phase_pp_chain(), census slot eR5Phase in r5.h), so further
+	//	corpus stages are appended inside this function and r5.cpp never needs
+	//	another edit. R4's slot: after phase_bloom(), before phase_smaa().
 	void phase_pp_chain();
 
 	//	Accumulates every visible point and spot light into rt_Accumulator,
@@ -1103,7 +952,7 @@ public:
 	//	last frame's lighting. R4's per-frame ClearRenderTargetView contract.
 	void phase_accumulate();
 
-	//	4B-HWOCC-2 (r__vk_light_occq 1/2; the mode-1 gate is elsewhere): issues one async
+	//	r__vk_light_occq 1/2 ( the mode-1 gate is elsewhere): issues one async
 	//	occlusion query per eligible shadowed light face - the light's bounding
 	//	hull drawn with the mask pass, depth-tested against the scene depth - and
 	//	records it in CRender's pending table; CRenderDeviceRenderR5::Begin()
@@ -1116,23 +965,16 @@ public:
 	void phase_occq();
 
 	//	R4's DEFER_RAIN wet-surface set (rain_patch/apply_normal/apply_gloss).
-	//	R5 now builds a dedicated down-facing rain shadow map before this
-	//	phase; the shelter shader samples it with the port's fixed four-tap
-	//	spread (R4's jitter textures have no Vulkan binding here). The 3D
-	//	splash volume remains approximated with the 2D flowing map. E1 writes
-	//	perturbed view normals + rain strength into rt_Accumulator (scratch -
-	//	phase_accumulate clears it AFTER this), E2 repacks the normal into
-	//	rt_Position.xy (colour mask RG), and E3 multiplies rt_Color by wet
-	//	darkening and rewrites gloss = old * s. Runs at R4's slot: end of the
-	//	scene phase, before sky/distort/accumulate, so AO and the whole
-	//	lighting chain see wet normals and gloss. Provenance (RevSectorPost re-
-	//	triage, cleanup): this paragraph was rewritten by, a same-day GoToValue
-	//	fix whose own commit message never mentions rain - a per-commit file-
-	//	list audit miss, not a content error. Re-checked against current
-	//	phase_rain() (r5_rendertarget.cpp) and render_rain_smap (r5.cpp): the
-	//	dedicated shelter map and four-tap spread it describes are real and
-	//	current, so the text stands rather than reverting to the stale pre-
-	//	shelter-map wording it replaced.
+	//	R5 builds a dedicated down-facing rain shadow map (render_rain_smap,
+	//	r5.cpp) before this phase; the shelter shader samples it with the
+	//	port's fixed four-tap spread (R4's jitter textures have no Vulkan
+	//	binding here). The 3D splash volume remains approximated with the 2D
+	//	flowing map. E1 writes perturbed view normals + rain strength into
+	//	rt_Accumulator (scratch - phase_accumulate clears it AFTER this), E2
+	//	repacks the normal into rt_Position.xy (colour mask RG), and E3
+	//	multiplies rt_Color by wet darkening and rewrites gloss = old * s. Runs
+	//	at R4's slot: end of the scene phase, before sky/distort/accumulate, so
+	//	AO and the whole lighting chain see wet normals and gloss.
 	void phase_rain();
 
 	//	Wallmarks: binds rt_Color with the scene depth still attached, sets
@@ -1216,36 +1058,30 @@ public:
 	//	phase_ssfx_sss_ext, gated on the SAME o.ssfx_sss install probe but its
 	//	own quality threshold, ps_ssfx_sss_quality.w > 0 (R4's own condition,
 	//	r4_R_render.cpp), at the r5.cpp call site right after phase_ssfx_sss's
-	//	own gate. R4 tracks per-light
-	//	sss_id/sss_refresh/sss_remove_latency/sss_on_light_destroy slots
-	//	directly on its shared `light` class, keyed against LP.v_shadowed, and
-	//	dedups a shadowed POINT light's six omnipart[f] children back down to
-	//	one slot occupant (omnipart_num==0 admission test,
-	//	rendertarget_phase_blur.cpp). R5 has neither: it does not compile
-	//	xrRender/light.cpp or light_Package/LP_normal, and CLight_R5 already
-	//	represents a point light's six faces as ONE instance (r5.h CLight_R5
-	//	class comment) rather than six R4-style children, so the
-	//	omnipart dedup has no R5 counterpart to need either. Per this port's
-	//	own region-ownership constraint (main-thread scope:
-	//	r5_rendertarget.h/.cpp only, no CLight_R5 edits), the per-light slot
-	//	table is NOT added to CLight_R5 - it lives as a static side table in
-	//	r5_rendertarget.cpp (CLight_R5* slots[8], keyed by raw pointer), re-
-	//	validated every frame against RImplementation.v_all_lights' current
+	//	own gate. R4 tracks per-light sss_id/sss_refresh/sss_remove_latency/
+	//	sss_on_light_destroy slots directly on its shared `light` class, keyed
+	//	against LP.v_shadowed, and dedups a shadowed POINT light's six omnipart[f]
+	//	children back down to one slot occupant (omnipart_num==0 admission
+	//	test, rendertarget_phase_blur.cpp). R5 has neither: it does not compile
+	//	xrRender/light.cpp or light_Package/LP_normal, and CLight_R5 represents a
+	//	point light's six faces as ONE instance (r5.h CLight_R5 class comment),
+	//	so there is no omnipart dedup to port. The per-light slot table is
+	//	therefore NOT on CLight_R5: it is a static side table in
+	//	r5_rendertarget.cpp (CLight_R5* slots[8], keyed by raw pointer),
+	//	re-validated every frame against RImplementation.v_all_lights' current
 	//	membership BEFORE any occupant pointer is dereferenced (a light
 	//	destroyed since assignment is dropped from its slot by pointer-value
 	//	comparison alone, never read). R4's `light::distance`/`distance_lpos`
-	//	(two separate cached fields) collapse to one fresh
-	//	Device.vCameraPosition.distance_to() computed every frame instead of
-	//	cached on the light - R5 has nowhere to cache it, and a fresh read is
-	//	never stale where R4's could be. R4's SortLights comparator
-	//	(rendertarget_phase_blur.cpp, `i->distance < j->distance &&
+	//	(two cached fields) collapse to one fresh
+	//	Device.vCameraPosition.distance_to() computed every frame: R5 has
+	//	nowhere to cache it, and a fresh read is never stale. R4's SortLights
+	//	comparator (rendertarget_phase_blur.cpp, `i->distance < j->distance &&
 	//	i->sss_priority < j->sss_priority`) is not a strict weak ordering
-	//	(std::sort UB risk on some libstdc++ debug modes) - ported here as
-	//	priority-primary/ distance-secondary instead, preserving the evident
-	//	intent (near/ in-range lights first) with a valid comparator. Writes
-	//	rt_ssfx_sss_tmp - see that target's own header comment
-	//	(rt_ssfx_sss_ext's declaration above) for the consumer wiring that now
-	//	reads it (g_AccumPointPS/g_AccumSpotPS, r5_rendertarget.cpp).
+	//	(std::sort UB risk), so it is ported as priority-primary/
+	//	distance-secondary, keeping the evident intent (near/in-range lights
+	//	first) with a valid comparator. Writes rt_ssfx_sss_tmp - see
+	//	rt_ssfx_sss's comment above for the consumer wiring that reads it
+	//	(g_AccumPointPS/g_AccumSpotPS, r5_rendertarget.cpp).
 	BOOL phase_ssfx_sss_ext();
 
 	//	R4's "else clear buffer" branch - when o.ssfx_sss is live but
@@ -1270,51 +1106,44 @@ public:
 	//	GEOMETRY through a dedicated shader (s_ssfx_water_ssr) into
 	//	rt_ssfx_temp at a scaled-down viewport - and (2) the POST-PROCESS
 	//	blur/waves (phase_ssfx_water_blur/ phase_ssfx_water_waves below;
-	//	CBlender_ssfx_water_blur, blender_blur.cpp, three.ps files:
+	//	CBlender_ssfx_water_blur, blender_blur.cpp, three .ps files:
 	//	ssfx_water_blur/ssfx_water_noblur/ssfx_water_waves; R4's
 	//	CRenderTarget::phase_ssfx_water_blur/ _waves,
 	//	rendertarget_phase_blur.cpp, shared xrRender). Both gated on
 	//	o.ssfx_water at the r5.cpp call site, R4's own condition. This
-	//	declaration covers (1). R5 has no dsgraph mapWater list to reuse -
-	//	render_scene_water() (r5.cpp) is R5's own self-contained per-visual
-	//	water draw with ONE pre-resolved shader element per WaterEntry (built
-	//	at LOAD time, r5_loader.cpp) - so phase_ssfx_water_ssr below drains
-	//	R5's OWN m_water stash instead, sorted ascending by WaterEntry::distSQ
-	//	(that field's own header comment, r5.h) to match R4's
-	//	std::sort(mapWater) (mapWater's sortKey is distSQ,
-	//	r__dsgraph_build.cpp). Per node: R4 binds a SEPARATE dedicated shader
-	//	(s_ssfx_water_ssr, r4_rendertarget.cpp
-	//	`s_ssfx_water_ssr.create("ssfx_water_ssr")`) rather than each node's
-	//	own WaterEntry::e - a different shader from the one the FINAL
-	//	(on-screen) draw binds, which is s_ssfx_water (its own declaration
-	//	below; render_scene_water, r5.cpp). Two overrides, two shaders, one
-	//	m_water list -
-	//	world/object/material match R4's own static-water push
-	//	(r__dsgraph_build.cpp, pObject=nullptr/pMatrix=&Fidentity - R5's
-	//	m_water walk is exactly this same static case, confirmed against
-	//	render_scene_water's own apply_object(nullptr)/Fidentity world); camera
-	//	constants (cam_pos/m_current/m_previous) reuse the SAME frame-history
-	//	recipe phase_ssfx_ao/_il's own build passes already use
+	//	declaration covers (1).
+	//	R5 has no dsgraph mapWater list to reuse - render_scene_water() (r5.cpp)
+	//	is a self-contained per-visual water draw with ONE pre-resolved shader
+	//	element per WaterEntry (built at LOAD time, r5_loader.cpp) - so
+	//	phase_ssfx_water_ssr drains R5's OWN m_water stash, sorted ascending by
+	//	WaterEntry::distSQ (r5.h) to match R4's std::sort(mapWater) (sortKey is
+	//	distSQ, r__dsgraph_build.cpp). Per node R4 binds a SEPARATE dedicated
+	//	shader (s_ssfx_water_ssr, r4_rendertarget.cpp
+	//	`s_ssfx_water_ssr.create("ssfx_water_ssr")`) rather than each node's own
+	//	WaterEntry::e - a different shader from the one the FINAL (on-screen)
+	//	draw binds, s_ssfx_water (its declaration below; render_scene_water,
+	//	r5.cpp). Two overrides, two shaders, one m_water list. World/object/
+	//	material match R4's static-water push (r__dsgraph_build.cpp,
+	//	pObject=nullptr/pMatrix=&Fidentity - R5's m_water walk is this same
+	//	static case, as render_scene_water's apply_object(nullptr)/Fidentity
+	//	world shows); camera constants (cam_pos/m_current/m_previous) reuse the
+	//	frame-history recipe phase_ssfx_ao/_il's build passes use
 	//	(RImplementation.m_prev_cam_pos/Device.mProject/m_prev_full.
-	//	mul(Device.mInvView) - those sections' own header comments carry the
-	//	full citation). s_ssfx_water_ssr is probe-gated exactly like every
-	//	sibling SSFX corpus stage (ssfxwaterssr_init() below) - the underlying
-	//	"ssfx_water_ssr" shader script is NOT covered by the o.ssfx_water
-	//	flag's own r3\ssfx_water.ps probe (a different shader name/file), so a
-	//	corpus that ships the post-process trio but not this mesh-material
-	//	shader still degrades cleanly instead of risking whatever placeholder
-	//	the generic shader-resource fallback would otherwise substitute. R4's
-	//	own clear of rt_ssfx_temp/rt_ssfx_temp2 to black and the "Save Frame"
-	//	CopyResource(rt_ssfx_water<-rt_ssfx_temp) both moved INTO
-	//	phase_ssfx_water_ssr below - R4 runs them once, before the build,
-	//	sharing them with blur/waves rather than owning a copy each;
-	//	phase_ssfx_water_blur no longer repeats them itself (see that
-	//	function's own header comment for what changed). When
-	//	ssfxwaterssr_ready is FALSE (corpus absent or this specific shader
-	//	missing), the clear still runs but the geometry draw does not, so
-	//	rt_ssfx_temp keeps exactly the black seed the PRIOR earlier version of
-	//	this port always produced - VANILLA's practical effect is unchanged,
-	//	still an always-off water SSR reflection, not a broken/noisy one.
+	//	mul(Device.mInvView) - see those sections' comments).
+	//	s_ssfx_water_ssr is probe-gated like every sibling SSFX corpus stage
+	//	(ssfxwaterssr_init() below). The "ssfx_water_ssr" shader script is NOT
+	//	covered by the o.ssfx_water flag's own r3\ssfx_water.ps probe (a
+	//	different shader name/file), so a corpus that ships the post-process trio
+	//	but not this mesh-material shader still degrades cleanly instead of
+	//	risking whatever placeholder the generic shader-resource fallback would
+	//	substitute.
+	//	R4's clear of rt_ssfx_temp/rt_ssfx_temp2 to black and its "Save Frame"
+	//	CopyResource(rt_ssfx_water<-rt_ssfx_temp) run once, before the build,
+	//	shared with blur/waves, so they live in phase_ssfx_water_ssr below and
+	//	phase_ssfx_water_blur does not repeat them. When ssfxwaterssr_ready is
+	//	FALSE (corpus absent or this specific shader missing), the clear still
+	//	runs but the geometry draw does not, so rt_ssfx_temp keeps its black
+	//	seed: an always-off water SSR reflection, not a broken/noisy one.
 	ref_shader s_ssfx_water_ssr;
 	BOOL ssfxwaterssr_init();
 	BOOL m_ssfxwaterssr_ready = FALSE;
@@ -1395,33 +1224,29 @@ public:
 	void ui3d_end(const Ui3dBindings& previous);
 
 	//	Post-process half of the water arm (see phase_ssfx_water_ssr's own
-	//	header comment just above for the build half and the shared clear/
-	//	Save-Frame ownership split). Reads whatever phase_ssfx_water_ssr
-	//	left in rt_ssfx_temp - a real reflection when its corpus resolved,
-	//	the R4-matching black seed when it did not - and blurs/copies it
-	//	exactly as before; no logic in this function changed, only the
-	//	clear+copy this comment used to describe having absorbed.
-	//	Fully self-contained - reads ONLY a static registry asset
-	//	("fx\\water_height") and the wind constants, no G-buffer/geometry
-	//	coupling and no relationship to phase_ssfx_water_blur's own output.
-	//	Lands with full R4 parity, no seam.
+	//	header comment above for the build half and the shared clear/
+	//	Save-Frame ownership split). phase_ssfx_water_blur reads whatever
+	//	phase_ssfx_water_ssr left in rt_ssfx_temp - a real reflection when its
+	//	corpus resolved, the R4-matching black seed when it did not - and
+	//	blurs/copies it. phase_ssfx_water_waves is fully self-contained: it
+	//	reads ONLY a static registry asset ("fx\\water_height") and the wind
+	//	constants, with no G-buffer/geometry coupling and no dependency on
+	//	phase_ssfx_water_blur's output. Full R4 parity, no seam.
 	void phase_ssfx_water_waves();
 
 	//	R4's SSFX fog scattering arm - CBlender_ssfx_fog_scattering;
 	//	CRenderTarget::phase_ssfx_fog_scattering, gated on o.ssfx_fog &&
 	//	ps_ssfx_fog_scattering > 0 at the r5.cpp call site, R4's own condition
 	//	and position, after bloom and before R4's OWN regular blur-pyramid
-	//	rebuild (this file's phase_pp_chain equivalent) - both R4 and R5 reuse
-	//	the SAME blur-octave scratch (r2_RT_blur_2/blur_4 here
-	//	rt_blur_2/rt_blur_4, already existing full R5 infrastructure - own
-	//	targets, no new ones needed) for fog's own build, then overwrite it
-	//	again later that frame for bloom/DOF - fully self-consistent since fog
-	//	reads its own build back within this same function call, no cross-
-	//	function ordering hazard either way. Fully self-contained, no seam:
-	//	unlike SSR/water, fog scattering has no G-pass/geometry coupling - both
-	//	its inputs (rt_Position, rt_scene) and its output (rt_scene, via
+	//	rebuild (this file's phase_pp_chain equivalent). Both R4 and R5 reuse
+	//	the SAME blur-octave scratch (r2_RT_blur_2/blur_4, here rt_blur_2/
+	//	rt_blur_4) for fog's own build, then overwrite it again later that frame
+	//	for bloom/DOF; fog reads its own build back within this one function
+	//	call, so there is no cross-function ordering hazard. Self-contained, no
+	//	seam: unlike SSR/water, fog scattering has no G-pass/geometry coupling -
+	//	its inputs (rt_Position, rt_scene) and output (rt_scene, via
 	//	rt_ssfx_generic_temp's ping-pong - see that target's own header
-	//	comment) are already-landed R5 infrastructure.
+	//	comment) are existing R5 targets.
 	BOOL phase_ssfx_fog_scattering();
 
 	//	R4's SSFX motion blur arm - CBlender_ssfx_motion_blur;
@@ -1481,7 +1306,7 @@ private:
 	//	statics, same lazy-init-on-first-use shape as ssao_init above.
 	BOOL minmax_init();
 public: //	called from CRender::Render (r5.cpp) - cross-class, same
-	//	Rule-4 exception shape as ssfx_prevpos_update
+	//	exception, as for ssfx_prevpos_update
 	void phase_smap_minmax_build();
 private:
 
@@ -1521,12 +1346,11 @@ private:
 	//	clears, every later reopen loads). Set by phase_accumulate's
 	//	unconditional per-frame clear arm, reset in phase_scene_begin.
 	//	render_scene_emissive's reopen (r5.cpp) consults it: clearing there on
-	//	a frame where phase_accumulate already ran discarded the whole frame's
+	//	a frame where phase_accumulate already ran discards the whole frame's
 	//	dynamic lighting whenever the volumetric-blur pass left another RT
-	//	bound and any emissive entry was in frustum - the operator's pan-up
-	//	gray-ground dropout.
+	//	bound and any emissive entry is in frustum.
 public: //	consulted+written by CRender::render_scene_emissive (r5.cpp) -
-	//	Cross-class, same Rule-4 exception shape as ssfx_prevpos_update
+	//	Cross-class, same exception as ssfx_prevpos_update
 	BOOL m_accum_cleared_frame = FALSE;
 	//	Whether CRender::Render's sky-velocity producer (r5.cpp) actually ran
 	//	this frame. Reset in phase_frame_begin (the frame's first phase, ahead
@@ -1638,8 +1462,7 @@ private:
 
 	//	Target-availability latch: the blur/pp-bloom targets exist (decided at
 	//	Create), the same shape m_bloom_ok/m_smaa_ok already use for their own
-	//	sets. The compiled-state latches and the chain index/accessors that
-	//	consume this land with the chain plumbing commit.
+	//	sets.
 	BOOL m_ppchain_ok = FALSE;
 	//	Compiles one mounted PASS - R4's own vertex body and R4's own pixel
 	//	body - and reflects BOTH stages into the caller's single table. The
@@ -1654,7 +1477,7 @@ private:
 	//	Independent ready/failed latches, not one shared pair - requires each
 	//	corpus stage to degrade on its own rather than one compile failure
 	//	taking down a sibling that does not actually depend on it (see
-	//	ppblur_init's own comment). The chain index and accessors below.
+	//	ppblur_init's own comment).
 	BOOL ppblur_init();
 	BOOL m_ppblur_ready = FALSE;
 	BOOL m_ppblur_failed = FALSE;
@@ -1795,35 +1618,33 @@ private:
 	BOOL m_ssfxfog_ready = FALSE;
 	BOOL m_ssfxfog_failed = FALSE;
 	//	R4's SSFX rain arm - CBlender_ssfx_rain;
-	//	CRenderTarget::phase_ssfx_rain, gated on o.ssfx_rain alone (no
-	//	intensity check - R4's own gate has none) at the r5.cpp call site, R4's
-	//	own position - right before the frame's Environment().RenderLast()
+	//	CRenderTarget::phase_ssfx_rain, gated on o.ssfx_rain alone (R4's own
+	//	gate has no intensity check) at the r5.cpp call site, R4's own
+	//	position - right before the frame's Environment().RenderLast()
 	//	call (r5.cpp). Writes rt_ssfx_rain above; reads rt_Position/rt_scene (R4's
-	//	r2_RT_P/r2_RT_generic0) plus the already-landed rt_ssfx_volumetric
+	//	r2_RT_P/r2_RT_generic0) plus rt_ssfx_volumetric
 	//	(R4's "volumetric_buffer" - populated earlier in the SAME frame by
-	//	phase_ssfx_volumetric_blur's own r5.cpp call site, R4's own ordering:
+	//	phase_ssfx_volumetric_blur's r5.cpp call site, R4's own ordering:
 	//	r4_R_render.cpp runs before phase_combine) and, when the bloom set
 	//	exists, rt_ssfx_bloom1 (R4's "bloom_buffer" - declared by the blender
 	//	but unreferenced in the deployed ssfx_rain.ps body; bound if present,
-	//	matching this file's established bind_if idiom, never required).
-	//	DISPOSITION vs. this file's own landed vanilla rain path (phase_rain,
-	//	r5_rendertarget.h's own header comment: R4's DEFER_RAIN wet-surface
-	//	set, E1/E2/E3 - perturbed normals, gloss darkening): NOT competing, NOT
-	//	arbitrated by any probe. R4 runs phase_rain's DEFER_RAIN equivalent
-	//	unconditionally, with no o.ssfx_rain test anywhere near it - it
-	//	darkens/wets EVERY surface's shading. phase_ssfx_rain is a completely
-	//	separate, ADDITIVE precompute: a small screen-space refraction buffer
-	//	($user$ssfx_rain) that ONLY the rain-splash PARTICLE materials
-	//	(effects_rain.ps/effects_rain_splash.ps, both already probed by
-	//	r5_stubs.cpp) sample as "ssfx_color_buffer" when drawing splash
-	//	decals/streaks - a visual layer phase_rain never touches. R4 runs both
-	//	simultaneously and independently when o.ssfx_rain is on; this port does
-	//	the same.
+	//	matching this file's bind_if idiom, never required).
+	//	Relation to phase_rain (R4's DEFER_RAIN wet-surface set, E1/E2/E3 -
+	//	perturbed normals, gloss darkening): NOT competing, NOT arbitrated by
+	//	any probe. R4 runs the DEFER_RAIN equivalent unconditionally, with no
+	//	o.ssfx_rain test anywhere near it - it darkens/wets EVERY surface's
+	//	shading. phase_ssfx_rain is a separate, ADDITIVE precompute: a small
+	//	screen-space refraction buffer ($user$ssfx_rain) that ONLY the
+	//	rain-splash PARTICLE materials (effects_rain.ps/effects_rain_splash.ps,
+	//	both probed by r5_stubs.cpp) sample as "ssfx_color_buffer" when drawing
+	//	splash decals/streaks - a visual layer phase_rain never touches. R4 runs
+	//	both simultaneously and independently when o.ssfx_rain is on; so does
+	//	R5.
 	BOOL ssfxrain_init();
 	BOOL m_ssfxrain_ready = FALSE;
 	BOOL m_ssfxrain_failed = FALSE;
 public: //	called from CRender::Render (r5.cpp) - cross-class, same
-	//	Rule-4 exception shape as ssfx_prevpos_update
+	//	exception, as for ssfx_prevpos_update
 	BOOL phase_ssfx_rain();
 private:
 
@@ -1840,36 +1661,31 @@ private:
 	//	source. rt_prev_color itself is refreshed from the pre-sharpen
 	//	resolve inside the pass (m_taa_history_fresh).
 	//
-	//	INPUT FIDELITY, stated rather than hidden: every element of this family
-	//	samples rt_MotionVectors for reprojection and for a disocclusion mask.
-	//	That target has exactly TWO writers this renderer itself guarantees,
-	//	both verified against their bind sites: the sky, drawn into its slot 2
-	//	before the G-buffer pass whenever the motion-vector option is on, and
-	//	rain's forward pass, writing velocity and mask into the same slot. It
-	//	is NOT the whole writer set on every install - a pack whose
-	//	screenspace_mvectors.h wins extends f_deffer to four targets and its
-	//	deffer_base_bump.ps writes slot 3 from the base pass, as the G-buffer
-	//	target note in this header records. Treat the renderer's two as fixed
-	//	and the base-pass writer as corpus-dependent. This family is NOT
-	//	another writer - phase_ssfx_taa only READS rt_MotionVectors
-	//	and writes rt_ssfx_accum, rt_ssfx_taa, rt_ssfx_generic_temp and
-	//	rt_prev_color instead. Dynamic or skinned production remains an open
-	//	corpus prerequisite, so the rest of
-	//	the image reads ZERO rather than garbage either way: on a frame the sky
-	//	producer ran, from that producer's own slot clear, which is why
-	//	scene-begin drops the slot from its mask that frame; on any other
-	//	frame, from the scene-begin clear, forced open even on an empty scene.
+	//	INPUT FIDELITY: every element of this family samples rt_MotionVectors
+	//	for reprojection and for a disocclusion mask. This renderer itself
+	//	guarantees exactly TWO writers of that target, both verified against
+	//	their bind sites: the sky, drawn into its slot 2 before the G-buffer
+	//	pass whenever the motion-vector option is on, and rain's forward pass,
+	//	writing velocity and mask into the same slot. A pack whose
+	//	screenspace_mvectors.h wins adds a base-pass writer (see rt_MotionVectors),
+	//	so treat the renderer's two as fixed and the base-pass writer as
+	//	corpus-dependent. phase_ssfx_taa only READS rt_MotionVectors and
+	//	writes rt_ssfx_accum, rt_ssfx_taa, rt_ssfx_generic_temp and
+	//	rt_prev_color. Dynamic or skinned production remains an open corpus
+	//	prerequisite, so the rest of the image reads ZERO rather than garbage:
+	//	on a frame the sky producer ran, from that producer's own slot clear,
+	//	which is why scene-begin drops the slot from its mask that frame; on any
+	//	other frame, from the scene-begin clear, forced open even on an empty
+	//	scene.
 	//
-	//	With an all-zero motion vector the consequence is exact and bounded:
-	//	reprojection is a no-op, the disocclusion mask never trips its early
-	//	exit, and every pixel takes the full temporal blend against
-	//	same-position history. That is correct and stable for a static camera
-	//	and static geometry, and ghosts on any pan or moving skinned geometry,
-	//	bounded only by the body's own colour clipping rather than by true
-	//	reprojection. It is an image-quality gap, not a corruption risk. No
-	//	producer is invented here and the zero input is not special-cased in C++:
-	//	rt_MotionVectors is bound exactly where R4's blender binds it and the
-	//	mounted body's own math runs on it.
+	//	With an all-zero motion vector reprojection is a no-op, the disocclusion
+	//	mask never trips its early exit, and every pixel takes the full temporal
+	//	blend against same-position history. That is correct and stable for a
+	//	static camera and static geometry, and ghosts on any pan or moving
+	//	skinned geometry, bounded only by the body's own colour clipping. It is
+	//	an image-quality gap, not a corruption risk. The zero input is not
+	//	special-cased in C++: rt_MotionVectors is bound exactly where R4's
+	//	blender binds it and the mounted body's own math runs on it.
 	//
 	//	First-frame and reset safety: gated on the history-valid latch, so the
 	//	whole pass is skipped - leaving rt_scene as the combine left it -
@@ -1882,7 +1698,7 @@ private:
 	BOOL m_ssfxtaa_ready = FALSE;
 	BOOL m_ssfxtaa_failed = FALSE;
 public: //	called from CRender::Render (r5.cpp) - cross-class, same
-	//	Rule-4 exception shape as ssfx_prevpos_update
+	//	exception, as for ssfx_prevpos_update
 	BOOL phase_ssfx_taa();
 	//	Paired with R4's CRenderTarget::SsfxTaaReady/SsfxTaaFailed
 	//	(r4_rendertarget.h) for the "rain route" record (dxRainRender.cpp).
@@ -1911,20 +1727,18 @@ public: //	called from CRender::Render (r5.cpp) - cross-class, same
 private:
 
 
-	//	The LUT stage sits between /DoF and /gasmask in R4's actual order, NOT
-	//	"" (already used that code for heat vision below). R4's phase_lut,
-	//	UNCONDITIONAL every frame (r4_rendertarget_phase_combine.cpp -
-	//	`phase_lut();`, no gate at all, unlike DoF/gasmask around it), R4's
-	//	position verbatim - after DoF, before gasmask. shared
+	//	The LUT stage sits between DoF and gasmask in R4's actual order. R4's
+	//	phase_lut runs UNCONDITIONALLY every frame (r4_rendertarget_phase_combine.cpp
+	//	- `phase_lut();`, no gate at all, unlike DoF/gasmask around it). The shared
 	//	rendertarget_phase_lut.cpp draws into an intermediate target then
-	//	CopyResource s back into rt_Generic_0 - net effect on THIS install is
+	//	CopyResources back into rt_Generic_0 - the net effect on THIS install is
 	//	identity (vanilla pp_lut.ps: `return
-	//	float4(s_image.Sample(smp_nofilter, I.tc0).xyz, 1.0)`, s_lut_atlas
-	//	declared by the blender but never sampled by the shader body, so it is
-	//	a dead reflection entry R4 itself drops silently - see r_dx10Texture's
-	//	`if (!C) return;`). Reads pp_chain_src()/writes pp_chain_dst()/flips,
-	//	the same ping-pong shape as gasmask_dudv below stands in for R4's
-	//	setrt/ CopyResource pair - the only mechanism-preserving translation of
+	//	float4(s_image.Sample(smp_nofilter, I.tc0).xyz, 1.0)`; s_lut_atlas is
+	//	declared by the blender but never sampled by the shader body, a dead
+	//	reflection entry R4 itself drops silently - see r_dx10Texture's
+	//	`if (!C) return;`). Reads pp_chain_src()/writes pp_chain_dst()/flips, the
+	//	same ping-pong shape as gasmask_dudv below, standing in for R4's
+	//	setrt/CopyResource pair - the only mechanism-preserving translation of
 	//	"draws through an intermediate then copies its result back into the
 	//	buffer downstream stages keep reading" this file's ping-pong model has.
 	BOOL lut_init();
@@ -1963,39 +1777,35 @@ private:
 	BOOL m_nightvision_failed = FALSE;
 
 	//	Heat vision. R4's exact gate ps_r2_heatvision > 0. heatvision.ps is
-	//	ABSENT from the vanilla corpus (confirmed absent by filesystem probe
-	//	confirmed) - this port uses pp_stage_init/r5_pp_corpus_compile
-	//	(r5_rendertarget.cpp), NOT the CResourceManager::_CreatePS /
-	//	vkResourceManager_Resources.cpp route the prior investigation flagged
-	//	for its silent stub_default.ps substitution on a missing file:
+	//	ABSENT from the vanilla corpus - this port uses pp_stage_init/
+	//	r5_pp_corpus_compile (r5_rendertarget.cpp), NOT the
+	//	CResourceManager::_CreatePS / vkResourceManager_Resources.cpp route,
+	//	which silently substitutes stub_default.ps for a missing file:
 	//	r5_pp_corpus_compile's OWN first step is an FS.exist() check that
 	//	returns VK_NULL_HANDLE with a logged reason on absence, never falling
-	//	through to any other file - the exact "check explicitly, log once, mark
-	//	provisional if absent" shape asked for. On THIS install
-	//	m_heatvision_ready therefore latches FALSE at the first frame that ever
-	//	tries (r__heatvision defaults 0, so that first try may be arbitrarily
-	//	late or never), and the stage silently does not draw - "same inert
-	//	result as R4" means R4 would ALSO fail to produce real heat vision here
-	//	(its silent-substitution bug produces garbage input-mismatched output
-	//	instead of a clean skip, but only if r__heatvision is ever turned on
-	//	with this shader absent - off by default, so R4's own bug is
-	//	unreachable on a stock run same as this port's clean skip is). The
-	//	mechanism (compile from corpus, gate, draw) is real and will light up
-	//	the moment GAMMA content ships heatvision.ps.
+	//	through to any other file. Without the shader, m_heatvision_ready
+	//	therefore latches FALSE at the first frame that ever tries
+	//	(r__heatvision defaults 0, so that first try may be arbitrarily late or
+	//	never), and the stage silently does not draw. R4 would ALSO fail to
+	//	produce real heat vision here (its silent-substitution bug yields
+	//	garbage, mismatched output instead of a clean skip, but only if
+	//	r__heatvision is ever turned on with this shader absent - off by
+	//	default, so that bug is as unreachable on a stock run as this port's
+	//	clean skip is). The mechanism (compile from corpus, gate, draw) is
+	//	live and takes effect once content ships heatvision.ps.
 	BOOL heatvision_init();
 	BOOL m_heatvision_ready = FALSE;
 	BOOL m_heatvision_failed = FALSE;
 
 	//	Fake scope. R4's exact gate scope_fake_enabled - a plain int flag
-	//	defaulting 1, NOT further conditioned on a scope actually being up in
-	//	R4's own gate (the shader's s_scope tap is what would no-op when
-	//	nothing is aiming through a scope - and the recorded outcome is that
-	//	r2_RT_scopert/rt_ScopeRT (R4's rt_fakescope) has no writer on this install either, so
-	//	this would be a no-op even with the shader present). fakescope.ps is
-	//	ABSENT from the vanilla corpus - same corpus- existence-checked, no-
-	//	silent-substitution shape as heat vision above, same reasoning for why
-	//	the clean skip here IS "the same inert result as R4" on this content
-	//	set.
+	//	defaulting 1, NOT further conditioned on a scope actually being up
+	//	(the shader's s_scope tap is what would no-op when nothing is aiming
+	//	through a scope, and r2_RT_scopert/rt_ScopeRT (R4's rt_fakescope) has
+	//	no writer on this install either, so this would be a no-op even with
+	//	the shader present). fakescope.ps is ABSENT from the vanilla corpus -
+	//	the same existence-checked, no-silent-substitution shape as heat vision
+	//	above, with the same reasoning for why the clean skip IS "the same
+	//	inert result as R4" on this content set.
 	BOOL fakescope_init();
 	BOOL m_fakescope_ready = FALSE;
 	BOOL m_fakescope_failed = FALSE;
