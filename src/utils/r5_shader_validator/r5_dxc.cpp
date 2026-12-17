@@ -202,12 +202,14 @@ DxcShared* LoadDxc(const std::string& explicitPath, std::string& err)
             if (slash != std::string::npos)
                 attempt(dir.substr(0, slash + 1) + "dxcompiler.dll");
         }
-        attempt("C:\\Anomaly\\bin\\dxcompiler.dll");
+        // Bare name: the loader's own search, which covers PATH. Tried before the
+        // machine-specific install path so a dxcompiler the user put on PATH wins.
         attempt("dxcompiler.dll");
+        attempt("C:\\Anomaly\\bin\\dxcompiler.dll");
     }
     if (!module)
     {
-        err = explicitPath.empty() ? "dxcompiler.dll not found (beside the exe, C:\\Anomaly\\bin, PATH); use --dxc"
+        err = explicitPath.empty() ? "dxcompiler.dll not found (beside the exe, PATH, C:\\Anomaly\\bin); use --dxc"
                                    : "cannot load " + explicitPath;
         return nullptr;
     }

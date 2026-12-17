@@ -59,6 +59,10 @@ static DefineList EngineBase()
     Put(d, "SSFX_MODEXE", "1");
     // The validator does not link xrEngine: keep equal to ShaderBus::version().
     Put(d, "SHADER_BUS", "8");
+    // r5_build_shader_defines adds it while r__vk_skin_bone_ubo is on, and that
+    // latch defaults to 1 (xrRender_console.cpp). It selects the bone-block UBO
+    // path in vkShaderShim.cpp, so the default boot never compiles without it.
+    Put(d, "R5_SKIN_BONE_UBO", "1");
     return d;
 }
 
@@ -265,6 +269,20 @@ std::vector<Variant> VariantsFor(const std::string& key, const std::string& sour
     }
     if (isDeffer)
         v.push_back(MakeVariant("LM_HEMI+TDETAIL", {"USE_LM_HEMI", "USE_TDETAIL", "USE_TDETAIL_BUMP"}));
+
+    // HBAO (r2_ssao_hbao, off by default). Not part of the base set because it
+    // is a console flag, but r5_build_shader_defines emits exactly this when it
+    // is on: USE_HBAO, SSAO_OPT_DATA, and texture2D=Texture2D, which ssao_hbao.ps
+    // needs (it spells `uniform texture2D jitter4;`, rejected by DXC).
+    if (Contains(source, "USE_HBAO") || Contains(source, "ssao_hbao"))
+    {
+        Variant hv = MakeVariant("HBAO", {"USE_HBAO", "SSAO_OPT_DATA"});
+        Define tex;
+        tex.name = "texture2D";
+        tex.value = "Texture2D";
+        hv.extra.push_back(tex);
+        v.push_back(hv);
+    }
 
     return v;
 }

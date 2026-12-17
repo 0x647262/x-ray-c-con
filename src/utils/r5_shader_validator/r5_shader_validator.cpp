@@ -100,7 +100,7 @@ void PrintUsage()
         "  --vfs <vfs.txt>      MO2 VFS dump; repeatable. Winners resolve under --mods\n"
         "  --mods <dir>         MO2 mods directory for --vfs (default <vfs dir>\\mods, else C:\\GAMMA\\mods)\n"
         "  --overlay <dir>      directory laid out like gamedata\\shaders; repeatable, later wins\n"
-        "  --dxc <dll>          dxcompiler.dll (default: beside the exe, C:\\Anomaly\\bin, PATH)\n"
+        "  --dxc <dll>          dxcompiler.dll (default: beside the exe, PATH, C:\\Anomaly\\bin)\n"
         "  --preset <name>      vanilla | gamma-sss23 | gamma-bloom | sss24 | smap-buckets | all (default gamma-sss23)\n"
         "  --permute            also compile skinning (SKIN_0..4), tessellation and static-light variants\n"
         "  --define NAME=VALUE  extra define for every compile; repeatable\n"

@@ -176,8 +176,8 @@ static const uint32_t MAX_SET0_DESCRIPTORS = 32;
 // ---------------------------------------------------------------------------
 struct DxcShared;
 
-// Loads dxcompiler.dll (explicitPath, else beside the exe, else
-// C:\Anomaly\bin, else the process search path) and probes the optional flags.
+// Loads dxcompiler.dll (explicitPath, else beside the exe, else the process
+// search path, else C:\Anomaly\bin) and probes the optional flags.
 DxcShared* LoadDxc(const std::string& explicitPath, std::string& err);
 void UnloadDxc(DxcShared* shared);
 const std::string& DxcPath(const DxcShared* shared);
