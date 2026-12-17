@@ -5737,11 +5737,14 @@ struct R5_ComputeBarrierBatch
 	u32 count = 0;
 	u32 queued_count = 0;
 
-	void Flush(VkCommandBuffer cmd, const VkBufferMemoryBarrier2* buffer_barriers = nullptr, u32 buffer_count = 0)
+	void Flush(VkCommandBuffer cmd, const VkBufferMemoryBarrier2* buffer_barriers = nullptr, u32 buffer_count = 0,
+	           const VkMemoryBarrier2* memory_barrier = nullptr)
 	{
-		if (!count && !buffer_count)
+		if (!count && !buffer_count && !memory_barrier)
 			return;
 		VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+		di.memoryBarrierCount = memory_barrier ? 1u : 0u;
+		di.pMemoryBarriers = memory_barrier;
 		di.bufferMemoryBarrierCount = buffer_count;
 		di.pBufferMemoryBarriers = buffer_barriers;
 		di.imageMemoryBarrierCount = count;
@@ -5771,6 +5774,40 @@ struct R5_ComputeBarrierBatch
 			queued[queued_count++] = image;
 	}
 };
+
+//	Compute chain (vk_compute_chain_begin/end): the dispatches of one multi-run pass bind the
+//	same storage images every run, so they stay in GENERAL between runs instead of bouncing to
+//	SHADER_READ_ONLY and back. `images` are the ones left in GENERAL (restored at the end);
+//	while any is held, the next dispatch needs an explicit compute-to-compute barrier where
+//	the layout round trip used to order the two.
+static struct R5_ComputeChain
+{
+	bool active = false;
+	u32 count = 0;
+	VkImage images[R5_ComputeBarrierBatch::Cap];
+} s_compute_chain;
+
+void vk_compute_chain_begin()
+{
+	s_compute_chain.active = true;
+	s_compute_chain.count = 0;
+}
+
+void vk_compute_chain_end()
+{
+	R5_ComputeChain& c = s_compute_chain;
+	c.active = false;
+	if (!c.count)
+		return;
+	//	Same restore the per-dispatch path records, now once after the last run: the source
+	//	scope is the GENERAL one (compute storage write|read), which covers every run.
+	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
+	R5_ComputeBarrierBatch restore;
+	for (u32 i = 0; i < c.count; ++i)
+		restore.Add(cmd, c.images[i], FALSE);
+	restore.Flush(cmd);
+	c.count = 0;
+}
 
 //	One buffer barrier for a live shader bus texel buffer a dispatch binds.
 //	`pre` (a buffer the dispatch writes): every earlier reader and writer of any
@@ -6169,10 +6206,21 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 			a.size = VK_WHOLE_SIZE;
 		}
 	}
+	//	A later run of a compute chain: the images are still in GENERAL from the run before
+	//	(their transitions above were no-ops), so order that run's storage writes and reads
+	//	against this one's. The pair of layout transitions this replaces gave the same
+	//	dependency: compute storage write|read before compute storage read|write.
+	VkMemoryBarrier2 chain_barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+	chain_barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+	chain_barrier.srcAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+	chain_barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+	chain_barrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+	const bool chain_follows = set_ready && s_compute_chain.active && s_compute_chain.count;
+
 	//	Every layout transition the walk above queued, with those buffer barriers,
 	//	in one call before anything reads or writes the resources (the push below
 	//	only names them).
-	pre_barriers.Flush(cmd, pre, pre_count);
+	pre_barriers.Flush(cmd, pre, pre_count, chain_follows ? &chain_barrier : nullptr);
 
 	//	pso.set0 (3.5C-3): a kernel whose Set 0 exceeds maxPushDescriptors takes
 	//	an allocated set (write it, bind it) instead of the push. The UAV
@@ -6226,9 +6274,27 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 	//	that reads this dispatch's output next needs no special case for it.
 	//	Both calls are no-ops on a surface their own registry did not create.
 	//	The buffer barriers above go out in the same call.
+	//	Inside a compute chain the restore waits for the chain's end (a full list restores
+	//	immediately, as outside a chain).
 	R5_ComputeBarrierBatch post_barriers;
 	for (u32 i = 0; i < uav_count; ++i)
+	{
+		if (s_compute_chain.active)
+		{
+			R5_ComputeChain& c = s_compute_chain;
+			u32 k = 0;
+			while (k < c.count && c.images[k] != uav_images[i])
+				++k;
+			if (k < c.count)
+				continue;
+			if (c.count < u32(R5_ComputeBarrierBatch::Cap))
+			{
+				c.images[c.count++] = uav_images[i];
+				continue;
+			}
+		}
 		post_barriers.Add(cmd, uav_images[i], FALSE);
+	}
 	post_barriers.Flush(cmd, post, post_count);
 
 	if (set_ready)

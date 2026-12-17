@@ -489,7 +489,10 @@ void bus_pass_compute(bus_pass_run& r)
 	RCache.set_CS(P.cs);
 	RCache.set_c("pass_time", t.x, t.y, t.z, t.w);
 
-	// each dispatch sees what the one before wrote
+	// each dispatch sees what the one before wrote; a repeated pass keeps its targets in GENERAL between runs
+	const bool chain = r.spec.runs > 1;
+	if (chain)
+		vk_compute_chain_begin();
 	for (u32 k = 0; k < r.spec.runs; ++k)
 	{
 		if (k)
@@ -511,6 +514,8 @@ void bus_pass_compute(bus_pass_run& r)
 		else
 			RCache.Compute((out[0]->dwWidth + gx - 1) / gx, (out[0]->dwHeight + gy - 1) / gy, 1);
 	}
+	if (chain)
+		vk_compute_chain_end();
 
 	// the dispatch left each written image at shader-read; nothing may stay bound or referenced, a target
 	// the list still held would keep its texture registered under the name a recreated target needs

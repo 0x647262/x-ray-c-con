@@ -2099,3 +2099,10 @@ public:
 };
 
 extern VK_FrameLoop FrameLoopVK;
+
+// Compute chain (defined in vkDraw.cpp): between begin and end, consecutive dispatches of a
+// multi-run pass keep their storage images in GENERAL and are ordered by a compute-to-compute
+// barrier; end restores each image to shader-read once. Nothing but those dispatches may be
+// recorded between the two calls.
+void vk_compute_chain_begin();
+void vk_compute_chain_end();
