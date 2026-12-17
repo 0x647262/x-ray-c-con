@@ -2416,9 +2416,12 @@ void xrRender_initconsole()
     CMD4(CCC_Float, "ssfx_upscaler_sharp", &ps_ssfx_upscaler_sharp, 0.0f, 2.0f);
     CMD4(CCC_Integer, "ssfx_upscaler_automipmap", &ps_ssfx_upscaler_automipmap, 0, 1);
 #else
-    //	Inert on this renderer (ssfx_effective_upscaler() is NONE here), registered
-    //	only so a user.ltx shared with R4 keeps these lines instead of dropping them
-    //	on save and printing "Unknown command" on load.
+    //	Registered so a user.ltx shared with R4 keeps these lines instead of dropping
+    //	them on save and printing "Unknown command" on load. ssfx_dlss_preset,
+    //	ssfx_upscaler_resolution, ssfx_upscaler and ssfx_upscaler_automipmap are inert
+    //	on this renderer (ssfx_effective_upscaler() is NONE here). ssfx_upscaler_sharp
+    //	is live on R5 as the FSR native AA RCAS sharpness (r5_fsr_native_aa), where
+    //	the [0..2] range kept for R4 parity is clamped to [0..1].
     CMD3(CCC_Token, "ssfx_dlss_preset", &ps_r_dlsspreset_token, dlsspreset_token);
     CMD3(CCC_Token, "ssfx_upscaler_resolution", &ps_r_upscaler_qual_token, upscaler_qual_token);
     CMD3(CCC_Token, "ssfx_upscaler", &ps_r_upscaler_token, upscaler_token);
