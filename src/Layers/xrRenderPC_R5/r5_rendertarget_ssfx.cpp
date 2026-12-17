@@ -2382,8 +2382,27 @@ struct SSSExtCandidate
 {
 	CLight_R5* light;
 	float distance;
+	//	Linear camera-to-light-position distance (R4's distance_lpos); `distance`
+	//	above is the squared registration-sphere metric the sort and the 800
+	//	admission test use.
+	float distance_lpos;
 	s8 priority;
 };
+
+//	R4's light::vis.visible for the local-light SSS producer. A point light's
+//	six faces are one instance here, so it is visible when any face is - R4's
+//	omni-part check. Spot lights have face 0 only. Always TRUE when the
+//	occlusion gate is off or the frame is an SVP frame (light_occq_visible's
+//	own contract).
+static bool r5_ssfxsssext_visible(CLight_R5* L)
+{
+	if (L->get_type() != IRender_Light::POINT)
+		return RImplementation.light_occq_visible(L, 0);
+	for (u32 face = 0; face < 6; face++)
+		if (RImplementation.light_occq_visible(L, face))
+			return true;
+	return false;
+}
 
 //	See this section's own header comment for why this is not R4's
 //	SortLights verbatim.
@@ -2580,6 +2599,10 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 	static u32 g_ssfxsssext_considered = 0;
 	static u32 g_ssfxsssext_candidates_seen = 0;
 	static u32 g_ssfxsssext_admitted = 0;
+	//	R4's FadeOut: the range multiplier within which a light still counts
+	//	(and the divisor of its fade band). ssfx_sss.w is console-clamped to
+	//	[0, 2], so this is in [1, 3] and never zero.
+	const float FadeOut = 1.0f + ps_ssfx_sss.w;
 	bool check_membership = false;
 	if (Device.dwFrame > g_ssfxsssext_frame)
 	{
@@ -2597,6 +2620,8 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 				continue;
 			if (L->get_range() <= 1.5f)
 				continue;
+			if (!r5_ssfxsssext_visible(L))
+				continue;
 			//	R4's light::distance is SQUARED, metered from the light's
 			//	registration-sphere centre (light::get_LOD()), and that is
 			//	what both the 800 admission test and SortLights' distance
@@ -2611,9 +2636,13 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 			if (dist_sq >= 800.f)
 				continue;
 			const float dist = Device.vCameraPosition.distance_to(L->get_position());
+			if (dist > L->get_range() * FadeOut)
+				continue;
 			SSSExtCandidate c;
 			c.light = L;
 			c.distance = dist_sq;
+			c.distance_lpos = dist;
+			//	Inside its own range: high priority; in the fade band: low.
 			c.priority = (dist <= L->get_range()) ? 0 : 1;
 			candidates.push_back(c);
 		}
@@ -2643,6 +2672,38 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 				g_ssfxsssext_slot[free_slot] = c.light;
 				g_ssfxsssext_latency[free_slot] = 0;
 				++g_ssfxsssext_admitted;
+			}
+			else if (add && c.priority <= 0)
+			{
+				//	All slots full: a high-priority light takes over the
+				//	low-priority occupant farthest from the camera. Occupants are
+				//	read through this walk's candidate list, never dereferenced:
+				//	a slot's light may have been destroyed since it was assigned,
+				//	and the list is built from the live light set this call. An
+				//	occupant not on the list is already on its way out through the
+				//	removal grace below, so it is not a steal target.
+				int steal_slot = -1;
+				float steal_far = 0.f;
+				for (int slot = 0; slot < 8; slot++)
+				{
+					for (const SSSExtCandidate& occ : candidates)
+					{
+						if (occ.light != g_ssfxsssext_slot[slot])
+							continue;
+						if (occ.priority >= 1 && occ.distance_lpos > steal_far)
+						{
+							steal_far = occ.distance_lpos;
+							steal_slot = slot;
+						}
+						break;
+					}
+				}
+				if (steal_slot >= 0)
+				{
+					g_ssfxsssext_slot[steal_slot] = c.light;
+					g_ssfxsssext_latency[steal_slot] = 0;
+					++g_ssfxsssext_admitted;
+				}
 			}
 		}
 	}
@@ -2698,7 +2759,10 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 			remove = false;
 
 		const float dist = Device.vCameraPosition.distance_to(L->get_position());
-		if (dist > L->get_range() * 2.0f)
+		if (dist > L->get_range() * FadeOut)
+			remove = true;
+		//	R4's last-check visibility gate.
+		if (!r5_ssfxsssext_visible(L))
 			remove = true;
 
 		if (!L->get_active() || remove)
@@ -2730,7 +2794,7 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 			L->registration_sphere(sss_slot_sphere_P, sss_slot_sphere_R);
 			const float dist_sq = Device.vCameraPosition.distance_to_sqr(sss_slot_sphere_P);
 			const float max_atte = 1.f - clampr((dist_sq - 780.f) / -100.f, 0.f, 1.f);
-			const float atte = 1.f - clampr((dist - L->get_range() * 1.9f) / -(L->get_range() / 2.0f), 0.f, 1.f);
+			const float atte = 1.f - clampr((dist - L->get_range() * (FadeOut * 0.95f)) / -(L->get_range() / FadeOut), 0.f, 1.f);
 			lights_arr[slot].set(l_pos.x, l_pos.y, l_pos.z, std::max(max_atte, atte));
 		}
 	}
