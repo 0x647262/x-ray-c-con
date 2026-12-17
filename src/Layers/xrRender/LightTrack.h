@@ -185,6 +185,14 @@ public:
 	//	Out of line: xrGame includes this header without USE_VK, so its view of
 	//	the class lacks the hemi_track/hemi_lights tail. An inline destructor
 	//	would be a second, conflicting definition in one LTCG binary.
+	//
+	//	KNOWN LIMITATION: sizeof(CROS_impl) still differs between xrGame and the
+	//	USE_VK renderer (the USE_VK-only tail). That is safe only while xrGame
+	//	touches fields that precede the tail and never constructs, copies or
+	//	destroys a CROS_impl; keep every new member before the USE_VK block
+	//	unless it is also visible to xrGame. The structural fix is a narrow
+	//	virtual on IRender_ObjectSpecific (e.g. copy_lighting_from) so xrGame
+	//	stops including this header and script_attachment is no longer a friend.
 	virtual ~CROS_impl();
 
 private:
