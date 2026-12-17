@@ -1057,10 +1057,10 @@ public:
 	}
 };
 
-#if !defined(USE_VK)
-//	Stands in for a VK-only command or cvar on other renderers: does nothing and is
-//	never saved, so a user.ltx written by R5 loads silently without the DX build
-//	writing the R5 values back.
+//	Stands in for a command or cvar another renderer owns: does nothing and is
+//	never saved, so a user.ltx written by that renderer loads silently without
+//	this build writing the values back. R1-R4 use it for R5-only entries; R5
+//	uses it for the R4-only ssfx_reflex.
 //	A command R5 never saves (vk_residency, a one-shot action; r5_fsr_native_aa, a
 //	non-persistent dev switch) must not appear in the file either; registering it
 //	here also lets a line left behind by an older R5 session load without an
@@ -1073,7 +1073,6 @@ public:
 	virtual void Status(TStatus& S) { xr_strcpy(S, "off"); }
 	virtual void Save(IWriter*) {}
 };
-#endif
 
 #if defined(USE_VK)
 //	Manual residency demotion/promotion, plus the automatic controller's status
@@ -2438,6 +2437,12 @@ void xrRender_initconsole()
     CMD3(CCC_Token, "ssfx_upscaler", &ps_r_upscaler_token, upscaler_token);
     CMD4(CCC_Float, "ssfx_upscaler_sharp", &ps_ssfx_upscaler_sharp, 0.0f, 2.0f);
     CMD4(CCC_Integer, "ssfx_upscaler_automipmap", &ps_ssfx_upscaler_automipmap, 0, 1);
+#endif
+
+#if defined(USE_VK)
+    //	NVIDIA Reflex is an R4 (Streamline) feature; R5 has no consumer. Inert so a
+    //	user.ltx shared with R4 loads without "Unknown command".
+    CMD1(CCC_VkOnlyInert, "ssfx_reflex");
 #endif
 
     CMD4(CCC_Vector4, "ssfx_floravariation", &ps_ssfx_floravariation, Fvector4().set(0, 0, 0, 0), Fvector4().set(10, 1, 10, 1));
