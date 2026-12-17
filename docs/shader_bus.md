@@ -169,8 +169,8 @@ Do not test the token against `0`, which is truthy in Lua.
 | `shader_bus.set_object(token, obj, x, y, z, w)` | `true` if the token is valid, the lane id starts `obj_`, `obj` is a game object, a `ScriptAttachment` or a particles object and all four values are finite. Draws of that object read the value from the next frame on, until `clear_object` or the object goes away. The first refusal on each lane logs a line |
 | `shader_bus.clear_object(token, obj)` | `true` under the same token, lane and object rule. Draws of that object read the lane's value again from the next frame on |
 | `shader_bus.set_texture(token, name)` | `true` if the token is valid and `name` is a texture or render target name of at most 255 characters other than a `$user$bus_` alias. From the next frame on, or the same frame on a late lane, `$user$bus_<id>` shows it; `""` empties it. A texture not yet loaded loads that frame. A name with no file behind it still returns `true`, and the engine logs `! Can't find texture` and shows its missing texture placeholder. A target or history lane refuses. The first refusal on each lane logs a line |
-| `shader_bus.set_readback(token, source, x, y, w, h, reduce)` | `true` if the token is valid and the lane is not shared, `source` is `light`, `scene`, `backbuffer`, a render target id or its `<id>_prev`, `x` and `y` are from `0` to `1`, `w` and `h` are whole numbers from `1` to `32` and `reduce` is `none`, `mean`, `min` or `max`. Arms a readback of the `w` by `h` block centred at `x, y` from the next frame on. `""` as `source` disarms the lane and checks only that `w` and `h` are whole numbers. A 17th armed lane and a renderer other than DX11 refuse. The first refusal on each lane logs a line. See Readback |
-| `shader_bus.set_buffer(token, rows)` | `true` if the token is valid, the lane is not shared and `rows` is a whole number from `1` to `65536` that keeps every buffer lane together within 16 MiB, `engine_mask_objects` not counted. Makes the lane a buffer of `rows` rows from the next frame on. The size only grows: a call at or below the current size returns `true` and changes nothing, and new rows read `0`. A renderer other than DX10 and DX11 refuses. The first refusal on each lane logs a line. See Buffer lanes |
+| `shader_bus.set_readback(token, source, x, y, w, h, reduce)` | `true` if the token is valid and the lane is not shared, `source` is `light`, `scene`, `backbuffer`, a render target id or its `<id>_prev`, `x` and `y` are from `0` to `1`, `w` and `h` are whole numbers from `1` to `32` and `reduce` is `none`, `mean`, `min` or `max`. Arms a readback of the `w` by `h` block centred at `x, y` from the next frame on. `""` as `source` disarms the lane and checks only that `w` and `h` are whole numbers. A 17th armed lane and a renderer with no readbacks (DX10, DX9) refuse. The first refusal on each lane logs a line. See Readback |
+| `shader_bus.set_buffer(token, rows)` | `true` if the token is valid, the lane is not shared and `rows` is a whole number from `1` to `65536` that keeps every buffer lane together within 16 MiB, `engine_mask_objects` not counted. Makes the lane a buffer of `rows` rows from the next frame on. The size only grows: a call at or below the current size returns `true` and changes nothing, and new rows read `0`. DX9, and Vulkan on a device without the texel buffer formats, refuse. The first refusal on each lane logs a line. See Buffer lanes |
 | `shader_bus.set_late(token, on)` | `true` if the token is valid and the lane is not shared. From the next frame on, `true` copies the lane again after the frame callbacks, so a write from those callbacks reaches the same frame's draws, and `false` stops it. The first refusal on each lane logs a line. See Late lanes |
 | `shader_bus.register_target(id, owner, description, spec)` | a token, or `nil` with a log line for a bad spec field, an id over 27 characters or one the engine reserves (`heat`, `scene`, `albedo` and `light` among them), an id another `owner` or another kind of lane holds, a renderer without targets, 16 live targets or targets that would pass 1024 MB. See Render targets and passes |
 | `shader_bus.register_pass(id, owner, description, spec)` | a token, or `nil` with a log line for a bad spec field, an id the engine reserves or another `owner` or kind of lane holds, a renderer without passes, a `cs` pass on a renderer without compute, or 32 live passes. See Render targets and passes |
@@ -199,10 +199,10 @@ Do not test the token against `0`, which is truthy in Lua.
 | `shader_bus.list()` | rows for the registered lanes, then the twelve legacy lanes |
 | `shader_bus.list(true)` | the same, plus a row for every lane a shader declared that nobody registered |
 | `shader_bus.values()` | a table from lane id to an array of four numbers `{ x, y, z, w }` by position, uint bits on a uint lane, the bound value of every lane a script registered or a shader declared, as `get` and `get_uint` give it by the lane's kind, read under one lock. The twelve legacy lanes are not in it |
-| `shader_bus.gpu_lanes()` | `true` on a renderer with readbacks and `cs` passes, DX11 only |
+| `shader_bus.gpu_lanes()` | `true` on a renderer with readbacks and `cs` passes, DX11 and Vulkan (R5) |
 | `shader_bus.pass_slots()` | the texture slots a pass shader has and the most `inputs` a pass takes, read from the renderer's texture caches, `0` on DX9. An exe before it has no such function |
-| `shader_bus.targets()` | `true` on a renderer with render targets and passes, DX10 and DX11 |
-| `shader_bus.masks()` | `true` when mask tags can reach the mask target, DX10 and DX11 on a device created with MSAA off. See Masks |
+| `shader_bus.targets()` | `true` on a renderer with render targets and passes, DX10, DX11 and Vulkan (R5) |
+| `shader_bus.masks()` | `true` when mask tags can reach the mask target, DX10 and DX11 on a device created with MSAA off, and Vulkan (R5, which has no MSAA) on a device that can blend into `R32_SFLOAT`. See Masks |
 | `shader_bus.version()` | `8` |
 
 Each `list` row has `id`, `owner`, `description`, `state` (`registered`, `declared` or
@@ -257,10 +257,10 @@ game exits. Read them in a shader like any lane.
 |---|---|
 | `engine_sun_los` | `x` is `1` when nothing blocks a ray of 500 m from the camera toward the sun, else `0` |
 | `engine_sky_open` | `x` is how open the sky is over the view entity, from `0` to `1`, the value `level.rain_hemi()` returns |
-| `engine_hud_mask` | `x` is `1` while the mask target holds this frame's HUD bits, else `0`. Reading it makes the engine draw the HUD bits, on DX10 and DX11 only (see Masks) |
-| `engine_mask_objects` | a buffer lane, on DX10 and DX11. Row 0 `x` is how many objects hold a live mask bit, and rows 1 to `x` hold one object each, `x, y, z` its position and `w` its live mask bits as a whole number. Declare it as `Buffer<float4>`, see Masks |
-| `engine_mask_ids` | `x` is `1` while the id target holds this frame's object ids, else `0`. The id target exists while a compiled pass samples `bus_engine_object_id`, on DX10 and DX11 only (see Object ids). The engine writes it only while a shader declares it, so `shader_bus.get` and the monitor read `0` until one does |
-| `engine_mask_particles` | `x` is `1` while the particle target holds this frame's particle tags, else `0`. The particle target exists while a compiled pass samples `bus_engine_particle_mask`, on DX10 and DX11 only (see Particle tags). The engine registers the lane when a shader first declares it, so a boot with no reader lists nothing |
+| `engine_hud_mask` | `x` is `1` while the mask target holds this frame's HUD bits, else `0`. Reading it makes the engine draw the HUD bits, on DX10, DX11 and Vulkan (R5) only (see Masks) |
+| `engine_mask_objects` | a buffer lane, on DX10, DX11 and Vulkan (R5). Row 0 `x` is how many objects hold a live mask bit, and rows 1 to `x` hold one object each, `x, y, z` its position and `w` its live mask bits as a whole number. Declare it as `Buffer<float4>`, see Masks |
+| `engine_mask_ids` | `x` is `1` while the id target holds this frame's object ids, else `0`. The id target exists while a compiled pass samples `bus_engine_object_id`, on DX10, DX11 and Vulkan (R5) only (see Object ids). The engine writes it only while a shader declares it, so `shader_bus.get` and the monitor read `0` until one does |
+| `engine_mask_particles` | `x` is `1` while the particle target holds this frame's particle tags, else `0`. The particle target exists while a compiled pass samples `bus_engine_particle_mask`, on DX10, DX11 and Vulkan (R5) only (see Particle tags). The engine registers the lane when a shader first declares it, so a boot with no reader lists nothing |
 
 ```hlsl
 uniform float4 bus_engine_sun_los;
@@ -416,7 +416,7 @@ particle shaders can declare `uniform float4 bus_obj_<id>;` and read the effect'
 
 ### Masks
 
-From version `8` on DX10 and DX11, the engine can draw a mask that tells a shader what drew each
+From version `8` on DX10, DX11 and Vulkan (R5), the engine can draw a mask that tells a shader what drew each
 pixel: the player's hands, weapon and other HUD parts by category, and the objects a mod tagged
 with a mask bit. A shader reads the mask as a texture, and a script tags objects through a mask
 lane.
@@ -522,7 +522,7 @@ bit from the lane and tests it against the mask.
 
 | call | returns |
 |---|---|
-| `shader_bus.register_mask(id, owner, description)` | a token, or `nil` with a log line, never a fatal. It takes the lowest free bit from 10 to 23 and writes `1 << bit` to the lane as a uint, so `uint bus_<id>` reads the bit in `x`. The same id and `owner` get the same token and bit back while the bit is held. It refuses a bad id, `owner` or description as `register` does, an `engine_`, `cvar_` or `obj_` id, a shared lane, an id another `owner` holds or the same `owner` holds as another kind of lane, a full bus, a renderer other than DX10 and DX11, and a new bit while all 14 are held |
+| `shader_bus.register_mask(id, owner, description)` | a token, or `nil` with a log line, never a fatal. It takes the lowest free bit from 10 to 23 and writes `1 << bit` to the lane as a uint, so `uint bus_<id>` reads the bit in `x`. The same id and `owner` get the same token and bit back while the bit is held. It refuses a bad id, `owner` or description as `register` does, an `engine_`, `cvar_` or `obj_` id, a shared lane, an id another `owner` holds or the same `owner` holds as another kind of lane, a full bus, a renderer without masks, and a new bit while all 14 are held |
 | `shader_bus.set_mask(token, obj, on)` | `true` if the token holds a live bit and `obj` is a game object, a `ScriptAttachment` or a particles object. From the next frame on, `true` sets the token's bit on `obj` and `false` clears it. `nil`, a released token or the token of a lane that is not a mask returns `false`, and the first refusal on each lane logs a line |
 | `shader_bus.set_mask_layer(token, on)` | `true` if the token holds a live bit. From the next frame on `true` puts its bit on the mask layer and `false` takes it off. A released token returns `false`, and the first refusal on each lane logs a line. A bit released and handed out again starts off the layer |
 | `shader_bus.set_mask_forward(token, on)` | `true` if the token holds a live bit. From the next frame on `true` lets its bit reach the forward and sorted mesh draws of tagged objects in the coverage targets and `false` stops it (see Forward meshes). The token of a lane that is not a mask and a released token return `false`, and the first refusal on each lane logs a line. A bit released and handed out again starts closed |
@@ -599,7 +599,7 @@ scripts make.
 
 #### Object ids
 
-From version `8` on DX10 and DX11, `Texture2D<float> bus_engine_object_id` tells a shader which
+From version `8` on DX10, DX11 and Vulkan (R5), `Texture2D<float> bus_engine_object_id` tells a shader which
 game object drew a tagged pixel. Where the mask holds the tag of a world draw of a game object, it
 holds that object's `id() + 1` as (`id` + 1) × 2^-24, and elsewhere `0`. `bus_mask.h` declares it
 and decodes a pixel with `bus_mask_object_id`:
@@ -639,7 +639,7 @@ The rows belong to the mod, which clears an object's row when the object goes.
 
 #### Particle tags
 
-From version `8` on DX10 and DX11, `Texture2D<float> bus_engine_particle_mask` holds the tags of
+From version `8` on DX10, DX11 and Vulkan (R5), `Texture2D<float> bus_engine_particle_mask` holds the tags of
 tagged world particles as tag × 2^-24, `0` where none drew. `bus_mask.h` declares it and decodes a
 pixel with `bus_mask_particle_bits`:
 
@@ -658,7 +658,7 @@ no id and no layer.
 
 #### Mask layer
 
-From version `8` on DX10 and DX11, `Texture2D<float> bus_engine_mask_layer` shows tagged objects
+From version `8` on DX10, DX11 and Vulkan (R5), `Texture2D<float> bus_engine_mask_layer` shows tagged objects
 through walls. The world draws of a bit on the layer draw again with no depth test, and each pixel
 holds their layer bits as bits × 2^-24, `0` where none drew. `bus_mask.h` declares it and decodes a
 pixel with `bus_mask_layer_bits`:
@@ -685,7 +685,7 @@ particles object with a bit on the layer stays out of the frame when occlusion h
 
 #### Forward meshes
 
-From version `8` on DX10 and DX11, `shader_bus.set_mask_forward(token, true)` opens a mask to the
+From version `8` on DX10, DX11 and Vulkan (R5), `shader_bus.set_mask_forward(token, true)` opens a mask to the
 forward and sorted mesh draws of the objects that hold its bit, such as glass, cloaks and glowing
 parts, which otherwise draw no tag. The opt-in is per mask, and tagged particles draw their tags
 with or without it. Each element draws with its own depth test and the depth write off, so among
@@ -714,7 +714,7 @@ nothing and the hidden walk does not run.
 
 #### Hidden objects
 
-From version `8` on DX10 and DX11, `shader_bus.set_mask_hidden(token, true)` lets a mask reach
+From version `8` on DX10, DX11 and Vulkan (R5), `shader_bus.set_mask_hidden(token, true)` lets a mask reach
 tagged objects the game does not draw, such as an item or a creature a script hid. After the
 main gather each frame the renderer walks the objects holding a hidden bit and draws into the
 coverage targets the ones it drew nowhere this frame:
@@ -736,7 +736,7 @@ A mask says which objects a mod tagged. To give each object its own data, a mod 
 lane that holds the object's slot with a buffer lane that holds the slot's rows. The mod owns the
 slots, and the bus never tells a script that an object went away, so the mod frees its slots
 itself. Slot 0 stays unused, since a draw of an object with no value reads the lane's own value,
-which is `0`. Buffer lanes need DX10 or DX11.
+which is `0`. Buffer lanes need DX10, DX11 or Vulkan (R5).
 
 ```lua
 local slot_lane, rows_lane = nil, nil
@@ -893,7 +893,7 @@ The `readback` key of a `list` row says where the lane stands:
 Limits:
 - 16 armed lanes, at most 32 texels a side, and at most 3 copies in flight per lane. A lane whose
   copies are all still in flight skips the copy that frame.
-- DX11 only. Every other renderer refuses `set_readback` and `set_readback_rows`.
+- DX11 and Vulkan (R5). Every other renderer refuses `set_readback` and `set_readback_rows`.
 - A level load and a device reset drop every result. Frames that skip Present, such as second
   viewport frames, capture nothing.
 - The block reads whatever the frame drew there, the player's hands and weapon included.
@@ -920,7 +920,7 @@ Limits:
   never adds to it.
 - The size only grows. `set_buffer` with fewer rows than the lane has returns `true` and keeps the
   size.
-- DX10 and DX11. The DX9 renderers refuse `set_buffer`. Only DX11 runs a `cs` pass that writes one.
+- DX10, DX11 and Vulkan (R5). The DX9 renderers refuse `set_buffer`. Only DX11 and Vulkan run a `cs` pass that writes one.
 - The buffer keeps its rows over a level change and a device reset.
 - A frame on which the lane changed uploads the whole buffer once.
 - An older exe has no `set_buffer`, so check `shader_bus.set_buffer ~= nil` before calling it.
@@ -1062,9 +1062,9 @@ under the crosshair only where `get_object` exists, and the writers of a shared 
 
 ## Render targets and passes
 
-From version `8` on DX10 and DX11, a script can register its own render targets and full screen
+From version `8` on DX10, DX11 and Vulkan (R5), a script can register its own render targets and full screen
 passes. A target is a texture a shader reads as `Texture2D bus_<id>`, with an optional copy of
-its last frame. A pass is a pixel shader, or on DX11 a compute shader, that the engine runs at
+its last frame. A pass is a pixel shader, or on DX11 and Vulkan a compute shader, that the engine runs at
 one point of the frame into targets or into the scene. Targets and passes are lanes of their
 `owner`, so `list()` shows them and the same id rules apply.
 
@@ -1335,11 +1335,11 @@ below.
 |---|---|
 | DX11 | everything above |
 | DX10 | targets, history, pixel passes and buffer lanes a shader reads. A `cs` pass and `set_readback` are refused |
-| Vulkan (R5) | constant, object and texture lanes, targets, history, mips and pixel passes into the owner's targets, with `s_image` at `scene` and `post`, and a `post` pass that writes `"scene"`. A pass that writes `"albedo"`, `"light"` or `"heat"`, or `"scene"` at another stage, a `cs` pass, `set_readback`, `set_buffer`, `Buffer<T>` lanes and masks are refused |
+| Vulkan (R5) | constant, object and texture lanes, targets, history and mips, pixel passes into the owner's targets or, as the only output, into `"albedo"` at `gbuffer`, `"light"` at `lighting`, `"heat"` or `"scene"` at `scene` and `"scene"` at `post`, with `s_image` at `scene` and `post`. `cs` passes into targets or into one buffer lane, with `grid` and `indirect`. Buffer lanes (`set_buffer`, `Buffer<T>`), `set_readback` and `set_readback_rows` (asynchronous, the render thread never waits on a copy), and masks. Masks and buffer lanes depend on the device: masks need blending into `R32_SFLOAT`, buffer lanes need texel buffers on `R32G32B32A32_SFLOAT` and `R32G32B32A32_UINT`, and a `cs` pass that writes a buffer lane needs storage texel buffers with atomics on `R32_UINT`, else it fails with a status reason. A `cs` pass cannot write `"scene"`, `"albedo"`, `"light"` or `"heat"`, and a writer of one of those cannot repeat or read its own target. Readbacks capture nothing on second viewport frames. R5 has no MSAA |
 | DX9 | `register_target` and `register_pass` return `nil` with one `!` line |
 
-A script can ask before it registers. `gpu_lanes()` is `true` on DX11, `targets()` on DX10, DX11
-and Vulkan, and `masks()` on DX10 and DX11 under the conditions in Masks. `pass_slots()` gives how
+A script can ask before it registers. `gpu_lanes()` is `true` on DX11 and Vulkan, `targets()` on
+DX10, DX11 and Vulkan, and `masks()` on DX10, DX11 and Vulkan under the conditions in Masks. `pass_slots()` gives how
 many textures a pass shader can bind, so a script can pick a shader that fits.
 
 ---
