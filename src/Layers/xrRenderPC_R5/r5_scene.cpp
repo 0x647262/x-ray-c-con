@@ -4405,7 +4405,11 @@ void CRender::Render()
 			//	on (BloomActive); without the bloom set they drew onto the
 			//	swapchain / final-frame target and rt_scene still holds the
 			//	pre-water composite that the first copy already captured.
-			if (RImplementation.o.ssfx_glass && Target->BloomActive())
+			//	Skipped when m_forward is empty: its glass and transparent-HUD
+			//	elements are the only readers before the next writer (the 3DSS
+			//	reticle phase and the late SSFX passes refresh or overwrite the
+			//	target themselves), so a frame without them has no consumer.
+			if (RImplementation.o.ssfx_glass && Target->BloomActive() && !m_forward.empty())
 				Target->ssfx_generic_temp_update();
 			Target->phase_forward_begin(TRUE);
 
