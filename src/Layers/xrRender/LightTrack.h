@@ -17,7 +17,7 @@ const int lt_hemisamples = 26;
 
 //	Only ever held as a pointer here, so a forward declaration is enough. R1/R2/
 //	R4 get the definition from their stdafx anyway; R5 must NOT - xrRender/light.h
-//	compiles a different class under RENDER==R_R5 (no attenuation/falloff, and
+//	compiles a different class under USE_VK (no attenuation/falloff, and
 //	CDSGraphManager left incomplete), and R5 has no `light` instances at all: its
 //	lights are CLight_R5 (r5.h), which is an IRender_Light with no `light` behind
 //	it. See CROS_impl::prepare_lights for what that costs.
@@ -29,7 +29,7 @@ class light;
 //	in a renderer-specific type just to hold a pointer to it. Only ever held
 //	as a pointer in the R5-only members below; full definition is visible in
 //	LightTrack.cpp on R5 through r5_stubs.h's transitive include of r5.h.
-#if RENDER==R_R5
+#if defined(USE_VK)
 struct SHemiLight;
 #endif
 
@@ -71,7 +71,7 @@ public:
 	//	R5's hemi set is the only user. Same field shapes as Item/Light,
 	//	same per-light state (frame_touched, the ray-test cache, the
 	//	lt_inc/lt_dec test, the .9/.1-smoothed energy).
-#if RENDER==R_R5
+#if defined(USE_VK)
 	struct HemiItem
 	{
 		u32 frame_touched;
@@ -98,10 +98,6 @@ public:
 	//
 	xr_vector<Item> track; // everything what touches
 	xr_vector<Light> lights; //
-#if RENDER==R_R5
-	xr_vector<HemiItem> hemi_track; // LIGHT-07: track's SHemiLight-typed twin
-	xr_vector<HemiLight> hemi_lights; // LIGHT-07: lights' SHemiLight-typed twin
-#endif
 
 	bool result [lt_hemisamples];
 	collide::ray_cache cache [lt_hemisamples];
@@ -132,6 +128,15 @@ private:
 	s32 ticks_to_update;
 	s32 sky_rays_uptodate;
 #endif	// RENDER!=R_R1
+
+#if defined(USE_VK)
+	//	LIGHT-07: track/lights' SHemiLight-typed twins. Kept behind every member
+	//	above because xrGame (script_attachment, built without USE_VK) reaches
+	//	into the hemi/sun fields by offset; anything renderer-specific placed
+	//	before them would shift those fields for that translation unit.
+	xr_vector<HemiItem> hemi_track;
+	xr_vector<HemiLight> hemi_lights;
+#endif
 public:
 	virtual void force_mode(u32 mode) { MODE = mode; };
 
@@ -145,7 +150,7 @@ public:
 	virtual float* get_luminocity_hemi_cube() { return hemi_cube_smooth; }
 
 	void add(light* L);
-#if RENDER==R_R5
+#if defined(USE_VK)
 	void add_hemi(const SHemiLight* L); // LIGHT-07: add()'s SHemiLight-typed twin
 #endif
 	void update(IRenderable* O);

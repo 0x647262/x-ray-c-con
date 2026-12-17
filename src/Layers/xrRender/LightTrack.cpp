@@ -78,7 +78,7 @@ void CROS_impl::add(light* source)
 	L.energy = 0.f;
 }
 
-#if RENDER==R_R5
+#if defined(USE_VK)
 //	add()'s SHemiLight-typed twin (LIGHT-07). Identical shape - keyed on the
 //	record's own address, which is stable for the level's lifetime (v_hemi,
 //	r5.h, is filled once at load and never reallocated mid-level: the only
@@ -265,9 +265,9 @@ void CROS_impl::update(IRenderable* O)
 		//	R5 (LIGHT-07): `lights` (light*-typed) is still always empty here -
 		//	prepare_lights' R5 arm now populates `hemi_lights` (SHemiLight*-typed)
 		//	instead, restoring the static-hemi bounce without ever typing this
-		//	loop to `light*`, which under RENDER==R_R5 xrRender/light.h declares
+		//	loop to `light*`, which under USE_VK xrRender/light.h declares
 		//	with no attenuation0/1/2 or falloff at all.
-#if RENDER==R_R5
+#if defined(USE_VK)
 		for (u32 lit = 0; lit < hemi_lights.size(); lit++)
 		{
 			const SHemiLight* L = hemi_lights[lit].source;
@@ -326,7 +326,7 @@ void CROS_impl::update(IRenderable* O)
 			lacc.y += lights[lit].color.g * a;
 			lacc.z += lights[lit].color.b * a;
 		}
-#endif	//	RENDER==R_R5
+#endif	//	defined(USE_VK)
 #if RENDER!=R_R1
 		const float minHemiValue = 1 / 255.f;
 
@@ -446,7 +446,7 @@ void CROS_impl::update_smooth(IRenderable* O)
 
 void CROS_impl::calc_sun_value(Fvector& position, CObject* _object)
 {
-#if RENDER==R_R5
+#if defined(USE_VK)
 	//	R5 has no CLight_DB, so there is no `sun_adapted` light to read a
 	//	direction off. xrRenderPC_R5/r5.cpp:CRender::GetSunDirection recomputes
 	//	exactly what xrRender/Light_DB.cpp:CLight_DB::Update writes into that
@@ -528,7 +528,7 @@ void CROS_impl::calc_sky_hemi_value(Fvector& position, CObject* _object)
 
 void CROS_impl::prepare_lights(Fvector& position, IRenderable* O)
 {
-#if RENDER==R_R5
+#if defined(USE_VK)
 	//	LIGHT-07 (docs/r5/light07-hemi-contract.md, option (b)). Every line in
 	//	the #else arm below needs a real `light` (xrRender/light.h): the
 	//	spatial query casts `spatial->dcast_Light()` straight to `light*`, then
@@ -718,5 +718,5 @@ void CROS_impl::prepare_lights(Fvector& position, IRenderable* O)
 		// Sort lights by importance - important for R1-shadows
 		std::sort(lights.begin(), lights.end(), [](const CROS_impl::Light & L1, const CROS_impl::Light & L2) { return L1.energy > L2.energy; });
 	}
-#endif	//	RENDER==R_R5
+#endif	//	defined(USE_VK)
 }

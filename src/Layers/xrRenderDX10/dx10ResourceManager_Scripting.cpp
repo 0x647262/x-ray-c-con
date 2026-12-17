@@ -575,7 +575,7 @@ Shader* CResourceManager::_lua_Create(LPCSTR d_shader, LPCSTR s_textures)
 //	R5 needs this flag for the same reason R4 does: it is the only marker that
 //	tells the renderer a visual is water and belongs in a forward pass rather
 //	than the G-buffer.
-#if RENDER == R_R4 || RENDER == R_R5
+#if RENDER == R_R4 || defined(USE_VK)
 			// Water Flag
 			if (S.E[0]->flags.bDistort)
 			{

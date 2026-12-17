@@ -23,7 +23,7 @@
 
 //	RenderDebug.cpp is linked into R3, R4 and R5, but only the R4 and R5
 //	console tables register r__debug_verbose (see the matching guard below).
-#if RENDER == R_R4 || RENDER == R_R5
+#if RENDER == R_R4 || defined(USE_VK)
 #include "RenderDebug.h"
 #endif
 
@@ -2309,7 +2309,7 @@ void xrRender_initconsole()
 	CMD2(CCC_VkOnlyInert, "vk_stats", true);
 	CMD2(CCC_VkOnlyInert, "vk_residency", false);
 #endif
-#if RENDER == R_R4 || RENDER == R_R5
+#if RENDER == R_R4 || defined(USE_VK)
 	//	Extra-heavy -dxdebug probes (RenderDebug::VerboseEnabled); never persisted.
 	CMD4(CCC_IntegerNoSave, "r__debug_verbose", &r__debug_verbose, 0, 1);
 #endif
