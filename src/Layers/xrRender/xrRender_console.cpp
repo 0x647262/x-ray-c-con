@@ -1143,22 +1143,12 @@ public:
 //	itself is dead here, so an R5 consumer would add behavior neither
 //	generation has - the opposite of parity. This control has
 //	nothing to reject: R4 keeps accepting the write silently, so R5 does
-//	too, byte-identical - only a one-time log is added, so a user who types
-//	r2_sun_far learns it is a no-op on every renderer generation instead of
-//	assuming it is an R5-only gap.
+//	too, byte-identical and silent (it runs on every user.ltx load, so it
+//	must not log). Info() states that it is a no-op on every renderer.
 class CCC_SunFar_Inert : public CCC_Float
 {
 public:
 	CCC_SunFar_Inert(LPCSTR N, float* V) : CCC_Float(N, V, 51.f, 180.f) {};
-
-	virtual void Execute(LPCSTR args)
-	{
-		CCC_Float::Execute(args);
-		Msg("! r2_sun_far has no live consumer on any renderer generation "
-		    "(R4's nv-DBT early-z hint that reads it is dead/commented code, "
-		    "R2/R3/R4 all compute and discard the value) - accepted for "
-		    "save/replay parity, no visual effect on R5 either");
-	}
 
 	virtual void Info(TInfo& I)
 	{
