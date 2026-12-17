@@ -2051,7 +2051,7 @@ void CRenderTarget::phase_ssfx_ssr()
 	r5_set_pass(g_ssfxssr_build_state, g_ssfxssr_build_ps, "r5_ssfx_ssr", &g_ssfxssr_build_table,
 	            g_ssfxssr_build_tex);
 	RCache.set_ViewportSizeOverride(scale_X, scale_Y);
-	RCache.set_c("ssr_setup", 1.f, ps_ssfx_ssr.y, ps_ssfx_ssr.z, ps_ssfx_ssr.w);
+	RCache.set_c("ssr_setup", ps_ssfx_ssr);
 	RCache.set_c("m_current", Device.mProject);
 	{
 		//	R4's Matrix_previous.mul(m_saved_viewproj, Device.mInvView) -
@@ -2097,15 +2097,16 @@ void CRenderTarget::phase_ssfx_ssr()
 	//	build's reduced viewport and carry its pre-divided coordinate range: this
 	//	body samples the build's output with a RAW coordinate and no compensating
 	//	scale, so the range has to arrive from the vertex data, exactly as R4
-	//	supplies it. blur_params.zw is the unscaled buffer size on both phases.
+	//	supplies it. blur_params.zw is the reduced extent on phase 1 and the
+	//	full buffer size on phase 2, as R4 uploads them.
 	RCache.set_VS(g_ssfxssr_blur_vs);
 	r5_set_single_RT(rt_ssfx_temp->pRT, nullptr);
 	//	Both blurs hold the build's reduced viewport: whole-target only at scale 1.
 	r5_open_overwrite(rt_ssfx_temp, "ssfx_ssr blur 1", ScaleFactor == 1.0f);
 	r5_set_pass(g_ssfxssr_blur_state, g_ssfxssr_blur_ps, "r5_ssfx_ssr_blur", &g_ssfxssr_blur_table,
 	            g_ssfxssr_blur_tex_from_ssfx);
-	RCache.set_c("blur_params", 1.f, 0.f, float(Device.dwWidth), float(Device.dwHeight));
-	RCache.set_c("ssr_setup", 1.f, ps_ssfx_ssr.y, ps_ssfx_ssr.z, ps_ssfx_ssr.w);
+	RCache.set_c("blur_params", 1.f, 0.f, scale_X, scale_Y);
+	RCache.set_c("ssr_setup", ps_ssfx_ssr);
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f / ScaleFactor, 1.f / ScaleFactor), color_rgba(0, 0, 0, 255));
 
@@ -2114,7 +2115,7 @@ void CRenderTarget::phase_ssfx_ssr()
 	r5_set_pass(g_ssfxssr_blur_state, g_ssfxssr_blur_ps, "r5_ssfx_ssr_blur", &g_ssfxssr_blur_table,
 	            g_ssfxssr_blur_tex_from_temp);
 	RCache.set_c("blur_params", 0.f, 1.f, float(Device.dwWidth), float(Device.dwHeight));
-	RCache.set_c("ssr_setup", 1.f, ps_ssfx_ssr.y, ps_ssfx_ssr.z, ps_ssfx_ssr.w);
+	RCache.set_c("ssr_setup", ps_ssfx_ssr);
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f / ScaleFactor, 1.f / ScaleFactor), color_rgba(0, 0, 0, 255));
 
@@ -2128,7 +2129,7 @@ void CRenderTarget::phase_ssfx_ssr()
 	RenderScopeVK.ClearNextOpen("ssfx_ssr combine", 0.f);
 	r5_set_pass(g_ssfxssr_combine_state, g_ssfxssr_combine_ps, "r5_ssfx_ssr_combine", &g_ssfxssr_combine_table,
 	            g_ssfxssr_combine_tex);
-	RCache.set_c("ssr_setup", 1.f, ps_ssfx_ssr.y, ps_ssfx_ssr.z, ps_ssfx_ssr.w);
+	RCache.set_c("ssr_setup", ps_ssfx_ssr);
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
 }
