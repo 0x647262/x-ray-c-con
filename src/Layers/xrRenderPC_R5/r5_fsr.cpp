@@ -37,10 +37,12 @@ struct FsrState
 
 	ffxContext ctx = nullptr;
 	unsigned ctx_w = 0, ctx_h = 0;
+	bool ctx_hdr = false;   //	the colour encoding the context was created for (see create_context)
 	bool ctx_fresh = false; //	the next dispatch must carry reset: history of a new context is empty
 
-	//	One failed creation per (w,h) is logged and latched; a different size retries.
+	//	One failed creation per (w,h,hdr) is logged and latched; a different key retries.
 	unsigned fail_w = 0, fail_h = 0;
+	bool fail_hdr = false;
 
 	int dispatch_failures = 0;
 	bool disabled = false;
@@ -59,6 +61,12 @@ void ffx_message(uint32_t type, const wchar_t* message)
 	buf[sizeof(buf) - 1] = 0;
 	VkLog(ELogCategory::Pipeline, FFX_API_MESSAGE_TYPE_ERROR == type ? ELogSeverity::Error : ELogSeverity::Warning,
 	    EVkLogVisibility::MainAndDedicated, "FSR native AA: runtime: %s", buf);
+}
+
+//	With o.dx11_hdr10 the scene chain is the unclamped extended-gamma FP16 one (r5_rendertarget.cpp, fmt_hdr_f16).
+bool scene_is_hdr()
+{
+	return 0 != RImplementation.o.dx11_hdr10;
 }
 
 const char* rc_name(ffxReturnCode_t rc)
@@ -220,10 +228,11 @@ void destroy_context()
 		g.ctx = nullptr;
 	}
 	g.ctx_w = g.ctx_h = 0;
+	g.ctx_hdr = false;
 	g.ctx_fresh = false;
 }
 
-bool create_context(unsigned w, unsigned h)
+bool create_context(unsigned w, unsigned h, bool hdr)
 {
 	VkDeviceContext dc = device_context();
 	std::vector<Provider> providers;
@@ -238,9 +247,12 @@ bool create_context(unsigned w, unsigned h)
 
 	ffxCreateContextDescUpscale cd{};
 	cd.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
-	//	Auto exposure: no exposure resource is fed. Non-linear colour: see r5_fsr.h. No HDR flag, no inverted
-	//	or infinite depth, no jitter cancellation, render-resolution motion vectors (all default).
+	//	Auto exposure: no exposure resource is fed. Non-linear colour: see r5_fsr.h. HDR only for the FP16
+	//	extended-gamma scene (o.dx11_hdr10). No inverted or infinite depth, no jitter cancellation,
+	//	render-resolution motion vectors (all default).
 	cd.flags = FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
+	if (hdr)
+		cd.flags |= FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE;
 	if (GetEnvironmentVariableA("R5_FSR_DEBUG", nullptr, 0) > 0)
 		cd.flags |= FFX_UPSCALE_ENABLE_DEBUG_CHECKING;
 	cd.maxRenderSize = {w, h};
@@ -305,6 +317,7 @@ bool create_context(unsigned w, unsigned h)
 			g.ctx = ctx;
 			g.ctx_w = w;
 			g.ctx_h = h;
+			g.ctx_hdr = hdr;
 			g.ctx_fresh = true;
 
 			ffxQueryGetProviderVersion pv{};
@@ -339,21 +352,23 @@ bool create_context(unsigned w, unsigned h)
 	return false;
 }
 
-//	True when a context for exactly (w,h) exists afterwards. A size change destroys the old one first.
-bool ensure_context(unsigned w, unsigned h)
+//	True when a context for exactly (w,h,hdr) exists afterwards. A size or encoding change destroys the old one first.
+bool ensure_context(unsigned w, unsigned h, bool hdr)
 {
-	if (g.ctx && g.ctx_w == w && g.ctx_h == h)
+	if (g.ctx && g.ctx_w == w && g.ctx_h == h && g.ctx_hdr == hdr)
 		return true;
-	if (w == g.fail_w && h == g.fail_h && w != 0)
-		return false; //	already failed (and logged) for this size
+	if (w == g.fail_w && h == g.fail_h && hdr == g.fail_hdr && w != 0)
+		return false; //	already failed (and logged) for this key
 	destroy_context();
-	if (create_context(w, h))
+	if (create_context(w, h, hdr))
 	{
 		g.fail_w = g.fail_h = 0;
+		g.fail_hdr = false;
 		return true;
 	}
 	g.fail_w = w;
 	g.fail_h = h;
+	g.fail_hdr = hdr;
 	return false;
 }
 
@@ -388,7 +403,7 @@ bool r5_fsr_available()
 		return false;
 	if (VK_NULL_HANDLE == HWVK.device || VK_NULL_HANDLE == HWVK.physical_device)
 		return false;
-	return ensure_context(Device.dwWidth, Device.dwHeight);
+	return ensure_context(Device.dwWidth, Device.dwHeight, scene_is_hdr());
 }
 
 bool r5_fsr_dispatch(const R5FsrFrame& f)
@@ -414,7 +429,7 @@ bool r5_fsr_dispatch(const R5FsrFrame& f)
 		return false;
 	}
 
-	if (!ensure_context(f.width, f.height))
+	if (!ensure_context(f.width, f.height, scene_is_hdr()))
 		return false;
 
 	ffxDispatchDescUpscale d{};

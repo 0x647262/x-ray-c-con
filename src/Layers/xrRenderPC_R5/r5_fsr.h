@@ -22,7 +22,8 @@
 //	  - The colour at the TAA stage is the LDR/extended-gamma rt_scene (A8R8G8B8, or A16B16G16R16F when
 //	    o.dx11_hdr10 widens it), i.e. perceptual, not linear HDR. The context is therefore created
 //	    with FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE and each dispatch carries
-//	    FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB; FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE is left off.
+//	    FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB. With o.dx11_hdr10 the FP16 scene is unclamped, so
+//	    FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE is added; a change of o.dx11_hdr10 recreates the context.
 //	  - FFX_UPSCALE_ENABLE_AUTO_EXPOSURE is on; no exposure, reactive or transparency/composition
 //	    resource is supplied.
 //	  - Sharpening is FSR's own RCAS pass (dispatch enableSharpening/sharpness), not R4's
