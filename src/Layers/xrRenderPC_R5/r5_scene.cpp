@@ -90,6 +90,62 @@ namespace
 		CMD4(CCC_R5IntNoSave, "r__vk_light_occq_hysteresis", &r__vk_light_occq_hysteresis, 1, 8);
 		CMD4(CCC_R5IntNoSave, "r__vk_light_occq_precise", &r__vk_light_occq_precise, 0, 1);
 	}
+
+	//	R4's full-detail range cull (R4FullDetailRejectStatic / R4FullDetailRejectSpatial, r__dsgraph_build.cpp and
+	//	r__dsgraph_render.cpp), same math, normal phase only (the callers here are the camera walks). The shared helpers are
+	//	file-local to R4's translation units and compiled out of R5 (`RENDER == R_R4`), so this is the R5 copy. Latched once per
+	//	walk: r4_full_detail_distance_scale >= 1 or no current environment disables the cull outright.
+	struct R5FullDetail
+	{
+		bool on = false;
+		float range = 0.f;     // fullDetailDistance
+		float far_plane = 0.f;
+	};
+
+	R5FullDetail r5_full_detail_latch()
+	{
+		R5FullDetail fd;
+		if (ps_r4_full_detail_distance_scale >= 1.f || !g_pGamePersistent || !g_pGamePersistent->Environment().CurrentEnv)
+			return fd;
+		fd.far_plane = g_pGamePersistent->Environment().CurrentEnv->far_plane;
+		fd.range = std::max(100.f, fd.far_plane * ps_r4_full_detail_distance_scale);
+		fd.on = true;
+		return fd;
+	}
+
+	//	A visual beyond the full-detail range whose screen area is under the (range-scaled) SSA discard. MT_LOD parents are
+	//	exempt so the engine's billboard/children selection stays alive past the range; eIgnoreOptimization visuals are exempt
+	//	as everywhere else.
+	bool r5_full_detail_reject_static(const R5FullDetail& fd, dxRender_Visual* V)
+	{
+		if (!fd.on || V->flags.test(IRenderVisualFlags::eIgnoreOptimization) || V->Type == MT_LOD)
+			return false;
+		const float distSQ = Device.vCameraPosition.distance_to_sqr(V->vis.sphere.P) + EPS;
+		const float R = V->vis.sphere.R;
+		const float nearest = _sqrt(distSQ) - R;
+		if (nearest <= fd.range)
+			return false;
+		const float ssa = R * R / distSQ;
+		const float transition = clampr((nearest - fd.range) / std::max(1.f, fd.far_plane - fd.range), 0.f, 1.f);
+		return ssa <= r_ssaDISCARD * (1.f + transition * 11.f);
+	}
+
+	//	A spatial wholly beyond the full-detail range. A light in HUD mode follows the camera, so it never rejects.
+	bool r5_full_detail_reject_spatial(const R5FullDetail& fd, ISpatial* spatial)
+	{
+		if (!fd.on || !spatial)
+			return false;
+		if (Device.vCameraPosition.distance_to_sqr(spatial->spatial.sphere.P) <=
+		    _sqr(fd.range + spatial->spatial.sphere.R))
+			return false;
+		if (spatial->spatial.type & STYPE_LIGHTSOURCE)
+		{
+			IRender_Light* L = spatial->dcast_Light();
+			if (L && L->get_hud_mode())
+				return false;
+		}
+		return true;
+	}
 }
 
 //	CDetailManager (grass/details) draws through its own hw_Render_dump batches in r5_detail_manager_vs.cpp, never through a
@@ -1624,6 +1680,7 @@ void CRender::render_scene_static()
 	}
 
 	const u32 loop_n = u32(m_camera_walk_vis.size());
+	const R5FullDetail full_detail = r5_full_detail_latch();
 	for (u32 loop_i = 0; loop_i < loop_n; ++loop_i)
 	{
 		const u32 vi = m_camera_walk_vis[loop_i];
@@ -1664,6 +1721,16 @@ void CRender::render_scene_static()
 		{
 			++skip_hier;
 			if (dsq < near_hier) { near_hier = dsq; near_hier_v = V; }
+			continue;
+		}
+
+		//	R4 tests this before its HOM probe; here HOM already ran inside the walk, so only the draw-side cost is saved. Counted
+		//	with the SSA discard it is an extension of.
+		if (r5_full_detail_reject_static(full_detail, V))
+		{
+			++tiny;
+			if (is_flora)
+				++flora_rej_ssa;
 			continue;
 		}
 
@@ -2452,21 +2519,15 @@ void CRender::render_scene_static()
 //	(render_scene_particles, render_scene_particles_gbuffer) carry the same test, and so does this one: disabling dynamic
 //	drawing removes NPCs/props/viewmodel as well as dynamic shadows/particles.
 //
-//	hom_dynamic_visible: see m_hom_dyn_cache's comment (r5.h) for the rationale. Mirrors CHOM::visible(vis_data&)'s algorithm: a
+//	hom_dynamic_visible: see m_hom_dyn_cache's comment (r5.h) for the rationale. Always probes, as R4's per-spatial HOM test in its
+//	normal-phase dynamic walk does (r__dsgraph_render.cpp); RFLAG_HOM_DYNAMIC gates only R4's separate world-box probe in
+//	r_dsgraph_insert_dynamic, which has no counterpart here. Mirrors CHOM::visible(vis_data&)'s algorithm: a
 //	never-seen key always tests (hom_frame starts at 0, and Device.dwFrame < 0 is never true), a hit that comes back visible
 //	schedules the NEXT test 10-25 frames out, and a hit that comes back hidden schedules the next test for next frame - hidden
 //	objects get no caching benefit, as in the static path, because an occluder disappearing must be noticed promptly.
 bool CRender::hom_dynamic_visible(ISpatial* key, Fsphere& sphere, u32& tests, u32& rasters)
 {
 	++tests;
-	//	R4's r__dsgraph_build.cpp gate (`if (ps_r__common_flags.test(RFLAG_HOM_DYNAMIC)) {... if
-	//	(!RImplementation.HOM.visible(world_bb)) return; }`), ported. RFLAG_HOM_DYNAMIC defaults OFF (xrRender_console.cpp's
-	//	`Flags32 ps_r__common_flags = {0}`) - R4's own default is to SKIP the dynamic-HOM occlusion query entirely and treat the
-	//	candidate as visible without touching CHOM. Checked BEFORE the cache lookup below: a cold gate must never create or touch an
-	//	m_hom_dyn_cache entry for `key`, so that toggling the cvar on mid-session finds every key as if never asked, never carrying
-	//	a stale verdict from while the gate was off.
-	if (!ps_r__common_flags.test(RFLAG_HOM_DYNAMIC))
-		return true;
 	//	Defensive size cap in lieu of an explicit level-unload clear (see
 	//	m_hom_dyn_cache's comment for why one is not otherwise needed) -
 	//	a full clear is cheap relative to how rarely 8192 distinct live
@@ -2525,13 +2586,21 @@ void CRender::render_scene_dynamic()
 	//	reordering only skips a HOM probe for an item a cheaper gate was going to reject anyway (which is what a "directional dip" -
 	//	facing toward fewer reached sectors - gets for free). hom_dynamic_visible() (above) then caches the survivors' verdicts
 	//	across frames instead of re-probing every one every frame.
-	u32 dyn_no_sector = 0, dyn_unreached = 0, dyn_occluded = 0, dyn_frustum = 0, dyn_drawn = 0;
+	u32 dyn_no_sector = 0, dyn_unreached = 0, dyn_occluded = 0, dyn_frustum = 0, dyn_drawn = 0, dyn_far = 0;
 	u32 dyn_hom_tests = 0, dyn_hom_rasters = 0;
+	const R5FullDetail full_detail = r5_full_detail_latch();
 	for (ISpatialShared& s : m_scene_dyn_renderables)
 	{
 		IRenderable* r = s->dcast_Renderable();
 		if (!r)
 			continue;
+
+		//	R4 runs this first in its per-item loop, ahead of the sector lookup.
+		if (r5_full_detail_reject_spatial(full_detail, s.get()))
+		{
+			++dyn_far;
+			continue;
+		}
 
 		CSector_R5* sector = static_cast<CSector_R5*>(s->spatial.sector);
 		if (!sector)
@@ -2584,10 +2653,10 @@ void CRender::render_scene_dynamic()
 		static u32 s_dyn_sector_next = 0;
 		if (r5_throttled(s_dyn_sector_next, 10000))
 			VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK scene dynamic: %u broad-phase, %u drawn, %u no-sector, %u "
-			    "sector-unreached, %u HOM-occluded, %u frustum-rejected | %u hom-tests, "
+			    "sector-unreached, %u HOM-occluded, %u frustum-rejected, %u full-detail-rejected | %u hom-tests, "
 			    "%u hom-rasters",
 			    u32(m_scene_dyn_renderables.size()), dyn_drawn, dyn_no_sector, dyn_unreached,
-			    dyn_occluded, dyn_frustum, dyn_hom_tests, dyn_hom_rasters);
+			    dyn_occluded, dyn_frustum, dyn_far, dyn_hom_tests, dyn_hom_rasters);
 	}
 	//	The spatial share-count is the only lock holding the renderable's
 	//	reference alive across the query. Releasing them here is what the
@@ -2768,13 +2837,20 @@ void CRender::render_scene_particles_gbuffer()
 	//	render_scene_dynamic (sector-null, reached-sector hash lookup, frustum loop, THEN the cached HOM probe): a rain/water-splash
 	//	burst can put thousands of STYPE_PARTICLE spatials through the broad-phase query in one frame, so most of the saving from
 	//	skipping HOM probes lands here.
-	u32 part_no_sector = 0, part_unreached = 0, part_occluded = 0, part_frustum = 0, part_routed = 0;
+	u32 part_no_sector = 0, part_unreached = 0, part_occluded = 0, part_frustum = 0, part_routed = 0, part_far = 0;
 	u32 part_hom_tests = 0, part_hom_rasters = 0;
+	const R5FullDetail full_detail = r5_full_detail_latch();
 	for (ISpatialShared& s : m_scene_particles_scratch)
 	{
 		IRenderable* r = s->dcast_Renderable();
 		if (!r)
 			continue;
+
+		if (r5_full_detail_reject_spatial(full_detail, s.get()))
+		{
+			++part_far;
+			continue;
+		}
 
 		dxRender_Visual* V = static_cast<dxRender_Visual*>(r->renderable.visual);
 		if (!V)
@@ -2820,10 +2896,10 @@ void CRender::render_scene_particles_gbuffer()
 		static u32 s_part_sector_next = 0;
 		if (r5_throttled(s_part_sector_next, 10000))
 			VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK scene particles: %u broad-phase, %u routed, %u no-sector, %u "
-			    "sector-unreached, %u HOM-occluded, %u frustum-rejected | %u hom-tests, "
+			    "sector-unreached, %u HOM-occluded, %u frustum-rejected, %u full-detail-rejected | %u hom-tests, "
 			    "%u hom-rasters",
 			    u32(m_scene_particles_scratch.size()), part_routed, part_no_sector, part_unreached,
-			    part_occluded, part_frustum, part_hom_tests, part_hom_rasters);
+			    part_occluded, part_frustum, part_far, part_hom_tests, part_hom_rasters);
 	}
 
 	m_scene_particles_scratch.clear();

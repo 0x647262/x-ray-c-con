@@ -2229,6 +2229,8 @@ public:
 	//	hom_dynamic_visible: cached counterpart of HOM.visible(Fsphere&) for
 	//	render_scene_dynamic/render_scene_particles_gbuffer; see
 	//	m_hom_dyn_cache's comment above for the algorithm and rationale.
+	//	Always probes: R4's per-spatial HOM test in its normal-phase dynamic walk is unconditional. RFLAG_HOM_DYNAMIC gates only
+	//	R4's separate world-box probe inside r_dsgraph_insert_dynamic, which this renderer does not have.
 	//	`tests`/`rasters` are the caller's per-frame census counters - `tests`
 	//	counts every call, `rasters` only the calls that actually reach
 	//	CHOM::visible instead of returning the cached verdict, so a caller can
