@@ -300,6 +300,9 @@
     <ClInclude Include="..\xrRenderVK\vkDraw.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
+    <ClInclude Include="..\xrRenderVK\vkStats.h">
+      <Filter>Vulkan</Filter>
+    </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkDStreams.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
@@ -360,6 +363,9 @@
       <Filter>Vulkan</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkDraw.cpp">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\xrRenderVK\vkStats.cpp">
       <Filter>Vulkan</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkDStreams.cpp">
