@@ -1915,6 +1915,12 @@ void CRenderTarget::Destroy()
 	r5_ssfxtaa_shutdown();
 	m_ssfxtaa_ready = FALSE;
 	m_ssfxtaa_failed = FALSE;
+	//	Dev-only FSR native AA: the FSR context, rt_sceneAA and the copy-back list all name this target's images.
+	native_aa_release();
+	m_naa_frame = FALSE;
+	m_naa_failed = FALSE;
+	m_naa_logged = 0;
+	r5_fsr_native_aa_frame = false;
 	//	Chain retires the same way accum/bloom/SMAA do above: its texture lists
 	//	name rt_scene/rt_blur_*/rt_pp_bloom, all of which the next Create
 	//	replaces, and m_pp_chain must not survive into a frame that has not run

@@ -793,6 +793,10 @@ public:
 		//	the resource manager they are registered in goes away.
 		r5_bus_on_device_destroy();
 
+		//	The FSR native AA context (and its library) must not outlive the VkDevice. The Target teardown
+		//	normally got here first; this is the backstop for a device destroy that skipped it.
+		r5_ssfx_native_aa_teardown();
+
 		//	Releases the scratch render target and compiled shader/pipeline
 		//	state r5_output_grade_apply() (called from End() below) lazily
 		//	creates - while HWVK.device is still valid, matching every other
