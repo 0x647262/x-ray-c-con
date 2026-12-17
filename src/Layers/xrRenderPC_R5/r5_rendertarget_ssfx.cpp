@@ -861,6 +861,7 @@ BOOL CRenderTarget::phase_ssfx_ao()
 		Fmatrix m_previous_ao;
 		m_previous_ao.mul(RImplementation.m_prev_full, Device.mInvView);
 		RCache.set_c("m_previous", m_previous_ao);
+		RCache.set_c("m_prev_to_curr", RImplementation.m_prev_to_curr);
 	}
 	//	R4's build quad: full device positions with the coordinate range
 	//	PRE-DIVIDED by the scale factor, which the mounted body multiplies back
@@ -938,13 +939,11 @@ BOOL CRenderTarget::phase_ssfx_ao()
 //	AO arm's does, so it is live at the shipped default here rather than merely
 //	reachable by console tuning.
 //
-//	NOT bound: the body's own distance/HUD/flora setup vector, despite the
-//	deployed body declaring and reading it. R4's own phase never sets a
-//	constant of that name and nothing in the R4 tree wires it, so R4 parity
-//	means reproducing that rather than independently fixing it: it is
-//	explicitly zeroed below when reflected, so the body's distance gate reads
-//	a DEFINED zero instead of whatever a uniform buffer's unspecified memory
-//	held.
+//	The body's distance/HUD/flora setup vector (ssfx_il_setup2) is supplied by
+//	the standard constant binder (ps_ssfx_il_setup1) that the table's reflection
+//	attaches, exactly as in R4. It must NOT be overwritten here: zeroing it
+//	turns the body's distance gate into "nothing is in range" and the bounce
+//	output goes black.
 //////////////////////////////////////////////////////////////////////////
 
 static VkShaderModule g_ssfxil_build_ps = VK_NULL_HANDLE;
@@ -1056,8 +1055,7 @@ BOOL CRenderTarget::phase_ssfx_il()
 
 	//	Same reduced-viewport build as the AO arm above: the scale factor shrinks
 	//	both the rasterized viewport and the quad's coordinate range, and the
-	//	mounted body multiplies the range back out. ssfx_il_setup2 zeroed if
-	//	reflected - see this section's own header comment for that half.
+	//	mounted body multiplies the range back out.
 	const float ScaleFactor = r5_clamp_finite(ps_ssfx_il.x, 1.0f, 8.0f);
 	const float scale_X = float(Device.dwWidth) / ScaleFactor;
 	const float scale_Y = float(Device.dwHeight) / ScaleFactor;
@@ -1068,8 +1066,6 @@ BOOL CRenderTarget::phase_ssfx_il()
 	            g_ssfxil_build_tex);
 	RCache.set_ViewportSizeOverride(scale_X, scale_Y);
 	RCache.set_c("ao_setup", ps_ssfx_il.x, ps_ssfx_il.y, ps_ssfx_il.z, ps_ssfx_il.w);
-	if (g_ssfxil_build_table.get("ssfx_il_setup2"))
-		RCache.set_c("ssfx_il_setup2", 0.f, 0.f, 0.f, 0.f);
 	RCache.set_c("m_current", Device.mProject);
 	{
 		Fmatrix m_previous_il;
@@ -2056,7 +2052,7 @@ void CRenderTarget::phase_ssfx_ssr()
 	r5_set_pass(g_ssfxssr_build_state, g_ssfxssr_build_ps, "r5_ssfx_ssr", &g_ssfxssr_build_table,
 	            g_ssfxssr_build_tex);
 	RCache.set_ViewportSizeOverride(scale_X, scale_Y);
-	RCache.set_c("ssr_setup", 1.f, ps_ssfx_ssr.y, ps_ssfx_ssr.z, ps_ssfx_ssr.w);
+	RCache.set_c("ssr_setup", ps_ssfx_ssr);
 	RCache.set_c("m_current", Device.mProject);
 	{
 		//	R4's Matrix_previous.mul(m_saved_viewproj, Device.mInvView) -
@@ -2102,15 +2098,16 @@ void CRenderTarget::phase_ssfx_ssr()
 	//	build's reduced viewport and carry its pre-divided coordinate range: this
 	//	body samples the build's output with a RAW coordinate and no compensating
 	//	scale, so the range has to arrive from the vertex data, exactly as R4
-	//	supplies it. blur_params.zw is the unscaled buffer size on both phases.
+	//	supplies it. blur_params.zw is the reduced extent on phase 1 and the
+	//	full buffer size on phase 2, as R4 uploads them.
 	RCache.set_VS(g_ssfxssr_blur_vs);
 	r5_set_single_RT(rt_ssfx_temp->pRT, nullptr);
 	//	Both blurs hold the build's reduced viewport: whole-target only at scale 1.
 	r5_open_overwrite(rt_ssfx_temp, "ssfx_ssr blur 1", ScaleFactor == 1.0f);
 	r5_set_pass(g_ssfxssr_blur_state, g_ssfxssr_blur_ps, "r5_ssfx_ssr_blur", &g_ssfxssr_blur_table,
 	            g_ssfxssr_blur_tex_from_ssfx);
-	RCache.set_c("blur_params", 1.f, 0.f, float(Device.dwWidth), float(Device.dwHeight));
-	RCache.set_c("ssr_setup", 1.f, ps_ssfx_ssr.y, ps_ssfx_ssr.z, ps_ssfx_ssr.w);
+	RCache.set_c("blur_params", 1.f, 0.f, scale_X, scale_Y);
+	RCache.set_c("ssr_setup", ps_ssfx_ssr);
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f / ScaleFactor, 1.f / ScaleFactor), color_rgba(0, 0, 0, 255));
 
@@ -2119,7 +2116,7 @@ void CRenderTarget::phase_ssfx_ssr()
 	r5_set_pass(g_ssfxssr_blur_state, g_ssfxssr_blur_ps, "r5_ssfx_ssr_blur", &g_ssfxssr_blur_table,
 	            g_ssfxssr_blur_tex_from_temp);
 	RCache.set_c("blur_params", 0.f, 1.f, float(Device.dwWidth), float(Device.dwHeight));
-	RCache.set_c("ssr_setup", 1.f, ps_ssfx_ssr.y, ps_ssfx_ssr.z, ps_ssfx_ssr.w);
+	RCache.set_c("ssr_setup", ps_ssfx_ssr);
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f / ScaleFactor, 1.f / ScaleFactor), color_rgba(0, 0, 0, 255));
 
@@ -2133,7 +2130,7 @@ void CRenderTarget::phase_ssfx_ssr()
 	RenderScopeVK.ClearNextOpen("ssfx_ssr combine", 0.f);
 	r5_set_pass(g_ssfxssr_combine_state, g_ssfxssr_combine_ps, "r5_ssfx_ssr_combine", &g_ssfxssr_combine_table,
 	            g_ssfxssr_combine_tex);
-	RCache.set_c("ssr_setup", 1.f, ps_ssfx_ssr.y, ps_ssfx_ssr.z, ps_ssfx_ssr.w);
+	RCache.set_c("ssr_setup", ps_ssfx_ssr);
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
 }
@@ -2260,6 +2257,7 @@ BOOL CRenderTarget::phase_ssfx_sss()
 		Fmatrix m_previous_sss;
 		m_previous_sss.mul(RImplementation.m_prev_full, Device.mInvView);
 		RCache.set_c("m_previous", m_previous_sss);
+		RCache.set_c("m_prev_to_curr", RImplementation.m_prev_to_curr);
 	}
 	RCache.set_c("ssfx_sss", ps_ssfx_sss);
 	//	R4's own screen quad in device pixels: the mounted vertex body maps
@@ -2384,8 +2382,27 @@ struct SSSExtCandidate
 {
 	CLight_R5* light;
 	float distance;
+	//	Linear camera-to-light-position distance (R4's distance_lpos); `distance`
+	//	above is the squared registration-sphere metric the sort and the 800
+	//	admission test use.
+	float distance_lpos;
 	s8 priority;
 };
+
+//	R4's light::vis.visible for the local-light SSS producer. A point light's
+//	six faces are one instance here, so it is visible when any face is - R4's
+//	omni-part check. Spot lights have face 0 only. Always TRUE when the
+//	occlusion gate is off or the frame is an SVP frame (light_occq_visible's
+//	own contract).
+static bool r5_ssfxsssext_visible(CLight_R5* L)
+{
+	if (L->get_type() != IRender_Light::POINT)
+		return RImplementation.light_occq_visible(L, 0);
+	for (u32 face = 0; face < 6; face++)
+		if (RImplementation.light_occq_visible(L, face))
+			return true;
+	return false;
+}
 
 //	See this section's own header comment for why this is not R4's
 //	SortLights verbatim.
@@ -2582,6 +2599,10 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 	static u32 g_ssfxsssext_considered = 0;
 	static u32 g_ssfxsssext_candidates_seen = 0;
 	static u32 g_ssfxsssext_admitted = 0;
+	//	R4's FadeOut: the range multiplier within which a light still counts
+	//	(and the divisor of its fade band). ssfx_sss.w is console-clamped to
+	//	[0, 2], so this is in [1, 3] and never zero.
+	const float FadeOut = 1.0f + ps_ssfx_sss.w;
 	bool check_membership = false;
 	if (Device.dwFrame > g_ssfxsssext_frame)
 	{
@@ -2599,6 +2620,8 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 				continue;
 			if (L->get_range() <= 1.5f)
 				continue;
+			if (!r5_ssfxsssext_visible(L))
+				continue;
 			//	R4's light::distance is SQUARED, metered from the light's
 			//	registration-sphere centre (light::get_LOD()), and that is
 			//	what both the 800 admission test and SortLights' distance
@@ -2613,9 +2636,13 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 			if (dist_sq >= 800.f)
 				continue;
 			const float dist = Device.vCameraPosition.distance_to(L->get_position());
+			if (dist > L->get_range() * FadeOut)
+				continue;
 			SSSExtCandidate c;
 			c.light = L;
 			c.distance = dist_sq;
+			c.distance_lpos = dist;
+			//	Inside its own range: high priority; in the fade band: low.
 			c.priority = (dist <= L->get_range()) ? 0 : 1;
 			candidates.push_back(c);
 		}
@@ -2645,6 +2672,38 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 				g_ssfxsssext_slot[free_slot] = c.light;
 				g_ssfxsssext_latency[free_slot] = 0;
 				++g_ssfxsssext_admitted;
+			}
+			else if (add && c.priority <= 0)
+			{
+				//	All slots full: a high-priority light takes over the
+				//	low-priority occupant farthest from the camera. Occupants are
+				//	read through this walk's candidate list, never dereferenced:
+				//	a slot's light may have been destroyed since it was assigned,
+				//	and the list is built from the live light set this call. An
+				//	occupant not on the list is already on its way out through the
+				//	removal grace below, so it is not a steal target.
+				int steal_slot = -1;
+				float steal_far = 0.f;
+				for (int slot = 0; slot < 8; slot++)
+				{
+					for (const SSSExtCandidate& occ : candidates)
+					{
+						if (occ.light != g_ssfxsssext_slot[slot])
+							continue;
+						if (occ.priority >= 1 && occ.distance_lpos > steal_far)
+						{
+							steal_far = occ.distance_lpos;
+							steal_slot = slot;
+						}
+						break;
+					}
+				}
+				if (steal_slot >= 0)
+				{
+					g_ssfxsssext_slot[steal_slot] = c.light;
+					g_ssfxsssext_latency[steal_slot] = 0;
+					++g_ssfxsssext_admitted;
+				}
 			}
 		}
 	}
@@ -2700,7 +2759,10 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 			remove = false;
 
 		const float dist = Device.vCameraPosition.distance_to(L->get_position());
-		if (dist > L->get_range() * 2.0f)
+		if (dist > L->get_range() * FadeOut)
+			remove = true;
+		//	R4's last-check visibility gate.
+		if (!r5_ssfxsssext_visible(L))
 			remove = true;
 
 		if (!L->get_active() || remove)
@@ -2732,7 +2794,7 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 			L->registration_sphere(sss_slot_sphere_P, sss_slot_sphere_R);
 			const float dist_sq = Device.vCameraPosition.distance_to_sqr(sss_slot_sphere_P);
 			const float max_atte = 1.f - clampr((dist_sq - 780.f) / -100.f, 0.f, 1.f);
-			const float atte = 1.f - clampr((dist - L->get_range() * 1.9f) / -(L->get_range() / 2.0f), 0.f, 1.f);
+			const float atte = 1.f - clampr((dist - L->get_range() * (FadeOut * 0.95f)) / -(L->get_range() / FadeOut), 0.f, 1.f);
 			lights_arr[slot].set(l_pos.x, l_pos.y, l_pos.z, std::max(max_atte, atte));
 		}
 	}
@@ -2853,6 +2915,7 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 		r5_set_pass(g_ssfxsssext_build_state, g_ssfxsssext_build_ps, "r5_ssfx_sss_ext", &g_ssfxsssext_build_table, tex);
 		RCache.set_c("m_current", Device.mProject);
 		RCache.set_c("m_previous", m_previous_sssext);
+		RCache.set_c("m_prev_to_curr", RImplementation.m_prev_to_curr);
 		RCache.set_c("ssfx_sss", ps_ssfx_sss);
 		RCache.set_c("id_offset", id);
 		for (int slot = 0; slot < 8; slot++)
