@@ -4,6 +4,7 @@
 #include "ResourceManager.h"
 #include "dxRenderDeviceRender.h"
 #include "../xrRenderDX10/StateManager/dx10StateCache.h"
+#include "../xrRenderDX10/StateManager/dx10SamplerStateCache.h"
 #include "../../xrEngine/xr_object.h"
 #include "../../Include/xrRender/Kinematics.h"
 #include "../../xrEngine/bone.h"
@@ -222,6 +223,10 @@ static void bus_mask_base_to_slot0(const SPS* ps)
 		HW.pContext->PSGetSamplers(ps->bus_base_s, 1, &s);
 		HW.pContext->PSSetSamplers(0, 1, &s);
 		_RELEASE(s);
+		//	Slot 0 now holds a sampler SSManager did not bind: without this the
+		//	cache still believes the old one is there and skips the rebind for
+		//	the next draw that wants it.
+		SSManager.InvalidatePSSlot(0);
 	}
 }
 

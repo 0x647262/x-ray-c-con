@@ -38,6 +38,12 @@ public:
 	//	stage, so the next Apply* rebinds all 16 slots.
 	void ResetDeviceState();
 
+	//	Forgets what one pixel-shader sampler slot holds, for code that binds
+	//	a sampler straight on the context (PSSetSamplers) behind this cache's
+	//	back. The next PSApplySamplers rebinds that slot even when the wanted
+	//	sampler equals the one the cache last saw there.
+	void InvalidatePSSlot(u32 uiSlot);
+
 	//	Private declarations
 private:
 	typedef ID3DSamplerState IDeviceState;

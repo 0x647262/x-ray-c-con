@@ -7,6 +7,9 @@ void CRenderTarget::phase_ssfx_fsr()
 {
     PIX_EVENT(UPSCALER_FSR);
     g_FSR3Wrapper.DispatchUpscale();
+    // The upscaler runs its own compute work on the immediate context and does not restore our state.
+    // Invalidate also resets the sampler and SRV caches.
+    RCache.Invalidate();
 }
 
 
@@ -14,6 +17,9 @@ void CRenderTarget::phase_ssfx_dlss()
 {
 	PIX_EVENT(UPSCALER_DLSS);
 	g_SLWrapper.SL_DLSS_Evaluate();
+	// Streamline injects DLSS on the immediate context and does not restore our state.
+	// Invalidate also resets the sampler and SRV caches.
+	RCache.Invalidate();
 }
 
 
