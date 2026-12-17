@@ -3211,8 +3211,22 @@ BOOL CRenderTarget::pp_begin()
 		if (!m_pp_ready)
 		{
 			m_pp_failed = TRUE;
-			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK pp: setup failed, actor post-process disabled%s",
-			    RImplementation.o.dx11_hdr10 ? " - HDR10 output is NOT encoded: the swapchain receives extended-gamma scene values" : "");
+			if (RImplementation.o.dx11_hdr10)
+			{
+				//	postprocess.ps is the only place HDR10 is PQ-encoded, so without
+				//	it the PQ swapchain would receive unencoded scene values. HDR10 is
+				//	decided at swapchain creation and by every target format, so the
+				//	only clean exit is a full rebuild with the request off: a full
+				//	rebuild re-reads r4_hdr10_on, and reset_end re-derives
+				//	o.dx11_hdr10 from the swapchain that comes back. The rebuild runs
+				//	at the next frame's BeginFrame; this frame is the last unencoded one.
+				ps_r4_hdr10_on = 0;
+				FrameLoopVK.ArmRecreate(FALSE);
+				VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+				    "VK pp: setup failed under HDR10 - r4_hdr10_on forced to 0 and the swapchain is rebuilt as SDR");
+			}
+			else
+				VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK pp: setup failed, actor post-process disabled");
 			return FALSE;
 		}
 	}

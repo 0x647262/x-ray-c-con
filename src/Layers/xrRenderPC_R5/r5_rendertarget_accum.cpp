@@ -6628,7 +6628,16 @@ void CRenderTarget::phase_accumulate()
 				//	left exactly as selected.
 				slices = _min(slices, int(R5_VOLUMETRIC_SLICE_CAPACITY));
 				if (slices <= 0)
+				{
+					//	The volumetric accumulator and its depth attachment were
+					//	bound above; the rest of the light loop expects the light
+					//	accumulator, exactly as the tail of this block restores it.
+					r5_set_single_RT(rt_Accumulator->pRT, rt_Depth->pZRT);
+					RCache.set_RT_apply();
+					if (have_rect)
+						RCache.set_Scissor(&rect, "r5_light_scissor(vol restore)");
 					continue;
+				}
 
 				//	Attenuation reach: the light's own range, shortened by its
 				//	volumetric distance and by the same margin the surface pass
