@@ -67,6 +67,7 @@
 #include "r5_corpus_shader.h"
 #include "r5_clamp.h" // r5_clamp_finite - NaN-safe scale clamps (AO / IL / SSR build)
 #include "r5_pass_util.h" // r5_fullscreen_vs_hlsl, r5_pass_barrier
+#include "r5_fsr.h" // r5_fsr_available / r5_fsr_dispatch / r5_fsr_shutdown - FSR native AA
 //	R4's light-volume meshes, byte-for-byte: r4_rendertarget_accum_point_geom
 //	/_spot_geom/_omnipart_geom feed these same three POD tables into
 //	dx10BufferUtils as production geometry, and draw_volume picks between them
@@ -4349,5 +4350,275 @@ BOOL CRenderTarget::phase_ssfx_taa()
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(255, 255, 255, 255));
 
+	return TRUE;
+}
+
+//////////////////////////////////////////////////////////////////////////
+//	Dev-only FSR native AA (console r5_fsr_native_aa): AMD FSR upscaling at 1.0x
+//	in place of the SSFX TAA resolve. Everything past the TAA slot (HUD full-res
+//	pass, upscaled position, 3DSS reticle, after-upscaling draws, pp chain, final
+//	combine) keeps reading rt_scene, so the pass copies the FSR result back into
+//	it. The scene was drawn with the Halton jitter FSR expects (ssfx_jitter,
+//	latched by native_aa_frame_begin) and its motion vectors carry no jitter
+//	(screenspace_mvectors.h: vel_curr is taken before ssfx_taa_jitter).
+//
+//	Vulkan handoff, in order: close the open scope, move rt_scene / rt_Depth /
+//	rt_MotionVectors to SHADER_READ_ONLY_OPTIMAL (the layout the FFX docs ask
+//	for), rt_sceneAA to GENERAL, record the dispatch on the frame command
+//	buffer, put rt_sceneAA back to SHADER_READ_ONLY_OPTIMAL, forget the draw
+//	path's command-buffer memo (the dispatch rebound pipelines and descriptors
+//	behind its back). The dispatch is assumed to leave the inputs in
+//	SHADER_READ_ONLY_OPTIMAL and the output in GENERAL, the states they were
+//	handed over in (r5_fsr.h documents it).
+//////////////////////////////////////////////////////////////////////////
+
+//	Copy-back source: rt_sceneAA read through the shared ssfx copy shader. Per process like every list in this
+//	file; rebuilt whenever rt_sceneAA is.
+static STextureList* g_naa_copy_from_aa = nullptr;
+//	TRUE once r5_fsr_available()/r5_fsr_dispatch() ran: the FSR library may be loaded and a context may exist, so
+//	teardown has to reach r5_fsr_shutdown(). Stays FALSE for as long as the request stays off.
+static bool g_naa_fsr_touched = false;
+//	Longest run of failed dispatches tolerated (each frame falls back to SSFX TAA) before the Target gives up.
+static constexpr u32 k_naa_max_fail_run = 8;
+static u32 g_naa_fail_run = 0;
+
+//	Frees the copy-back list and destroys the FSR context. Waits for the GPU first: a context destroyed under
+//	in-flight dispatches frees images they still read. Safe to call repeatedly and when FSR was never used.
+void r5_ssfx_native_aa_teardown()
+{
+	xr_delete(g_naa_copy_from_aa);
+	g_naa_fail_run = 0;
+	if (!g_naa_fsr_touched)
+		return;
+	g_naa_fsr_touched = false;
+	if (HWVK.device)
+		vkDeviceWaitIdle(HWVK.device);
+	r5_fsr_shutdown();
+}
+
+void CRenderTarget::native_aa_release()
+{
+	m_naa_have_history = FALSE;
+	m_naa_avail = 0;
+	r5_ssfx_native_aa_teardown();
+	rt_sceneAA.destroy();
+}
+
+void CRenderTarget::native_aa_frame_begin(bool svp_frame)
+{
+	//	m_naa_logged values: what the gate last reported. 0 = nothing yet.
+	enum { k_off = 1, k_active, k_no_core, k_no_mv, k_unavail, k_failed };
+
+	int verdict = k_off;
+	LPCSTR why = nullptr;
+	if (!r5_fsr_native_aa)
+		verdict = k_off;
+	else if (!RImplementation.o.ssfx_core)
+	{
+		verdict = k_no_core;
+		why = "o.ssfx_core is 0, so the scene has no SSFX jitter or motion vectors";
+	}
+	else if (!RImplementation.o.ssfx_motionvectors || !rt_MotionVectors || !rt_MotionVectors->pRT)
+	{
+		verdict = k_no_mv;
+		why = "no SSFX motion vectors (screenspace_mvectors.h missing or rt_MotionVectors unavailable)";
+	}
+	else if (m_naa_failed)
+	{
+		verdict = k_failed;
+		why = "the FSR dispatch failed repeatedly";
+	}
+	else
+	{
+		if (0 == m_naa_avail)
+		{
+			//	The first call that can load the FSR library; the library logs its own reason on failure.
+			g_naa_fsr_touched = true;
+			m_naa_avail = r5_fsr_available() ? 1 : -1;
+		}
+		if (m_naa_avail > 0)
+			verdict = k_active;
+		else
+		{
+			verdict = k_unavail;
+			why = "FSR is unavailable (see the FSR line above)";
+		}
+	}
+
+	if (verdict != m_naa_logged)
+	{
+		const int previous = m_naa_logged;
+		m_naa_logged = verdict;
+		if (verdict == k_active)
+			VkLog(ELogCategory::Pipeline, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
+			    "VK FSR native AA: active at %ux%u (SSFX TAA resolve replaced)", Device.dwWidth, Device.dwHeight);
+		else if (verdict == k_off)
+		{
+			//	Nothing to say about a request that was never honoured.
+			if (previous == k_active)
+				VkLog(ELogCategory::Pipeline, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
+				    "VK FSR native AA: off, SSFX TAA restored");
+		}
+		else
+			VkLog(ELogCategory::Pipeline, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+			    "VK FSR native AA: not used, %s; SSFX TAA stays in charge", why);
+	}
+
+	//	Request withdrawn (or the context made useless by a failure): no stale context, target or history.
+	if ((verdict == k_off && (rt_sceneAA || g_naa_fsr_touched)) || (verdict == k_failed && g_naa_fsr_touched))
+		native_aa_release();
+
+	//	An SVP frame renders a different camera; it keeps the previous verdict's log state but runs the normal
+	//	TAA path, and the frame after it restarts FSR history (m_history_valid is cleared by it).
+	m_naa_frame = (verdict == k_active && !svp_frame) ? TRUE : FALSE;
+	r5_fsr_native_aa_frame = m_naa_frame != FALSE;
+}
+
+BOOL CRenderTarget::phase_ssfx_native_aa()
+{
+	if (!m_naa_frame || m_naa_failed)
+		return FALSE;
+	if (!rt_scene || !rt_scene->pRT || !rt_Depth || !rt_Depth->pZRT || !rt_MotionVectors || !rt_MotionVectors->pRT ||
+	    !FrameLoopVK.m_frame_valid)
+		return FALSE;
+	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
+	if (VK_NULL_HANDLE == cmd)
+		return FALSE;
+
+	//	One logged line per failure run: the first failed frame says why, later ones stay quiet until the
+	//	Target gives up.
+	auto fail = [&](LPCSTR reason) -> BOOL
+	{
+		m_naa_have_history = FALSE;
+		if (0 == g_naa_fail_run)
+			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+			    "VK FSR native AA: %s, SSFX TAA runs this frame", reason);
+		if (++g_naa_fail_run >= k_naa_max_fail_run)
+		{
+			m_naa_failed = TRUE;
+			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+			    "VK FSR native AA: %u failed frames in a row, giving up until the next vid_restart", g_naa_fail_run);
+		}
+		return FALSE;
+	};
+
+	//	Output target and copy-back stage, built on first use (mid-frame target creation is how every lazily
+	//	created target in this renderer works; the image's first transition is its own submit).
+	if (!rt_sceneAA || !rt_sceneAA->pRT)
+	{
+		xr_delete(g_naa_copy_from_aa);
+		rt_sceneAA.create(r2_RT_sceneAA, rt_scene->dwWidth, rt_scene->dwHeight, D3DFMT_A16B16G16R16F, 1, true);
+		if (!rt_sceneAA || !rt_sceneAA->pRT)
+			return fail("storage target $user$scene_aa could not be created");
+	}
+	if (!m_ssfx_copy_ready && !m_ssfx_copy_failed)
+	{
+		m_ssfx_copy_ready = ssfx_copy_init();
+		if (!m_ssfx_copy_ready)
+			m_ssfx_copy_failed = TRUE;
+	}
+	if (!m_ssfx_copy_ready)
+		return fail("copy stage setup failed");
+	if (!g_naa_copy_from_aa)
+		g_naa_copy_from_aa = r5_ssfx_copy_list(rt_sceneAA->pTexture);
+	if (!g_naa_copy_from_aa)
+		return fail("copy-back list could not be built");
+
+	const VkImageView v_color = (VkImageView)rt_scene->pRT;
+	const VkImageView v_depth = (VkImageView)rt_Depth->pZRT;
+	const VkImageView v_motion = (VkImageView)rt_MotionVectors->pRT;
+	const VkImageView v_out = (VkImageView)rt_sceneAA->pRT;
+	const VkImage img_out = RenderTargetsVK.ImageOf(v_out);
+	if (VK_NULL_HANDLE == img_out)
+		return fail("storage target has no image");
+
+	//	Frame description. Jitter: ssfx_jitter pushes NDC (Halton * 2 / size), +y up; FSR's jitterOffset is
+	//	the pixel shift with +y DOWN (its own sample turns it into NDC as (2x/w, -2y/h)), hence the sign flip on y.
+	//	Motion vectors: ssfx_mv_calc stores (cur - prev) in UV space, y flipped and halved, which times
+	//	(-width, -height) is FSR's pixel-space prev - cur (R4's FSR3 wrapper uses the same scale).
+	//	Projection terms come from the live projection matrix (D3D form: _33 = f/(f-n), _43 = -n*f/(f-n),
+	//	_22 = 1/tan(fov/2)) so they follow the scope/zoom camera, with the engine values as fallback.
+	R5FsrFrame f = {};
+	f.cmd = cmd;
+	f.color = RenderTargetsVK.ImageOf(v_color);
+	f.color_fmt = RenderTargetsVK.FormatOf(v_color);
+	f.depth = RenderTargetsVK.ImageOf(v_depth);
+	f.depth_fmt = RenderTargetsVK.FormatOf(v_depth);
+	f.motion = RenderTargetsVK.ImageOf(v_motion);
+	f.motion_fmt = RenderTargetsVK.FormatOf(v_motion);
+	f.output = img_out;
+	f.output_fmt = RenderTargetsVK.FormatOf(v_out);
+	f.width = rt_scene->dwWidth;
+	f.height = rt_scene->dwHeight;
+	const Fvector2& halton = Device.HaltonJittering[Device.dwFrame % 72];
+	f.jitter_x = halton.x;
+	f.jitter_y = -halton.y;
+	f.motion_scale_x = -float(f.width);
+	f.motion_scale_y = -float(f.height);
+	f.frame_time_ms = Device.fTimeDelta * 1000.f;
+
+	float zn = VIEWPORT_NEAR;
+	float zf = (g_pGamePersistent && g_pGamePersistent->Environment().CurrentEnv)
+	    ? g_pGamePersistent->Environment().CurrentEnv->far_plane
+	    : 300.f;
+	const float p33 = Device.mProject._33, p43 = Device.mProject._43;
+	if (p33 > 1.f && p43 < 0.f)
+	{
+		zn = -p43 / p33;
+		zf = p43 / (1.f - p33);
+	}
+	float fov_y = deg2rad(Device.fFOV);
+	if (Device.mProject._22 > 0.f)
+		fov_y = 2.f * atanf(1.f / Device.mProject._22);
+	f.near_z = zn;
+	f.far_z = zf;
+	f.fov_y = fov_y;
+	f.sharpness = ps_ssfx_upscaler_sharp < 0.f ? 0.f : (ps_ssfx_upscaler_sharp > 1.f ? 1.f : ps_ssfx_upscaler_sharp);
+
+	//	History is only continuous across consecutive successful dispatches on real main-camera frames:
+	//	m_history_valid is the TAA path's own latch (first frame, vid_restart, level load/unload, menu and SVP
+	//	gaps); the rest are this pass's own - a fallback or skipped frame since the last dispatch, and a camera
+	//	jump (teleport, cut-scene) that the colour history cannot bridge.
+	bool reset = !RImplementation.m_history_valid || !m_naa_have_history || (m_naa_last_frame + 1u != Device.dwFrame);
+	if (!reset)
+	{
+		const float jump = Device.vCameraPosition.distance_to(RImplementation.m_prev_cam_pos);
+		reset = jump > 25.f;
+	}
+	f.reset = reset;
+
+	//	Handoff. The raw End bypasses RCache, hence the invalidate: without it the next set_RT_apply would
+	//	early-out on its unchanged staged bindings and never reopen a scope.
+	RenderScopeVK.End(cmd);
+	RCache.invalidate_RT();
+	RenderTargetsVK.Transition(cmd, v_color, FALSE);
+	RenderTargetsVK.Transition(cmd, v_depth, FALSE);
+	RenderTargetsVK.Transition(cmd, v_motion, FALSE);
+	RenderTargetsVK.TransitionForCompute(cmd, img_out, TRUE);
+
+	g_naa_fsr_touched = true;
+	const bool dispatched = r5_fsr_dispatch(f);
+
+	//	Whatever the dispatch did, the output rests in GENERAL (never recorded on failure) and the draw path's
+	//	memo is stale.
+	RenderTargetsVK.TransitionForCompute(cmd, img_out, FALSE);
+	vk_draw_state_invalidate();
+	if (!dispatched)
+		return fail("r5_fsr_dispatch failed");
+
+	//	Copy-back. Same-format targets (HDR10: rt_scene is A16B16G16R16F too) take the transfer; the SDR
+	//	A8R8G8B8 scene takes the copy shader, which also does the F16 -> UNORM conversion.
+	if (!r5_ssfx_copy_direct(rt_sceneAA, rt_scene))
+	{
+		RCache.set_VS(g_comp_vs);
+		r5_set_single_RT(rt_scene->pRT, nullptr);
+		r5_open_overwrite(rt_scene, "ssfx native aa copy-back");
+		r5_set_pass(g_ssfx_copy_state, g_ssfx_copy_ps, "r5_ssfx_copy", &g_ssfx_copy_table, g_naa_copy_from_aa);
+		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
+	}
+
+	g_naa_fail_run = 0;
+	m_naa_have_history = TRUE;
+	m_naa_last_frame = Device.dwFrame;
 	return TRUE;
 }

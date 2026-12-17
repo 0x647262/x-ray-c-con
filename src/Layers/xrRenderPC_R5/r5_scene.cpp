@@ -3767,6 +3767,10 @@ void CRender::Render()
 	if (!menu_only && b_loaded && Target && Target->Valid())
 	{
 		phase = PHASE_NORMAL;
+		//	Dev-only FSR native AA gate, before the sky velocity pass and the G-buffer: the verdict
+		//	decides whether this frame's draws take the Halton jitter (ssfx_jitter) and whether the TAA
+		//	slot below belongs to FSR. Inert (one flag test) while r5_fsr_native_aa is off.
+		Target->native_aa_frame_begin(m_svp_frame);
 		//	Frame-start plumbing before any phase reads the exposure pool: the
 		//	one-time primes and the repoint of the tonemap alias at the completed
 		//	pool entry. The LIT sky draws immediately before the combine, into
@@ -4570,7 +4574,10 @@ void CRender::Render()
 			Target->ssfx_core_chain_reset();
 			{
 				R5_PHASE(R5P_ssfx_taa);
-				if (RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0.f)
+				//	FSR native AA owns the slot on a frame the gate honoured it; a failed dispatch leaves
+				//	rt_scene as the combine left it and the frame takes the SSFX TAA path below.
+				if (!(Target->native_aa_frame() && Target->phase_ssfx_native_aa()) &&
+				    RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0.f)
 					Target->phase_ssfx_taa();
 			}
 

@@ -69,6 +69,11 @@ struct R5LightConstNames
 	void clear() { *this = R5LightConstNames(); }
 };
 
+//	Dev-only FSR native AA (r5_rendertarget_ssfx.cpp): waits for the GPU and destroys the FSR context and the
+//	copy-back list, so nothing FSR owns outlives the device. Called with every Target teardown and from
+//	OnDeviceDestroy; safe to call repeatedly and when FSR was never used.
+void r5_ssfx_native_aa_teardown();
+
 class CRenderTarget
 {
 public:
@@ -1697,9 +1702,42 @@ private:
 	BOOL ssfxtaa_init();
 	BOOL m_ssfxtaa_ready = FALSE;
 	BOOL m_ssfxtaa_failed = FALSE;
+
+	//	Dev-only FSR native AA (console r5_fsr_native_aa): FSR upscaling at 1.0x replaces the SSFX TAA resolve.
+	//	rt_sceneAA is the dispatch's storage-capable output (R4's rt_sceneAA, absent on R5 until now): always
+	//	A16B16G16R16F, the format FSR writes its upscaled image in, created on the first dispatch and copied back
+	//	into rt_scene so everything after the TAA slot reads rt_scene as before. Released with the Target and
+	//	whenever the request is withdrawn.
+	ref_rt rt_sceneAA;
+	//	This frame's gate verdict (native_aa_frame_begin): the scene is Halton-jittered and the TAA slot is
+	//	phase_ssfx_native_aa's. Mirrored into r5_fsr_native_aa_frame for ssfx_jitter.
+	BOOL m_naa_frame = FALSE;
+	//	r5_fsr_available() verdict for this Target, asked once the request first reaches that step: 0 not asked,
+	//	1 usable, -1 not usable (the reason was logged once by the gate).
+	int m_naa_avail = 0;
+	//	The dispatch itself fell over (target/copy-stage setup or r5_fsr_dispatch): latched for this Target so the
+	//	log carries the one line and every later frame goes straight to SSFX TAA.
+	BOOL m_naa_failed = FALSE;
+	//	What the gate last logged, so a line is written on a change of state and never per frame.
+	int m_naa_logged = 0;
+	//	Engine frame of the last successful dispatch; FSR history is only continuous when this was the previous frame.
+	u32 m_naa_last_frame = 0;
+	BOOL m_naa_have_history = FALSE;
+	//	Releases rt_sceneAA and its copy-back list, and (r5_ssfx_native_aa_teardown) the FSR context.
+	void native_aa_release();
 public: //	called from CRender::Render (r5.cpp) - cross-class, same
 	//	exception, as for ssfx_prevpos_update
 	BOOL phase_ssfx_taa();
+	//	Top of the scene block, before the sky velocity pass and the G-buffer draw ssfx_jitter: decides whether the
+	//	r5_fsr_native_aa request is honoured this frame (R5 SSFX core, motion vectors, FSR loadable, not an SVP frame,
+	//	no earlier failure), latches r5_fsr_native_aa_frame accordingly and logs every change of state once. Turning the
+	//	request off while a context exists tears it down here.
+	void native_aa_frame_begin(bool svp_frame);
+	BOOL native_aa_frame() const { return m_naa_frame; }
+	//	The TAA slot when native_aa_frame(): FSR dispatch from rt_scene/rt_Depth/rt_MotionVectors into rt_sceneAA,
+	//	copied back into rt_scene, rt_prev_color refreshed. FALSE with nothing changed (rt_scene as the combine left
+	//	it) when anything was unavailable; the caller then runs phase_ssfx_taa this frame.
+	BOOL phase_ssfx_native_aa();
 	//	Start of the o.ssfx_core post-combine path (r5.cpp): TAA is its first
 	//	stage and reads/sharpens rt_scene in place, so both "which image is
 	//	current" flags must name rt_scene before it runs. phase_pp_chain resets
