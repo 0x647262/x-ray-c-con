@@ -460,21 +460,22 @@ xrLogger::~xrLogger()
 
 void xrLogger::InternalOpenLogFile()
 {
-    InternalCaptureLaunchIdentity();
+	// Vanilla: xray_<user>.log, previous log kept as .bkp. The main engine log
+	// carries no identity header; that lives in the dedicated renderer log.
+	xr_strconcat(logFileName, Core.ApplicationName, "_", Core.UserName, ".log");
 
-    CHECK_OR_EXIT(FS.path_exist("$logs$"), "Logger: '$logs$' path is not registered");
-    CHECK_OR_EXIT(InternalResolveUniqueLogPath("xray", logFileName),
-        "Logger: failed to resolve a unique engine log path");
+	//Alun: Backup existing log
+	xr_string backup_logFName = EFS.ChangeFileExt(logFileName, ".bkp");
+	FS.file_rename(logFileName, backup_logFName.c_str(), true);
+	//-Alun
 
-    logFile = FS.w_open(logFileName);
-    CHECK_OR_EXIT(logFile, make_string("Cannot create log file %s.", logFileName));
-
-    string256 header;
-    xr_sprintf(header, "# executable_sha256=%s", executableHash);
-    ((IWriter*)logFile)->w_string(header);
-    ((IWriter*)logFile)->w_string("# producer=xray");
-    xr_sprintf(header, "# launch_utc=%s", launchTimestampCompact);
-    ((IWriter*)logFile)->w_string(header);
+	// Falls back to the current directory when '$logs$' is not registered.
+	if (FS.path_exist("$logs$"))
+	{
+		FS.update_path(logFileName, "$logs$", logFileName);
+	}
+	logFile = FS.w_open(logFileName);
+	CHECK_OR_EXIT(logFile, "Can't create log file");
 }
 
 void xrLogger::InternalPrintRecord()
