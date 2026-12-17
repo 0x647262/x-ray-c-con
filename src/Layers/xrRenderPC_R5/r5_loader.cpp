@@ -1614,19 +1614,27 @@ void CRender::LoadBuffers(CStreamReader* base_fs, BOOL _alternative)
 			fs->r(dcl, bufferSize);
 			fs->advance(-(int)bufferSize);
 
-			u32 dcl_len = r5_decl_length(dcl) + 1;
+			//	The declaration scan is capped at the buffer it reads from; a
+			//	result at the cap means there was no D3DDECL_END within it.
+			const u32 decl_elements = r5_decl_length(dcl);
+			R_ASSERT2(decl_elements < R5_DECL_CAPACITY, "Could not load geometry. Vertex declaration has no terminator.");
+			u32 dcl_len = decl_elements + 1;
 			_DC[i].resize(dcl_len);
 			fs->r(_DC[i].begin(), dcl_len * sizeof(D3DVERTEXELEMENT9));
 
 			u32 vCount = fs->r_u32();
 			u32 vSize = r5_decl_vertex_size(dcl, 0);
-			total_kb += (vCount * vSize) / 1024;
+			//	u64: count * stride wraps u32 on a corrupt count, which would
+			//	allocate a small buffer and then read the full length into it.
+			const u64 vBytes = u64(vCount) * vSize;
+			R_ASSERT2(vBytes <= fs->elapsed(), "Could not load geometry. Vertex buffer exceeds the chunk.");
+			total_kb += u32(vBytes / 1024);
 
 			//	Staged through RAM because the source is a stream reader, which
 			//	has no contiguous pointer to hand the upload.
-			BYTE* pData = xr_alloc<BYTE>(vCount * vSize);
-			fs->r(pData, vCount * vSize);
-			dx10BufferUtils::CreateVertexBuffer(&_VB[i], pData, vCount * vSize);
+			BYTE* pData = xr_alloc<BYTE>(size_t(vBytes));
+			fs->r(pData, u32(vBytes));
+			dx10BufferUtils::CreateVertexBuffer(&_VB[i], pData, u32(vBytes));
 			xr_free(pData);
 		}
 		fs->close();
@@ -1642,11 +1650,13 @@ void CRender::LoadBuffers(CStreamReader* base_fs, BOOL _alternative)
 		for (u32 i = 0; i < count; i++)
 		{
 			u32 iCount = fs->r_u32();
-			total_kb += (iCount * 2) / 1024;
+			const u64 iBytes = u64(iCount) * 2;
+			R_ASSERT2(iBytes <= fs->elapsed(), "Could not load geometry. Index buffer exceeds the chunk.");
+			total_kb += u32(iBytes / 1024);
 
-			BYTE* pData = xr_alloc<BYTE>(iCount * 2);
-			fs->r(pData, iCount * 2);
-			dx10BufferUtils::CreateIndexBuffer(&_IB[i], pData, iCount * 2);
+			BYTE* pData = xr_alloc<BYTE>(size_t(iBytes));
+			fs->r(pData, u32(iBytes));
+			dx10BufferUtils::CreateIndexBuffer(&_IB[i], pData, u32(iBytes));
 			xr_free(pData);
 		}
 		fs->close();

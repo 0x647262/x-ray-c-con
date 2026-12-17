@@ -542,10 +542,10 @@ void CResourceManager::_DeleteGS(const SGS* gs)
 // D3DX9 declaration helpers, reimplemented so nothing in R5 depends on d3dx9.
 // The two the level loader also needs are declared in vkVertexDecl.h.
 // Element count up to but not including the D3DDECL_END marker.
-u32 r5_decl_length(const D3DVERTEXELEMENT9* dcl)
+u32 r5_decl_length(const D3DVERTEXELEMENT9* dcl, u32 capacity)
 {
 	u32 n = 0;
-	while (dcl[n].Stream != 0xFF)
+	while (n < capacity && dcl[n].Stream != 0xFF)
 		++n;
 	return n;
 }
@@ -575,10 +575,10 @@ static u32 r5_decl_type_size(u8 type)
 	}
 }
 
-u32 r5_decl_vertex_size(const D3DVERTEXELEMENT9* dcl, u32 stream)
+u32 r5_decl_vertex_size(const D3DVERTEXELEMENT9* dcl, u32 stream, u32 capacity)
 {
 	u32 size = 0;
-	for (u32 i = 0; dcl[i].Stream != 0xFF; ++i)
+	for (u32 i = 0; i < capacity && dcl[i].Stream != 0xFF; ++i)
 	{
 		if (dcl[i].Stream != stream)
 			continue;
@@ -668,7 +668,9 @@ SDeclaration* CResourceManager::_CreateDecl(D3DVERTEXELEMENT9* dcl)
 	// Create _new. dcl_code alone: the vertex-input state built from it lives
 	// inside each pipeline, keyed by this object's pointer.
 	SDeclaration* D = xr_new<SDeclaration>();
-	u32 dcl_size = r5_decl_length(dcl) + 1;
+	const u32 dcl_elements = r5_decl_length(dcl);
+	R_ASSERT2(dcl_elements < R5_DECL_CAPACITY, "vertex declaration has no D3DDECL_END");
+	u32 dcl_size = dcl_elements + 1;
 	D->dcl_code.assign(dcl, dcl + dcl_size);
 	D->dwFlags |= xr_resource_flagged::RF_REGISTERED;
 	v_declarations.push_back(D);
