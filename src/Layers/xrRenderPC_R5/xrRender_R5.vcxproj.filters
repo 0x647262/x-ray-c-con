@@ -150,6 +150,12 @@
     <ClInclude Include="r5_stubs.h">
       <Filter>R5</Filter>
     </ClInclude>
+    <ClInclude Include="r5_stubs_internal.h">
+      <Filter>R5</Filter>
+    </ClInclude>
+    <ClInclude Include="r5_bus_lifecycle.h">
+      <Filter>R5</Filter>
+    </ClInclude>
     <ClInclude Include="r5_debug_render.h">
       <Filter>R5</Filter>
     </ClInclude>
@@ -321,6 +327,24 @@
       <Filter>R5</Filter>
     </ClCompile>
     <ClCompile Include="r5_stubs.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_device_render.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_screenshot.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_selftest.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_shader_options.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_corpus_shader.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_bus_lifecycle.cpp">
       <Filter>R5</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRender\SH_Atomic.cpp">
@@ -745,9 +769,6 @@
     </ClCompile>
     <ClCompile Include="..\xrRender\Shader.cpp">
       <Filter>Refactored\Execution &amp; 3D\Shaders\Resources</Filter>
-    </ClCompile>
-    <ClCompile Include="r5_resmgr_stubs.cpp">
-      <Filter>R5</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkSamplerCache.cpp">
       <Filter>Vulkan</Filter>
