@@ -6,8 +6,6 @@
 
 #if defined(USE_VK)
 #	include "../xrRenderVK/vkRenderTarget.h"
-#	include "RenderDebug.h"
-#	include <algorithm>
 #endif
 
 dxUIRender UIRenderImpl;
@@ -180,21 +178,6 @@ void dxUIRender::GetActiveTextureResolution(Fvector2& res)
 	//	CUIStaticItem divides UVs by this size.
 	if (!T)
 	{
-#if defined(USE_VK)
-		//	A UI static with no texture is a content bug the 1x1 hides: name the
-		//	shader once so it shows up in a -dxdebug log.
-		if (RenderDebug::Enabled())
-		{
-			static xr_vector<xr_string> s_reported;
-			LPCSTR ps_name = RCache.get_ps_name();
-			const xr_string name = ps_name ? ps_name : "?";
-			if (std::find(s_reported.begin(), s_reported.end(), name) == s_reported.end())
-			{
-				s_reported.push_back(name);
-				Msg("! UI: static drawn with shader ps='%s' binds no pixel texture; sizing it 1x1", name.c_str());
-			}
-		}
-#endif
 		res.set(1.f, 1.f);
 		return;
 	}

@@ -16,27 +16,6 @@
 //	builds, so the declaration is all that is wanted.
 class light;
 
-//	W5-D3 details-split window counters (-dxdebug only). Defined and flushed in
-//	xrRenderVK/vkDetailManager_VS.cpp (the VK-only file), written from here
-//	and from DetailManager.cpp / DetailManager_CACHE.cpp, all behind RenderDebug::Enabled().
-//	Render thread, except cell_*/decomp which the MT_CALC worker may bump
-//	(serialised by m_mt_calc_guard; the window flush does not lock it, so a
-//	count can land one window late - acceptable for a diagnostic).
-#if defined(USE_VK)
-#	include "RenderDebug.h"
-#endif
-struct SVkDetailsD3
-{
-	u64 mt_ticks = 0; // QPC ticks of Render()'s MT_CALC() call
-	u32 frames = 0; // Render() calls that reached the MT_CALC bracket (window denominator)
-	u32 mt_hit = 0, mt_wait = 0, mt_inline = 0, mt_skip = 0; // exclusive per-frame classes
-	u32 cell_stay = 0, cell_move = 0; // computed frames: eye cell == cache_cx/cz, or not
-	u32 decomp = 0; // slots decompressed by cache_Update
-	u64 pack_ticks = 0; // hw_Render_dump instance pack + get_ConstantDirect, submit excluded
-	u64 submit_ticks = 0; // hw_Render_dump RCache.Render() calls
-	u64 ring_bytes = 0; // ConstantRingVK bytes written across hw_Render_dump calls
-};
-extern SVkDetailsD3 g_vk_details_d3;
 #else
 #include "light.h"
 #endif

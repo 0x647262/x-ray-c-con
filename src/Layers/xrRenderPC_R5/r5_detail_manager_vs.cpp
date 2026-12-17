@@ -174,17 +174,6 @@ struct SDetailCensusFrame
 static SDetailCensusFrame s_detail_census; // accumulating: the frame in progress
 static SDetailCensusFrame s_detail_census_closed; // snapshot: the last fully-closed frame
 
-//	Window counters (see SVkDetailsD3 in DetailManager.h for the fields and
-//	who writes them). Flushed + reset together with the census line below, under
-//	the same ~1 s throttle; nothing is printed when the window saw no
-//	CDetailManager::Render() frame.
-SVkDetailsD3 g_vk_details_d3;
-//	Contract with r5_scene.cpp: it times r5_vk_demand_touch_details()
-//	inside the R5P_details bracket (once per frame, under dxdebug) into these.
-//	Plain globals, reset by the D3 flush below.
-u64 g_vk_details_touch_ticks = 0;
-u64 g_vk_details_touch_calls = 0;
-
 void CDetailManager::hw_Render(light* L)
 {
 	PROF_EVENT("CDetailManager::hw_Render");
@@ -228,33 +217,6 @@ void CDetailManager::hw_Render(light* L)
 				    smap_total, s_detail_census_closed.instances[1][0], s_detail_census_closed.instances[1][1],
 				    s_detail_census_closed.instances[1][2],
 				    Device.Statistic->RenderDUMP_DT_Count);
-
-				//	Sub-phase split of the details frame. Per-frame figures use
-				//	d3.frames (Render() calls) as the denominator, except cell_stay,
-				//	which is over the frames whose compute actually ran (stay+move;
-				//	equal to d3.frames unless a frame was skipped, d3.mt_skip).
-				//	mt_hit% = 100 - inline% - wait% - skip%.
-				SVkDetailsD3& d3 = g_vk_details_d3;
-				if (d3.frames)
-				{
-					const double ms_per_tick = 1000.0 / double(CPU::qpc_freq ? CPU::qpc_freq : 1);
-					const double inv_f = 1.0 / double(d3.frames);
-					const u32 cells = d3.cell_stay + d3.cell_move;
-					RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-					    "VK details split: mt=%.2f(inline=%.0f%% wait=%.0f%%) pack=%.2f submit=%.2f touch=%.2f | "
-					    "cell_stay=%.0f%% decomp=%.1f/f ringMB=%.2f/f",
-					    double(d3.mt_ticks) * ms_per_tick * inv_f,
-					    100.0 * double(d3.mt_inline) * inv_f, 100.0 * double(d3.mt_wait) * inv_f,
-					    double(d3.pack_ticks) * ms_per_tick * inv_f,
-					    double(d3.submit_ticks) * ms_per_tick * inv_f,
-					    double(g_vk_details_touch_ticks) * ms_per_tick * inv_f,
-					    cells ? 100.0 * double(d3.cell_stay) / double(cells) : 0.0,
-					    double(d3.decomp) * inv_f,
-					    double(d3.ring_bytes) / (1024.0 * 1024.0) * inv_f);
-				}
-				d3 = SVkDetailsD3();
-				g_vk_details_touch_ticks = 0;
-				g_vk_details_touch_calls = 0;
 			}
 		}
 		++s_detail_census.episodes;
@@ -376,20 +338,6 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 	CTimer t_total;
 	if (RenderDebug::Enabled())
 		t_total.Start();
-
-	//	Ring-bytes bracket: ONE read pair per dump call, no per-write work.
-	//	ConstantRingVK.cursor only resets in OnFrameBegin (never inside a frame),
-	//	so within this call it cannot wrap; when the primary slice fills,
-	//	VK_ConstantRing::Alloc spills to a separate buffer tracked by spill_cursor,
-	//	which is counted too. A mid-dump EnsureSpill() that swaps the spill
-	//	buffer restarts spill_cursor at 0, so a changed spill_buffer handle means
-	//	"bytes since the swap" (spill_cursor after) - bytes written to the retired
-	//	spill buffer before the swap are not recoverable and are not counted
-	//	(an under-count only on a frame that spills, which also trips the ring's
-	//	own spill diagnostics).
-	const VkDeviceSize d3_ring0 = RenderDebug::Enabled() ? ConstantRingVK.cursor : 0;
-	const VkDeviceSize d3_spill0 = RenderDebug::Enabled() ? ConstantRingVK.spill_cursor : 0;
-	const VkBuffer d3_spill_buf0 = RenderDebug::Enabled() ? ConstantRingVK.spill_buffer : VK_NULL_HANDLE;
 
 	//	Function-local rather than file-scope, and that is not a style choice.
 	//	g_pStringContainer is created at runtime, by xrMemory::_initialize, so
@@ -551,13 +499,6 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 					RCache.set_c(strDir2DPrev, prev_wind);
 				}
 
-				//	Pack bracket: ONE QPC pair per (object, pass) from the first
-				//	by-name get_ConstantDirect through the last batch flush, minus the
-				//	RCache.Render() ticks (submit_ticks) that ran inside it. The two
-				//	closes are the `!c_storage` continue and the end of the pass body.
-				const u64 d3_pk_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
-				const u64 d3_pk_sub0 = g_vk_details_d3.submit_ticks;
-
 				if (write_invariants && ps_ssfx_grass_interactive.y > 0)
 				{
 					RCache.set_c(strGrassSetup, ps_ssfx_int_grass_params_1);
@@ -633,12 +574,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 					c_storage = (Fvector4*)pVData;
 				}
 				if (!c_storage)
-				{
-					if (RenderDebug::Enabled())
-						g_vk_details_d3.pack_ticks += (CPU::QPC() - d3_pk_t0) -
-						    (g_vk_details_d3.submit_ticks - d3_pk_sub0);
 					continue;
-				}
 
 				u32 dwBatch = 0;
 
@@ -745,9 +681,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 								RCache.Render(D3DPT_TRIANGLELIST, vOffset, 0, dwCNT_verts, iOffset, dwCNT_prims);
 								if (RenderDebug::Enabled())
 								{
-									const u64 probe_dt = CPU::QPC() - probe_t0;
-									s_probe_submit_ticks += probe_dt;
-									g_vk_details_d3.submit_ticks += probe_dt;
+									s_probe_submit_ticks += CPU::QPC() - probe_t0;
 								}
 							}
 							if (RenderDebug::Enabled())
@@ -809,9 +743,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 						RCache.Render(D3DPT_TRIANGLELIST, vOffset, 0, dwCNT_verts, iOffset, dwCNT_prims);
 						if (RenderDebug::Enabled())
 						{
-							const u64 probe_dt = CPU::QPC() - probe_t0;
-							s_probe_submit_ticks += probe_dt;
-							g_vk_details_d3.submit_ticks += probe_dt;
+							s_probe_submit_ticks += CPU::QPC() - probe_t0;
 						}
 					}
 					if (RenderDebug::Enabled())
@@ -822,9 +754,6 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 					}
 					RCache.stat.r.s_details.add(dwCNT_verts);
 				}
-				if (RenderDebug::Enabled())
-					g_vk_details_d3.pack_ticks += (CPU::QPC() - d3_pk_t0) -
-					    (g_vk_details_d3.submit_ticks - d3_pk_sub0);
 			}
 			// Clean up
 			// KD: we must not clear vis on r2 since we want details shadows
@@ -847,14 +776,6 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 	//	per-command and this path issues a push-descriptor plus a draw per batch,
 	//	so the layers land almost entirely in here and would frame a validation
 	//	artefact as a draw-path defect.
-	if (RenderDebug::Enabled())
-	{
-		VkDeviceSize ring_bytes = ConstantRingVK.cursor - d3_ring0;
-		ring_bytes += (ConstantRingVK.spill_buffer == d3_spill_buf0) ? (ConstantRingVK.spill_cursor - d3_spill0)
-		                                                              : ConstantRingVK.spill_cursor;
-		g_vk_details_d3.ring_bytes += ring_bytes;
-	}
-
 	if (RenderDebug::Enabled())
 		s_t_dump += t_total.GetElapsed_sec() * 1000.f;
 	if (RenderDebug::Enabled() && RenderDebug::Throttled(s_last_dump_ms, 10000))
