@@ -761,7 +761,7 @@ void TraverseSectors(CSector_R5* seed, const CFrustum& frustum, const Fvector& v
 		*stats = state.counters;
 }
 
-//	The former in-call -dxdebug block. Render thread only, fed the stats a
+//	-dxdebug report, kept out of TraverseSectors itself. Render thread only, fed the stats a
 //	finished walk produced.
 void R5_TraverseReport(CSector_R5* seed, const Fvector& vBase, u32 options, const SectorTraverseStats& counters)
 {
@@ -892,64 +892,37 @@ void CRender::detectSectorsFrustum(CSector_R5* sector, const CFrustum& frustum, 
 //			return false;
 //		}
 //
-//	`SectorsCount() <= 1` is that function's OWN early-true, ported verbatim
-//	below: a level whose portal graph is trivial (0 or 1 sector) has
-//	nothing this gate can meaningfully reject against. R4's per-sector
-//	visibility test, CDSGraphManager::is_sector_visible
-//	(r__dsgraph_manager.h), is a SEPARATE, nested function called inside
-//	the loop above - `if (sector == i_start) return true;` then a
-//	membership-plus-non-empty lookup into that frame's traverse-reached
-//	frustum map, `if (m_sector_frustums.find(sector)) return
-//	!node->val.first.empty()`. The membership-plus-non-empty half is the
-//	exact shape m_camera_sector_frustums' existing R5 consumers already
-//	use (r5.cpp's static/dynamic/particle admission: `auto reached =
-//	m_camera_sector_frustums.find(owner); if (reached ==
-//	m_camera_sector_frustums.end()) ...`), reused verbatim below. Its
-//	`sector == i_start` half needs no separate R5 branch: TraverseSectors
-//	(above) pushes the seed sector's own frustum into out_frustums
-//	unconditionally on first entry (traverse_recurse's push at the top of
-//	its body, "verbatim R4" per that function's own comment), so
-//	pLastSector already satisfies the membership test the same way every
-//	other reached sector does.
+//	`SectorsCount() <= 1` is that function's OWN early-true, ported verbatim below: a level whose portal graph is trivial (0
+//	or 1 sector) has nothing this gate can reject against. R4's per-sector visibility test, CDSGraphManager::is_sector_visible
+//	(r__dsgraph_manager.h), is a SEPARATE nested function: `if (sector == i_start) return true;` then a membership-plus-non-empty
+//	lookup into that frame's traverse-reached frustum map (`if (m_sector_frustums.find(sector)) return
+//	!node->val.first.empty()`). The membership-plus-non-empty half is the shape m_camera_sector_frustums' R5 consumers use
+//	(r5_scene.cpp's static/dynamic/particle admission: `auto reached = m_camera_sector_frustums.find(owner); if (reached ==
+//	m_camera_sector_frustums.end()) ...`), reused below. The `sector == i_start` half needs no separate R5 branch:
+//	TraverseSectors pushes the seed sector's own frustum into out_frustums unconditionally on first entry (traverse_recurse's
+//	push at the top of its body, "verbatim R4"), so pLastSector satisfies the membership test like every other reached sector.
 //
-//	R4's `m_sectors` is this light's OWN detectSectors_sphere/frustum
-//	result (light::get_sectors(), same file) - CLight_R5::m_light_sectors
-//	(r5.h) is that field's port, refreshed here through
-//	detectSectorsBox (POINT)/detectSectorsFrustum (SPOT) above, the exact
-//	pair get_sectors() itself calls through detectSectors_sphere/frustum.
+//	R4's `m_sectors` is this light's OWN detectSectors_sphere/frustum result (light::get_sectors(), same file) -
+//	CLight_R5::m_light_sectors (r5.h) is that field's port, refreshed here through detectSectorsBox (POINT)/
+//	detectSectorsFrustum (SPOT) above, the pair get_sectors() itself calls through detectSectors_sphere/frustum.
 //
-//	Deliberate R5 divergence, explicit product direction, preserved by Pass
-//	6's fix: R4's loop rejects (returns false) whenever get_sectors() could
-//	not resolve this light's own seed sector on THIS call - but light::
-//	get_sectors() retries SpatialComponent->spatial_updatesector() on
-//	EVERY call while the seed stays unresolved (`if(0==sector)
-//	spatial_updatesector()`), so an R4 light only ever vanishes for the
-//	calls before its seed settles, never permanently. This gate keeps R5's
-//	product decision to ADMIT rather than reject while the seed is
-//	unresolved - a light this renderer cannot yet place must not simply
-//	vanish - but now also preserves R4's RETRY, which the unconditional
-//	dirty/gen stamp below used to defeat: resolve_smap_sector() (r5.cpp)
-//	clears its OWN m_smap_sector_dirty unconditionally once it runs, even
-//	on a null result, so replaying this block would still hand back the
-//	same cached miss without ever calling detectSector() again. The
-//	seed_unresolved branch below re-arms m_smap_sector_dirty directly
-//	(this class's `friend class CRender` grant, the same access
-//	render_smap_static_cached already uses on m_static_caster_cache) so
-//	the NEXT resolve_smap_sector() call - from this gate, or from
-//	render_spot_smap/render_point_smap - retries the raw lookup.
-//	m_light_sectors_dirty/_gen are left unstamped for the same reason, so
-//	THIS gate also re-enters the block on every future call until a seed
-//	resolves. A resolved-but-genuinely-empty walk (this light's own
-//	portal touch reached no sector) is the only case that now stamps
-//	clean and rejects - matching R4's loop falling through an equally
-//	empty m_sectors to `return false`, once "empty because unresolved"
-//	and "empty because resolved-and-isolated" are told apart.
+//	Deliberate R5 divergence (product direction): R4's loop rejects (returns false) whenever get_sectors() could not resolve
+//	this light's own seed sector on THIS call - but light::get_sectors() retries SpatialComponent->spatial_updatesector() on
+//	EVERY call while the seed stays unresolved (`if(0==sector) spatial_updatesector()`), so an R4 light only vanishes for the
+//	calls before its seed settles, never permanently. This gate ADMITS rather than rejects while the seed is unresolved (a light
+//	this renderer cannot yet place must not simply vanish) but preserves R4's RETRY: resolve_smap_sector() (this file) clears its
+//	OWN m_smap_sector_dirty unconditionally once it runs, even on a null result, so an unconditional dirty/gen stamp would hand
+//	back the same cached miss without ever calling detectSector() again. The seed_unresolved branch below therefore re-arms
+//	m_smap_sector_dirty directly (this class's `friend class CRender` grant, the access render_smap_static_cached uses on
+//	m_static_caster_cache) so the NEXT resolve_smap_sector() call - from this gate, or from render_spot_smap/render_point_smap -
+//	retries the raw lookup. m_light_sectors_dirty/_gen are left unstamped for the same reason, so THIS gate also re-enters the
+//	block on every future call until a seed resolves. A resolved-but-genuinely-empty walk (this light's own portal touch reached
+//	no sector) is the only case that stamps clean and rejects - matching R4's loop falling through an equally empty m_sectors to
+//	`return false`, once "empty because unresolved" and "empty because resolved-and-isolated" are told apart.
 //
-//	Five-branch admission census, printed alongside the existing
-//	admitted/rejected line (r5_rendertarget.cpp): trivial + seed_unresolved
-//	+ walk_empty + visible + not_visible must sum to the total number of
-//	calls this gate receives, so a zero in any one branch is decidable
-//	rather than assumed.
+//	Five-branch admission census, printed alongside the admitted/rejected line (r5_rendertarget_accum.cpp): trivial +
+//	seed_unresolved + walk_empty + visible + not_visible must sum to the total number of calls this gate receives, so a zero in
+//	any one branch is decidable rather than assumed.
 u32 g_sector_admission_trivial = 0;
 u32 g_sector_admission_seed_unresolved = 0;
 u32 g_sector_admission_walk_empty = 0;
@@ -982,7 +955,7 @@ bool CRender::light_visible_from_sectors(CLight_R5* L)
 		}
 
 		//	Same-shaped file-local collector as StaticSectorCollector
-		//	(r5.cpp's render_scene_static) - detectSectorsBox/Frustum take
+		//	(r5_scene.cpp's render_scene_static) - detectSectorsBox/Frustum take
 		//	a SectorVisitor (fastdelegate), which cannot bind a
 		//	capturing lambda directly.
 		struct LightSectorCollector
@@ -1020,24 +993,13 @@ bool CRender::light_visible_from_sectors(CLight_R5* L)
 
 	if (L->m_light_sectors.empty())
 	{
-		//	Structurally unreachable under the current detectSectorsBox/
-		//	Frustum (this file, above): both unconditionally `emit(sector)`
-		//	- the resolved seed itself - before any portal query, so once
-		//	`seed` is non-null (the only way this block runs) m_light_sectors
-		//	always contains at least that one entry. R4's shared
-		//	detectSectors_sphere/frustum (r__sector_detect.cpp:156-159,
-		//	183-186) have the identical property: `m_sectors.insert(sector)`
-		//	unconditionally, before their own portal walk - so this counter
-		//	reading zero is a PROVEN structural fact shared with R4, not an
-		//	unverified "gate never fires" zero. Required defensive census
-		//	branch, distinct from seed_unresolved above (a null seed never
-		//	reaches this check at all - it returns earlier): this reads
-		//	zero-by-construction for the current seed-inclusive detectors,
-		//	on both sides of the port, and would only ever fire if a future
-		//	change to either collector's own seed-emission stopped being
-		//	unconditional. Not a case R4's loop can currently fall through
-		//	to either - kept for the fold's five-branch contract and as a
-		//	genuine reject path if that invariant is ever weakened.
+		//	Structurally unreachable under the current detectSectorsBox/Frustum (this file, above): both unconditionally
+		//	`emit(sector)` - the resolved seed itself - before any portal query, so once `seed` is non-null (the only way this block runs)
+		//	m_light_sectors always contains at least that entry. R4's shared detectSectors_sphere/frustum (r__sector_detect.cpp:156-159,
+		//	183-186) have the same property (`m_sectors.insert(sector)` unconditionally before their portal walk), so this counter reading
+		//	zero is a PROVEN structural fact shared with R4, not an unverified "gate never fires" zero. It is distinct from
+		//	seed_unresolved above (a null seed returns earlier) and is kept as a defensive census branch for the five-branch contract,
+		//	and as a genuine reject path should either collector's seed emission ever stop being unconditional.
 		++g_sector_admission_walk_empty;
 		return false;
 	}

@@ -4,15 +4,12 @@
 //	lists live in r5.h; the shadow maps are in r5_smap.cpp, the rest of CRender
 //	in r5.cpp, and what the three share in r5_internal.h.
 //	Two things to know before editing:
-//	1. The phase order in CRender::Render is R4's and is load-bearing. Beyond
-//	the obvious target dependencies, game code called from these passes has
-//	ORDER-DEPENDENT SIDE EFFECTS: renderable_Render decides what an object
-//	contributes from the phase it is called in, and CActor's shadow arm un-
-//	hides head bones that the first-person body draw then re-hides. Moving a
-//	call can change the picture in a way no draw-state census can see. 2. Every
-//	`continue` in render_scene_static owns a counter, and the throttled report
-//	checks that the dispositions sum to the visual count. An uncounted exit is
-//	geometry dropped without a name; that has happened.
+//	1. The phase order in CRender::Render is R4's and is load-bearing. Beyond the obvious target dependencies, game code called
+//	from these passes has ORDER-DEPENDENT SIDE EFFECTS: renderable_Render decides what an object contributes from the phase it
+//	is called in, and CActor's shadow arm un-hides head bones that the first-person body draw then re-hides. Moving a call can
+//	change the picture in a way no draw-state census can see.
+//	2. Every `continue` in render_scene_static owns a counter, and the throttled report checks that the dispositions sum to the
+//	visual count. An uncounted exit is geometry dropped without a name.
 //	The walks draw immediately rather than building a graph, so work a later
 //	scope must own (distortion, emissive, forward-blended, wallmarks, LOD
 //	impostors) is stashed in a member list here and drained by the pass holding
@@ -24,8 +21,8 @@
 #include "r5_stubs.h"
 #include "r5_vk_demand.h"
 #include "../xrRender/FBasicVisual.h"
-#include "../xrRender/FVisual.h" // Fvisual::m_fast/rm_geom - W5-D4 MDI legal-key probe
-#include "../xrRender/FProgressive.h" // FProgressive::vk_resolve_draw - 5B R5MdiReplay
+#include "../xrRender/FVisual.h" // Fvisual::m_fast/rm_geom (MDI legal-key probe)
+#include "../xrRender/FProgressive.h" // FProgressive::vk_resolve_draw (R5MdiReplay)
 #include "../xrRender/DetailManager.h"
 #include "../xrRender/DetailModel.h"
 #include "r5_rendertarget.h"
@@ -64,7 +61,7 @@
 //	r5_report_once: the shared budget table the add_Dynamic diagnostic and
 //	the level-transition re-arm go through.
 #include "../xrRenderVK/vkDraw.h"
-#include "../xrRenderVK/vkState.h" // vkState::z_enable/z_write/z_func - 5B pass legality
+#include "../xrRenderVK/vkState.h" // vkState::z_enable/z_write/z_func (pass legality)
 #include "../xrRenderVK/vkLog.h"
 #include "../xrRender/dxRenderDeviceRender.h"
 #include "../xrRenderVK/vkSH_Texture.h" // r5_texture_prefetch_stage - models_Prefetch below
@@ -111,33 +108,21 @@ namespace
 	}
 }
 
-//	W5-D3 cross-agent contract: the ticks CRender::Render spends in
-//	r5_vk_demand_touch_details inside the R5P_details bracket, and the number
-//	of calls, accumulated under RenderDebug::Enabled() only. Defined in
-//	xrRenderVK/vkDetailManager_VS.cpp, which converts them to milliseconds and
+//	Ticks CRender::Render spends in r5_vk_demand_touch_details inside the R5P_details bracket, and the number of calls,
+//	accumulated under RenderDebug::Enabled() only. Defined in r5_detail_manager_vs.cpp, which converts them to milliseconds and
 //	prints/resets them on its 'VK details split:' window line.
 extern u64 g_vk_details_touch_ticks;
 extern u64 g_vk_details_touch_calls;
 
-//	CDetailManager (grass/details) draws through its own hw_Render_dump batches
-//	in vkDetailManager_VS.cpp, never through an r5.cpp `->Render(` site, so it
-//	had zero demand coverage - the only category in this renderer that could
-//	genuinely coast to "no demand signal at all" (vkResidency.cpp's
-//	r5_vk_residency_auto_wanted) while its textures are visibly on screen.
-//	vkDetailManager_VS.cpp is out of this port's edit scope, so this walks the
-//	SAME public data hw_Render reads (CDetailManager::objects/m_visibles,
-//	DetailManager.h) from r5.cpp instead of instrumenting the draw call itself
-//	- the demand helper (r5_vk_demand.cpp) stays a pure pass-stamper with no
-//	CDetailManager coupling. var_id/lod_id mapping verified against
-//	vkDetailManager_VS.cpp's own hw_Render (the three hw_Render_dump call
-//	sites): wave0 is m_visibles[1]->E[0], wave1 is m_visibles[2]->E[0], still
-//	is m_visibles[0]->E[1] - NOT array order, the actual (var_id, lod_id)
-//	arguments each dump call passes. ssa formula matches every other call
-//	site's `sphere.R^2 / distSQ` shape: SlotItem::distance is already squared
-//	(DetailManager.cpp, `Item.distance = dist_sq`), and the per-instance
-//	effective radius is the model's bv_sphere.R scaled by the instance's own
-//	SlotItem::scale (DetailManager.h's own SlotItem comment: "scale" per
-//	bush/instance).
+//	CDetailManager (grass/details) draws through its own hw_Render_dump batches in r5_detail_manager_vs.cpp, never through a
+//	`->Render(` site, so it would have no demand coverage - the only category in this renderer that could coast to "no demand
+//	signal at all" (vkResidency.cpp's r5_vk_residency_auto_wanted) while its textures are visibly on screen. This walks the SAME
+//	public data hw_Render reads (CDetailManager::objects/m_visibles, DetailManager.h) instead of instrumenting the draw call, so
+//	the demand helper (r5_vk_demand.cpp) stays a pure pass-stamper with no CDetailManager coupling. The var_id/lod_id mapping
+//	follows r5_detail_manager_vs.cpp's hw_Render (the three hw_Render_dump call sites): wave0 is m_visibles[1]->E[0], wave1 is
+//	m_visibles[2]->E[0], still is m_visibles[0]->E[1] - NOT array order. The ssa formula matches every other call site's
+//	`sphere.R^2 / distSQ` shape: SlotItem::distance is already squared (DetailManager.cpp, `Item.distance = dist_sq`), and the
+//	per-instance effective radius is the model's bv_sphere.R scaled by the instance's SlotItem::scale.
 static void r5_vk_demand_touch_details(CDetailManager* Details)
 {
 	//	Same predicates CDetailManager::Render() itself gates on
@@ -356,40 +341,24 @@ void CRender::render_scene_distort()
 	m_distort_active = !m_distort.empty();
 	if (!m_distort_active)
 	{
-		//	Unconditional -
-		//	phase_distort_begin() (r5_rendertarget.cpp) now forces its own scope
-		//	open (RCache.set_RT_apply()) so this call always lands the
-		//	127/127/0/127 neutral, whether m_distort is empty because
-		//	-nodistort holds it empty for the WHOLE session (the original,
-		//	narrower gate this replaces - session-long undefined memory for
-		//	mode 12's raw-rt_Distort debug decode) or merely because NOTHING
-		//	distortive happened to be in view THIS frame (the gap that gate
-		//	left: distortion enabled, mode 12 would have shown the last frame
-		//	that DID draw something, not this frame's true empty state). See
-		//	phase_distort_begin's own comment for the force-open mechanism and
-		//	R4 citation.
+		//	Unconditional: phase_distort_begin() (r5_rendertarget.cpp) forces its own scope open (RCache.set_RT_apply()), so this call
+		//	always lands the 127/127/0/127 neutral, whether m_distort is empty because -nodistort holds it empty for the WHOLE session
+		//	(otherwise undefined memory for mode 12's raw-rt_Distort debug decode) or merely because nothing distortive was in view THIS
+		//	frame (mode 12 would otherwise show the last frame that drew something). See phase_distort_begin's comment for the
+		//	force-open mechanism and R4 citation.
 		Target->phase_distort_begin();
 		return;
 	}
 	Target->phase_distort_begin();
-	//	R4's own three-phase drain (r_dsgraph_render_distort): static, THEN
-	//	non-HUD dynamic, THEN HUD (world projection covers the first two, one
-	//	CHudInitializer swap for the third instead of per entry). Static and
-	//	dynamic sort DESCENDING by distSQ - mapStaticSorted/ mapDynamicSorted
-	//	are declared `mapSorted<float,true,false,false, true>`; the 4th
-	//	template arg is the Distort field's Reverse (r__dsgraph_types.h's
-	//	mapSorted<T, Reverse1,Reverse2,Reverse3,Reverse4> ctor list, Distort
-	//	binds Reverse4), and DSGraphItem::operator< with Reverse=true compares
-	//	`other.sortKey < sortKey` - ascending by THIS operator is descending by
-	//	distSQ (opposite of Wmark/Emissive, same direction as the strict-B2F
-	//	Sorted bucket). mapHUDSorted is declared differently -
-	//	`mapSorted<float,true,false,false,false>` - Reverse4=FALSE, so its
-	//	Distort list sorts ASCENDING: nearest first, nearest drawn LAST. Since
-	//	the distortion write overwrites rather than blends (this same
-	//	function's own comment above render_scene_distort), drawing nearest
-	//	last is what makes the near element win an overlap; sorting HUD
-	//	descending like the other two phases (as this loop used to) makes the
-	//	FAR element win instead.
+	//	R4's three-phase drain (r_dsgraph_render_distort): static, THEN non-HUD dynamic, THEN HUD (world projection covers the first
+	//	two, one CHudInitializer swap for the third instead of per entry). Static and dynamic sort DESCENDING by distSQ:
+	//	mapStaticSorted/mapDynamicSorted are `mapSorted<float,true,false,false,true>`; the 4th template arg is the Distort field's
+	//	Reverse (r__dsgraph_types.h), and DSGraphItem::operator< with Reverse=true compares `other.sortKey < sortKey`, so ascending
+	//	by this operator is descending by distSQ (opposite of Wmark/Emissive, same direction as the strict-B2F Sorted bucket).
+	//	mapHUDSorted is `mapSorted<float,true,false,false,false>` - Reverse4=FALSE - so its Distort list sorts ASCENDING: nearest
+	//	first, nearest drawn LAST. Since the distortion write overwrites rather than blends (see the comment above
+	//	render_scene_distort), drawing nearest last makes the near element win an overlap; sorting HUD descending like the other
+	//	two phases would make the FAR element win.
 	static xr_vector<const DistortEntry*> s_distort_phase;
 	const auto by_distSQ_desc = [](const DistortEntry* a, const DistortEntry* b)
 	{ return a->distSQ > b->distSQ; };
@@ -464,28 +433,19 @@ void CRender::render_scene_distort()
 	m_distort.clear();
 }
 
-//	Water surfaces drawn forward into the post-composite image with depth test
-//	on and write off, occluded by the scene geometry the base pass already
-//	wrote. The caller opens that scope with phase_forward_begin, so the colour
-//	target is rt_scene while the bloom set is alive and the swapchain
-//	otherwise, rt_MotionVectors sits at slot 2 and rt_Depth stays attached -
-//	this pass binds no target of its own, and no rt_Distort is in the set, so
-//	whatever distortion the element writes has nowhere to land here. The
-//	colour contributed is whatever it emits, alpha-blended on top of the sky
-//	and scene. Follows the same wind-constant set as the shared
-//	r_dsgraph_render_water().
+//	Water surfaces drawn forward into the post-composite image with depth test on and write off, occluded by the scene
+//	geometry the base pass wrote. The caller opens that scope with phase_forward_begin, so the colour target is rt_scene while
+//	the bloom set is alive and the swapchain otherwise, rt_MotionVectors sits at slot 2 and rt_Depth stays attached; this pass
+//	binds no target of its own and no rt_Distort is in the set, so whatever distortion the element writes has nowhere to land.
+//	The colour contributed is whatever it emits, alpha-blended on top of the sky and scene. Follows the same wind-constant set
+//	as the shared r_dsgraph_render_water().
 //
-//	With o.ssfx_water set, ONE global shader draws every node instead of each
-//	visual's own element - R4's own rule (r__dsgraph_render.cpp's mapWater
-//	drain: `if (o.ssfx_water) RCache.set_Shader(Target->s_ssfx_water)` before
-//	every V->Render). set_Shader is E[0] at pass 0, so it is a replacement,
-//	not a merge, and set_Element(E[0]) here is the identical binding. Nothing
-//	is lost by it: both shader scripts declare their own textures, samplers
-//	and state, and neither reads the visual's texture list, so the override
-//	arrives fully bound. The two differ in what they SAMPLE - the ssfx script
-//	names the water-SSR reflection, the wave height map and the perlin/
-//	caustics set, which is why the producer passes' output only reaches the
-//	screen through it.
+//	With o.ssfx_water set, ONE global shader draws every node instead of each visual's own element - R4's rule
+//	(r__dsgraph_render.cpp's mapWater drain: `if (o.ssfx_water) RCache.set_Shader(Target->s_ssfx_water)` before every
+//	V->Render). set_Shader is E[0] at pass 0, so it is a replacement, not a merge, and set_Element(E[0]) here is the identical
+//	binding. Nothing is lost: both shader scripts declare their own textures, samplers and state, and neither reads the
+//	visual's texture list. They differ in what they SAMPLE - the ssfx script names the water-SSR reflection, the wave height
+//	map and the perlin/caustics set, which is why the producer passes' output only reaches the screen through it.
 bool CRender::ssfx_ice_on() const
 {
 	return o.ssfx_ice && Target && Target->s_ssfx_ice._get();
@@ -558,66 +518,38 @@ void CRender::render_scene_water(bool ice)
 	RCache.set_xform_world(Fidentity);
 }
 
-//	Self-illuminated elements drawn into the light accumulator, mirroring
-//	R4's DEFER_SELF_ILLUM block (r4_R_render.cpp): the E[4] elements add
-//	their colour on top of the dynamic lights phase_accumulate just wrote,
-//	and the composite reads the sum in the same frame. The elements carry
-//	their own blend state - additive for the emissive shaders - so set_Element
-//	is all the pass needs to do. R4 additionally calls set_Stencil with
-//	ALWAYS/REPLACE and ref 0x01 at this site (CRender::Render,
-//	r4_R_render.cpp, both arms of its msaa branch), but the REPLACE never
-//	executes. set_Stencil only mutates dx10StateManager's pending
-//	depth-stencil DESC, and that desc becomes a state object only in
-//	dx10StateManager::Apply, under m_bDSSChanged - which
-//	SetDepthStencilState clears unconditionally, ahead of its own
-//	pointer compare, so the first emissive element's set_Element ->
-//	dx10State::Apply drops it whether or not the blender's state object was
-//	already current. Only the stencil REFERENCE survives, through
-//	SetStencilRef, and it is overridden again by any pass that declares one.
-//	So the REPLACE never retires a marker, which is the only thing this site
-//	was ever claimed to do; a bare reference writes nothing. The mounted E[4]
-//	elements' own stencil programs were not read, so this says R4 retires no
-//	marker BY THIS CALL, not that none is ever retired here. R5 omits the
-//	write; the one
-//	post-emissive stencil consumer is the scene-combine element
-//	phase_composite draws (composite_init, r5_rendertarget.cpp). Its test is
-//	LESSEQUAL with the REFERENCE as the left operand - 0x01 <= stencil,
-//	through a full read mask - which is how it admits every G-buffer pixel
-//	(bit 0 set) and rejects the sky at 0, so an un-retired marker of 7 or 9
-//	passes it exactly as a retired 1 would. The accumulator
-//	scope keeps the scene depth-stencil for the whole phase now; this pass
-//	re-attaches rt_Depth for its own depth test so an occluded lamp does not
-//	glow through a wall.
-//	HUD entries re-apply the HUD projection, the same convention
-//	render_scene_distort uses and the same one
-//	CDSGraphManager::r_dsgraph_render_emissive uses for mapHUDSorted.Emissive.
+//	Self-illuminated elements drawn into the light accumulator, mirroring R4's DEFER_SELF_ILLUM block (r4_R_render.cpp): the
+//	E[4] elements add their colour on top of the dynamic lights phase_accumulate just wrote, and the composite reads the sum in
+//	the same frame. The elements carry their own blend state (additive for the emissive shaders), so set_Element is all the
+//	pass needs.
+//	R4 additionally calls set_Stencil with ALWAYS/REPLACE and ref 0x01 at this site (CRender::Render, r4_R_render.cpp, both arms
+//	of its msaa branch), but the REPLACE never executes: set_Stencil only mutates dx10StateManager's pending depth-stencil DESC,
+//	which becomes a state object only in dx10StateManager::Apply under m_bDSSChanged, and SetDepthStencilState clears that flag
+//	unconditionally ahead of its pointer compare, so the first emissive element's set_Element -> dx10State::Apply drops it. Only
+//	the stencil REFERENCE survives (via SetStencilRef) and any pass that declares one overrides it. So R4 retires no marker BY
+//	THIS CALL (the mounted E[4] elements' own stencil programs were not read, so this does not say none is ever retired here).
+//	R5 omits the write; the one post-emissive stencil consumer is the scene-combine element phase_composite draws
+//	(composite_init, r5_rendertarget.cpp), whose test is LESSEQUAL with the REFERENCE as the left operand - 0x01 <= stencil
+//	through a full read mask - which admits every G-buffer pixel (bit 0 set) and rejects the sky at 0, so an un-retired marker
+//	of 7 or 9 passes exactly as a retired 1 would.
+//	The accumulator scope keeps the scene depth-stencil for the whole phase; this pass re-attaches rt_Depth for its own depth
+//	test so an occluded lamp does not glow through a wall. HUD entries re-apply the HUD projection, the same convention
+//	render_scene_distort and CDSGraphManager::r_dsgraph_render_emissive (mapHUDSorted.Emissive) use.
 void CRender::render_scene_emissive()
 {
 	m_emissive_drawn = 0;
 	m_emissive_collected = (u32)m_emissive.size();
-	//	R4's second r_dsgraph_render_emissive call into rt_ssfx_bloom_emissive
-	//	runs inside `if (o.ssfx_bloom)` alone - the ClearRenderTargetView at
-	//	r4_R_render.cpp has NO dependency on the emissive list, it clears every
-	//	frame the feature is on. This block used to sit after the
-	//	m_emissive.empty() early return below (/placement), so an emissive-free
-	//	frame skipped it entirely and rt_ssfx_bloom_emissive kept whatever the
-	//	LAST emissive frame left in it - that target is bound as s_emissive on
-	//	the build/combine/flares passes (r5_rendertarget.cpp), so
-	//	the stale image was actually sampled, not dead. Moved here, ahead of
-	//	the early return, so it runs every frame o.ssfx_bloom is on regardless
-	//	of what this frame collected - R4's unconditional-clear semantics
-	//	restored. renderHUD=false verbatim; renderHUD is FALSE on BOTH R4 call
-	//	sites (the accumulator draw below never passes it either -
-	//	r4_R_render.cpp), so mapHUDSorted.Sorted never enters either draw and
-	//	no R5 equivalent of that arm is needed. set_RT_apply forces the scope
-	//	open with no draw - this file's own no-draw-clear idiom, which the SVP
-	//	arm uses identically for the bloom target. Required here because em.cam
-	//	entries are excluded from both hud_pass loops below: a list that is
-	//	non-empty but entirely camera-attached emissive draws nothing in either
-	//	loop, and without this call the ClearNextOpen armed two lines below
-	//	would sit latched, unconsumed, for whatever scope opens next this frame
-	//	to inherit as an unwanted clear - the stale-clear class this file's own
-	//	header comment warns about.
+	//	R4's second r_dsgraph_render_emissive call into rt_ssfx_bloom_emissive runs inside `if (o.ssfx_bloom)` alone - the
+	//	ClearRenderTargetView in r4_R_render.cpp has NO dependency on the emissive list; it clears every frame the feature is on.
+	//	So this block sits ahead of the m_emissive.empty() early return below: an emissive-free frame must still clear, or
+	//	rt_ssfx_bloom_emissive would keep the LAST emissive frame's image, which is bound as s_emissive on the build/combine/flares
+	//	passes (r5_rendertarget_ssfx.cpp) and actually sampled. renderHUD=false verbatim; renderHUD is FALSE on BOTH R4 call sites (the
+	//	accumulator draw below never passes it either), so mapHUDSorted.Sorted never enters either draw and no R5 equivalent of
+	//	that arm is needed. set_RT_apply forces the scope open with no draw - this file's no-draw-clear idiom, which the SVP arm
+	//	uses identically for the bloom target. Required here because em.cam entries are excluded from both hud_pass loops below: a
+	//	list that is non-empty but entirely camera-attached emissive draws nothing in either loop, and without this call the
+	//	ClearNextOpen armed two lines below would sit latched, unconsumed, for whatever scope opens next this frame to inherit as
+	//	an unwanted clear (the stale-clear hazard).
 	if (o.ssfx_bloom && Target->rt_ssfx_bloom_emissive)
 	{
 		RenderScopeVK.ClearNextOpen("emissive ssfx_bloom producer", 0.f);
@@ -670,18 +602,12 @@ void CRender::render_scene_emissive()
 	//	colour into rt_Distort.
 	if (RCache.get_RT(0) != Target->rt_Accumulator->pRT)
 	{
-		//	Reopening is NORMAL here: the ssfx_bloom emissive producer above
-		//	binds rt_ssfx_bloom_emissive on every frame that feature is on, and
-		//	phase_accumulate may have early-returned without opening the
-		//	accumulator at all. What is
-		//	NOT normal is clearing on reopen - R4's accumulator clear is once
-		//	per frame under dwAccumulatorClearMark: the first opener clears,
-		//	every later opener LOADS. Clearing here on a frame phase_accumulate
-		//	already ran discarded the whole frame's dynamic lighting whenever
-		//	any emissive entry was in frustum (operator's pan-up gray-ground
-		//	dropout). Only the genuine init-failure path (phase_accumulate
-		//	early-returned, mark still FALSE) clears, so the composite never
-		//	samples last frame's stale light.
+		//	Reopening is NORMAL here: the ssfx_bloom emissive producer above binds rt_ssfx_bloom_emissive on every frame that feature
+		//	is on, and phase_accumulate may have early-returned without opening the accumulator at all. Clearing on reopen is NOT
+		//	normal: R4's accumulator clear is once per frame under dwAccumulatorClearMark - the first opener clears, every later opener
+		//	LOADS. Clearing here on a frame phase_accumulate already ran discarded the whole frame's dynamic lighting whenever any
+		//	emissive entry was in frustum. Only the genuine init-failure path (phase_accumulate early-returned, mark still FALSE)
+		//	clears, so the composite never samples last frame's stale light.
 		if (!Target->m_accum_cleared_frame)
 		{
 			if (RenderDebug::Enabled())
@@ -696,33 +622,18 @@ void CRender::render_scene_emissive()
 	}
 	RCache.set_ZB(Target->rt_Depth->pZRT);
 	RCache.set_xform_world(Fidentity);
-	//	World entries first under the world projection, then the HUD entries
-	//	under theirs - the same split render_scene_distort uses. R4's own
-	//	r_dsgraph_render_emissive drains THREE independently-sorted lists
-	//	(static, dynamic, mapHUDSorted.Emissive, each ascending by distSQ -
-	//	r__dsgraph_render.cpp) rather than this single insertion-order pass;
-	//	unlike Distort/Wmark, this is a deliberate non-port, not an oversight:
-	//	every element here writes through the SAME additive blend state into
-	//	rt_Accumulator (this function's own header comment - "additive for the
-	//	emissive shaders"), and additive blending is commutative, so no draw
-	//	order - R4's, R5's insertion order, or a distance sort - changes a
-	//	single output pixel. Reordering would cost a static/dynamic split plus
-	//	per-frame sorting for zero observable difference, unlike Distort (a
-	//	non-blended write where overlapping elements really do overwrite each
-	//	other) and Wmark (its own dedicated phase where R4's order is the only
-	//	order that exists). em.cam entries are EXCLUDED from both passes below,
-	//	on purpose: R4's own cam-attached emissive bucket,
-	//	mapCamAttachedSorted.Emissive, is filled but has no consumer -
-	//	r_dsgraph_render_emissive drains only static, dynamic and
-	//	mapHUDSorted.Emissive, and a whole-tree grep for `mapCamAttached`
-	//	returns four fill sites and two render sites, neither of them this one.
-	//	The vestigial-feature rule says not to build a working consumer for an
-	//	R4 feature that is itself vestigial, so this stays a documented drop
-	//	rather than a third CHudInitializer(2) pass: the entries still land in
-	//	m_emissive (there is no separate storage to route them into) and still
-	//	count toward m_emissive_collected, so the collected/drawn gap is
-	//	visible in the scene report exactly like any other accounted drop, but
-	//	neither hud_pass draws them.
+	//	World entries first under the world projection, then the HUD entries under theirs - the same split render_scene_distort
+	//	uses. R4's r_dsgraph_render_emissive drains THREE independently-sorted lists (static, dynamic, mapHUDSorted.Emissive, each
+	//	ascending by distSQ - r__dsgraph_render.cpp) rather than this single insertion-order pass. Unlike Distort/Wmark this is a
+	//	deliberate non-port: every element writes through the SAME additive blend state into rt_Accumulator, and additive blending
+	//	is commutative, so no draw order changes a single output pixel. Reordering would cost a static/dynamic split plus per-frame
+	//	sorting for zero observable difference, unlike Distort (a non-blended write where overlapping elements overwrite each
+	//	other) and Wmark (its own phase, where R4's order is the only order that exists).
+	//	em.cam entries are EXCLUDED from both passes below, on purpose: R4's cam-attached emissive bucket,
+	//	mapCamAttachedSorted.Emissive, is filled but has no consumer - r_dsgraph_render_emissive drains only static, dynamic and
+	//	mapHUDSorted.Emissive. R4 builds no working consumer for that vestigial feature, so neither does R5: the entries still land
+	//	in m_emissive (there is no separate storage) and still count toward m_emissive_collected, so the collected/drawn gap is
+	//	visible in the scene report like any other accounted drop, but neither hud_pass draws them.
 	for (int hud_pass = 0; hud_pass < 2; ++hud_pass)
 	{
 		bool any = false;
@@ -769,22 +680,16 @@ void CRender::render_scene_emissive()
 	m_emissive.clear();
 }
 
-//	The HUD item / cam-attached 3D UI (detector and dosimeter screens, eSA_HUD and
-//	eSA_CamAttached script UIs), drawn from render_scene_forward at R4's slot on
-//	dev-mt: inside render_forward, into the LDR scene before phase_pp and combine_2
-//	(which is what makes hud3d.ps correct under HDR10 - it emits unencoded
-//	extended-gamma values that the post chain PQ-encodes with the rest of the
-//	scene), AFTER the world sorted/fade_render draws and BEFORE the sorted HUD
-//	pass (r_dsgraph_render_sorted_hud), so nearer HUD glass covers the screens.
-//	10af33ea40 drew this after the whole of render_scene_forward, which folds the
-//	sorted HUD into its hud_pass==1 walk, so the screens landed over the glass;
-//	it now runs at the head of the hud_pass==1 iteration (and on the
-//	m_forward.empty() early return), exactly once per frame.
-//	CHudInitializer/rmNear/rmNormal are the whole of R4's r_dsgraph_render_hud_ui
-//	and r_dsgraph_render_cam_ui wrappers (r__dsgraph_render.cpp is not built into
-//	xrRender_R5), and CHudItem::render_item_3d_ui draws through UIRender with a
-//	world transform, so the projection the initializer swaps in places it on the
-//	weapon.
+//	The HUD item / cam-attached 3D UI (detector and dosimeter screens, eSA_HUD and eSA_CamAttached script UIs), drawn from
+//	render_scene_forward at R4's slot on dev-mt: inside render_forward, into the LDR scene before phase_pp and combine_2 (which
+//	is what makes hud3d.ps correct under HDR10 - it emits unencoded extended-gamma values that the post chain PQ-encodes with
+//	the rest of the scene), AFTER the world sorted/fade_render draws and BEFORE the sorted HUD pass
+//	(r_dsgraph_render_sorted_hud), so nearer HUD glass covers the screens. It runs at the head of the hud_pass==1 iteration (and
+//	on the m_forward.empty() early return), exactly once per frame; drawing it after the whole of render_scene_forward would put
+//	the screens over the glass, because the sorted HUD is folded into that function's hud_pass==1 walk.
+//	CHudInitializer/rmNear/rmNormal are the whole of R4's r_dsgraph_render_hud_ui and r_dsgraph_render_cam_ui wrappers
+//	(r__dsgraph_render.cpp is not built into xrRender_R5), and CHudItem::render_item_3d_ui draws through UIRender with a world
+//	transform, so the projection the initializer swaps in places it on the weapon.
 static void r5_render_hud_ui3d()
 {
 	if (!g_hud)
@@ -844,37 +749,23 @@ void CRender::render_scene_forward()
 		r5_bus_mask_replay_forward();
 		return;
 	}
-	//	Only the strict-B2F half is depth-ordered, and that is R4's shape
-	//	rather than a simplification. R4 files its non-strict forward elements
-	//	into mapStaticPasses/mapDynamicPasses with the item's distance field
-	//	literally 0 (r__dsgraph_build.cpp, r_dsgraph_insert_static /
-	//	add_dynamic), then sorts each queue by R_dsgraph::RenderPacket's
-	//	sortKey - which is built out of TRUNCATED RESOURCE POINTERS (state,
-	//	GS/HS/DS, VS, PS, constant table, texture list; r__dsgraph_types.h),
-	//	not out of distance. So those draw in state/pointer order, grouped to
-	//	minimise state changes, and only the separate strict list -
-	//	mapDynamicSorted.Sorted, drained by r_dsgraph_render_sorted - is back
-	//	to front. R5 used to sort the WHOLE list, which reordered everything
-	//	that landed here on the iPriority/2 half of the collection gate - water
-	//	and the R1-era `vert` fences - against what DX11 draws.
-	//	Stable_partition keeps the non-strict elements first in INSERTION
-	//	order. That is an APPROXIMATION, not a copy: R4's order is a function
-	//	of where the allocator happened to put those resources, so it is not
-	//	reproducible here and is not stable on R4 either. It differs from R4
-	//	only where two non-strict blended elements overlap on screen, which is
-	//	a case R4 itself resolves arbitrarily.
-	//	The non-strict-then-strict order is R4's too: render_forward
-	//	(r4_R_render.cpp) runs r_dsgraph_render_static(1) / _dynamic(1) - the
-	//	secondary priority buckets - and only then r_dsgraph_render_sorted.
-	//	Back to front for the strict tail is what the flag asking for this pass
-	//	literally means: bStrictB2F. These elements test depth but do not write
-	//	it, so nothing in the pipeline resolves two blended layers against each
-	//	other and draw order is the only thing that does. Left unsorted, a
-	//	weapon lens and its reticle can land in either order and the reticle is
-	//	intermittently occluded by the glass in front of it.
-	//	Distance is measured to the visual's bounding-sphere centre in world
-	//	space rather than to the origin of its transform, so an off-centre mesh
-	//	sorts by where it actually sits.
+	//	Only the strict-B2F half is depth-ordered, and that is R4's shape. R4 files its non-strict forward elements into
+	//	mapStaticPasses/mapDynamicPasses with the item's distance field literally 0 (r__dsgraph_build.cpp, r_dsgraph_insert_static /
+	//	add_dynamic), then sorts each queue by R_dsgraph::RenderPacket's sortKey, which is built from TRUNCATED RESOURCE POINTERS
+	//	(state, GS/HS/DS, VS, PS, constant table, texture list; r__dsgraph_types.h), not distance. So those draw in state/pointer
+	//	order, and only the separate strict list - mapDynamicSorted.Sorted, drained by r_dsgraph_render_sorted - is back to front.
+	//	Sorting the WHOLE list would reorder everything on the iPriority/2 half of the collection gate (water and the R1-era `vert`
+	//	fences) against what DX11 draws.
+	//	Stable_partition keeps the non-strict elements first in INSERTION order. That is an APPROXIMATION, not a copy: R4's order is
+	//	a function of where the allocator put those resources, so it is not reproducible and not stable on R4 either. It differs
+	//	only where two non-strict blended elements overlap on screen, which R4 itself resolves arbitrarily.
+	//	The non-strict-then-strict order is R4's too: render_forward (r4_R_render.cpp) runs r_dsgraph_render_static(1) / _dynamic(1)
+	//	- the secondary priority buckets - and only then r_dsgraph_render_sorted. Back to front for the strict tail is what
+	//	bStrictB2F means: these elements test depth but do not write it, so draw order is the only thing that resolves two blended
+	//	layers; left unsorted, a weapon lens and its reticle can land in either order and the reticle is intermittently occluded by
+	//	the glass in front of it.
+	//	Distance is measured to the visual's bounding-sphere centre in world space rather than to the origin of its transform, so an
+	//	off-centre mesh sorts by where it actually sits.
 	const auto strict_begin =
 		std::stable_partition(m_forward.begin(), m_forward.end(),
 		                      [](const ForwardEntry& f) { return !f.e->flags.bStrictB2F; });
@@ -917,19 +808,13 @@ void CRender::render_scene_forward()
 		CHudInitializer hud_xform(hud_pass != 0);
 		if (hud_pass)
 			rmNear();
-		//	R4's render_forward slot exactly - GMBase.
-		//	r_dsgraph_render_dynamic(1) (priority-1 dynamic, the non-strict
-		//	sub-loop below) then GMBase.fade_render() then GMBase.
-		//	r_dsgraph_render_sorted(false) (strict-sorted, the second sub-loop
-		//	below) - r4_R_render.cpp. m_forward's own partition above already
-		//	lays out [non-strict entries][strict- B2F entries, back-to-front]
-		//	in that physical order regardless of hud/cam flags, so splitting
-		//	this hud_pass's filtered walk at strict_begin and firing
-		//	fade_portals_render() once between the two halves - only on the
-		//	world pass, hud_pass==0, fade_render's own R4 slot never touches
-		//	HUD geometry; r_dsgraph_render_sorted_hud is a separate, later R4
-		//	call this function does not reach - reproduces the exact relative
-		//	order without changing what either half draws.
+		//	R4's render_forward slot exactly - GMBase.r_dsgraph_render_dynamic(1) (priority-1 dynamic, the non-strict sub-loop below)
+		//	then GMBase.fade_render() then GMBase.r_dsgraph_render_sorted(false) (strict-sorted, the second sub-loop below) -
+		//	r4_R_render.cpp. m_forward's partition above already lays out [non-strict entries][strict-B2F entries, back-to-front] in
+		//	that order regardless of hud/cam flags, so splitting this hud_pass's filtered walk at strict_begin and firing
+		//	fade_portals_render() once between the two halves reproduces the exact relative order without changing what either half
+		//	draws. fade_portals_render runs only on the world pass (hud_pass==0): fade_render's R4 slot never touches HUD geometry, and
+		//	r_dsgraph_render_sorted_hud is a separate, later R4 call this function does not reach.
 		auto draw_entry = [&](const ForwardEntry& f)
 		{
 			//	World before element - see render_scene_distort for why that
@@ -968,39 +853,20 @@ void CRender::render_scene_forward()
 			rmNormal();
 	}
 
-	//	Third bucket - add_Dynamic's immediate-mode per-pass draw arm for non-
-	//	sorted, non-strict-B2F eSA_CamAttached visuals used to draw inline
-	//	under whatever projection was active when add_Dynamic ran - HUD, inside
-	//	g_hud->Render_Last's CHudInitializer(true) bracket - instead of R4's
-	//	CAM projection. add_Dynamic's `else if (E)` arm now stashes those
-	//	entries into this same ForwardEntry list (cam carried alongside hud,
-	//	bStrictB2F FALSE by construction of that arm) instead of drawing them;
-	//	this bucket is R4's mapCamAttached slot for them, drained by
-	//	r_dsgraph_render_hud BEFORE the strict-sorted tail - hence positioned
-	//	ahead of the fourth bucket below, not after it. R4's own bracket there
-	//	differs from the fourth bucket's fresh CHudInitializer(2): it reuses
-	//	the CHudInitializer(true) already live for the whole of
-	//	r_dsgraph_render_hud and just flips it to Cam mode via
-	//	initializer.SetCamMode(), reverting only when that SAME initializer
-	//	destructs at the function's end. A fresh nested CHudInitializer(2) here
-	//	is equivalent, not a divergence: CHudInitializer::set()
-	//	(CHudInitializer.cpp) snapshots the caller's matrices at CONSTRUCTION,
-	//	and SetDefaultMode() restores that snapshot on destruction - the outer
-	//	HUD bracket g_hud->Render_Last is holding, whether the object doing the
-	//	restoring is that outer bracket or a nested one.
-	//	r_dsgraph_render_graph_sorted<float,false> - mapCamAttached's own
-	//	drain, r__dsgraph_render.cpp - std::sorts its graph on
-	//	DSGraphItem::operator< before drawing, ascending on sortKey; build
-	//	inserts these with sortKey = distSQ, so the order is front-to-back -
-	//	the OPPOSITE of the fourth bucket's back-to-front sort. No new field to
-	//	sort by: the same xform/ vis.sphere distance calculation the strict-B2F
-	//	sort above already uses, just ascending, run over a scratch pointer
-	//	list so the strict-B2F partition/sort above this bucket stays
-	//	untouched. Single pass, not the full E->passes.size() loop the
-	//	immediate arm used to run: R4's mapCamAttached drain calls set_Element
-	//	with its default pass argument too (R_Backend.h, `pass = 0`), so a
-	//	multi-pass cam-attached shader only ever shows its first pass on R4 as
-	//	well - not a divergence introduced by deferring the draw.
+	//	Third bucket - add_Dynamic's immediate-mode per-pass arm for non-sorted, non-strict-B2F eSA_CamAttached visuals stashes
+	//	those entries into this same ForwardEntry list (cam carried alongside hud, bStrictB2F FALSE by construction) instead of
+	//	drawing them inline under whatever projection was active (HUD, inside g_hud->Render_Last's CHudInitializer(true) bracket,
+	//	rather than R4's CAM projection). This bucket is R4's mapCamAttached slot, drained by r_dsgraph_render_hud BEFORE the
+	//	strict-sorted tail - hence ahead of the fourth bucket below. R4's bracket there reuses the CHudInitializer(true) already live
+	//	for r_dsgraph_render_hud and flips it with initializer.SetCamMode(), reverting when that initializer destructs; a fresh
+	//	nested CHudInitializer(2) here is equivalent, since CHudInitializer::set() (CHudInitializer.cpp) snapshots the caller's
+	//	matrices at CONSTRUCTION and SetDefaultMode() restores that snapshot - the outer HUD bracket g_hud->Render_Last holds.
+	//	r_dsgraph_render_graph_sorted<float,false> (mapCamAttached's drain, r__dsgraph_render.cpp) std::sorts on
+	//	DSGraphItem::operator< ascending on sortKey, and build inserts these with sortKey = distSQ, so the order is front-to-back -
+	//	the OPPOSITE of the fourth bucket's back-to-front sort. The sort uses the same xform/vis.sphere distance as the strict-B2F
+	//	sort above, ascending, over a scratch pointer list so the strict-B2F partition/sort above stays untouched. Single pass, not
+	//	the full E->passes.size() loop: R4's mapCamAttached drain calls set_Element with its default pass argument too
+	//	(R_Backend.h, `pass = 0`), so a multi-pass cam-attached shader only shows its first pass on R4 as well.
 	{
 		static xr_vector<const ForwardEntry*> s_cam_plain;
 		s_cam_plain.clear();
@@ -1093,16 +959,11 @@ void CRender::render_scene_forward()
 		}
 	}
 
-	//	Which pass each blended element actually drew in, and the two constants
-	//	the reticle shader reads. The reticle is a pure screen-space fetch -
-	//	s_base.Load(pos2d.xyz) sized from screen_res and m_hud_params - so a wrong
-	//	factor walks the Load off the 512px texture and returns zero, which reads
-	//	on screen as edges clipped by whatever happens to be behind. That is
-	//	indistinguishable from depth occlusion by eye. Both classes are logged
-	//	together so one
-	//	run decides: hud 0 means the element never got the HUD depth range and
-	//	depth is live; hud non-zero means depth is exonerated and the constants
-	//	are the remaining suspect.
+	//	Which pass each blended element actually drew in, and the two constants the reticle shader reads. The reticle is a pure
+	//	screen-space fetch - s_base.Load(pos2d.xyz) sized from screen_res and m_hud_params - so a wrong factor walks the Load off
+	//	the 512px texture and returns zero, which reads on screen as edges clipped by whatever is behind, indistinguishable from
+	//	depth occlusion by eye. Both are logged together: hud 0 means the element never got the HUD depth range and depth is live;
+	//	hud non-zero means depth is exonerated and the constants are the remaining suspect.
 	static u32 s_fwd_next = 0;
 	if (RenderDebug::Enabled() && r5_throttled(s_fwd_next, 10000))
 	{
@@ -1119,9 +980,9 @@ void CRender::render_scene_forward()
 			//	ForwardEntry comment), so this must stay an if/else-if chain,
 			//	not independent counters, or a cam entry would double into both
 			//	buckets. Split immediate (the plain bucket above, non-
-			//	strict-B2F) from sorted (the strict-B2F tail bucket) - they now
+			//	strict-B2F) from sorted (the strict-B2F tail bucket) - they
 			//	draw in different frame positions, so a single combined count
-			//	can no longer say which one a given frame actually populated.
+			//	could not say which one a given frame populated.
 			if (f.cam)
 				f.e->flags.bStrictB2F ? ++cam_sorted : ++cam_imm;
 			else if (f.hud)
@@ -1166,17 +1027,12 @@ void CRender::render_scene_forward()
 				CTexture* t = (*P.T)[i].second._get();
 				if (!t)
 					continue;
-				//	IScopeLense is the field to read here. On DX11 it is
-				//	dispatched FIRST in r__dsgraph_build, ahead of the HUD, B2F
-				//	and water arms, and every non-zero case returns immediately
-				//	pins the element to mapHUD keyed on EPS rather than distSQ,
-				//	so a lens is forced to the front and never sorted at all; 2
-				//	and 3 get their own passes, mapScopeHUDSorted with a
-				//	dedicated rmNear/rmNormal bracket. The whole block is #if
-				//	USE_DX11 and R5 implements none of it, so a lens falls
-				//	through to the ordinary blended path and my distance sort
-				//	then orders it against the glass in front of it. Non-zero
-				//	here means the sort is the defect, not the depth range.
+				//	IScopeLense is the field to read here. On DX11 it is dispatched FIRST in r__dsgraph_build, ahead of the HUD, B2F and water
+				//	arms, and every non-zero case returns immediately: type 1 pins the element to mapHUD keyed on EPS rather than distSQ, so a
+				//	lens is forced to the front and never sorted at all; 2 and 3 get their own passes, mapScopeHUDSorted with a dedicated
+				//	rmNear/rmNormal bracket. The whole block is #if USE_DX11 and R5 implements none of it, so a lens falls through to the
+				//	ordinary blended path and the distance sort orders it against the glass in front of it. Non-zero here means the sort is the
+				//	defect, not the depth range.
 				VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK hud tex: '%s' slot %u  %ux%u | scope lens %u%s",
 				    t->cName.c_str(), (*P.T)[i].first, t->get_Width(), t->get_Height(),
 				    u32(f.e->flags.iScopeLense),
@@ -1211,41 +1067,30 @@ void CRender::render_scene_forward()
 }
 
 //	--------------------------------------------------------------------------
-//	3DSS types 1/2 (back/zwrite lens) - R4's r_dsgraph_render_hud. Called from
-//	the R5P_hud block (below in this file) right after g_hud->Render_Last()
-//	returns, while its CHudInitializer(true) bracket is still live - matching
-//	R4's own CHudInitializer(true) held for the whole of r_dsgraph_render_hud.
-//	Type 1 (m_scope_back) drains under rmNear() - the SAME near-range bracket the
-//	R5P_hud block already opened around Render_Last(), so this runs INSIDE that
-//	bracket, ahead of its own rmNormal() call below - matching R4's mapHUD drain,
-//	which happens under the FIRST rmNear()/rmNormal() pair inside
-//	r_dsgraph_render_hud, ahead of the mapScopeHUD block. FUNCTIONAL PARITY fix
-//	(Sol finding 6): m_scope_back is R4's mapHUD itself, not a lens-only stand-
-//	in for it - add_Dynamic's own plain HUD arm (this file) collects into the
-//	SAME list, keyed on distSQ, instead of drawing immediately, so it sorts and
-//	drains HERE alongside type 1 in one pass, exactly matching R4's single
-//	r_dsgraph_render_graph_sorted(mapHUD) call (see ScopeLenseEntry's own
-//	header comment in r5.h for the full shape). Type 2 (m_scope_zwrite) drains
-//	AFTER this function's own rmNormal() call - R4's own mapScopeHUD block runs
-//	after r_dsgraph_render_hud's first rmNormal(), under whatever depth range
-//	that left (NORMAL, not near) while the SAME CHudInitializer(true) stays
-//	alive, so the HUD projection matrices are unchanged even though the near-
-//	plane compression is not applied. Gated on scope_3D_fake_enabled exactly as
-//	R4 gates it; slot 3 is redirected to rt_ssfx_temp (R4's SAME registry alias
-//	family - r5_rendertarget.h's own header comment) for the duration of the
-//	drain, then restored to null or rt_MotionVectors depending on
-//	o.ssfx_motionvectors, R4's own restore branch.
+//	3DSS types 1/2 (back/zwrite lens) - R4's r_dsgraph_render_hud. Called from the R5P_hud block (below in this file) right
+//	after g_hud->Render_Last() returns, while its CHudInitializer(true) bracket is still live, as R4 holds CHudInitializer(true)
+//	for the whole of r_dsgraph_render_hud. Type 1 (m_scope_back) drains under rmNear() - the SAME near-range bracket the R5P_hud
+//	block opened around Render_Last(), so this runs INSIDE it, ahead of its own rmNormal() call below - matching R4's mapHUD
+//	drain under the FIRST rmNear()/rmNormal() pair, ahead of the mapScopeHUD block. m_scope_back is R4's mapHUD itself, not a
+//	lens-only stand-in: add_Dynamic's plain HUD arm (this file) collects into the SAME list, keyed on distSQ, instead of drawing
+//	immediately, so it sorts and drains HERE alongside type 1 in one pass, as R4's single r_dsgraph_render_graph_sorted(mapHUD)
+//	call does (see ScopeLenseEntry's comment in r5.h). Type 2 (m_scope_zwrite) drains AFTER this function's rmNormal() call -
+//	R4's mapScopeHUD block runs after r_dsgraph_render_hud's first rmNormal(), under the depth range that left (NORMAL, not near)
+//	while the SAME CHudInitializer(true) stays alive, so the HUD projection matrices are unchanged though the near-plane
+//	compression is not applied. Gated on scope_3D_fake_enabled as R4 gates it; slot 3 is redirected to rt_ssfx_temp (R4's SAME
+//	registry alias family - r5_rendertarget.h's header comment) for the duration of the drain, then restored to null or
+//	rt_MotionVectors depending on o.ssfx_motionvectors, R4's restore branch.
 void CRender::render_scope_hud()
 {
 	if (!scope_3D_fake_enabled)
 		return;
 
-	//	Finding 5: R4's r_dsgraph_render_graph_sorted reads back item.ssa
+	//	R4's r_dsgraph_render_graph_sorted reads back item.ssa
 	//	(threaded in unchanged from r__dsgraph_build.cpp's CalcSSA at routing
 	//	time - see ScopeLenseEntry's own header comment) as
-	//	`V->Render(calcLOD(item.ssa, V->vis.sphere.R))`. The forced Render(1.f)
-	//	this replaced discarded that per-item SSA and always drew full detail,
-	//	breaking the GLOD transition.
+	//	`V->Render(calcLOD(item.ssa, V->vis.sphere.R))`. A forced Render(1.f)
+	//	would discard that per-item SSA, always draw full detail and break
+	//	the GLOD transition.
 	auto draw_scope = [this](const ScopeLenseEntry& s)
 	{
 		//	Own field of view, as R4's sorted-graph drain draws mapHUD/
@@ -1265,8 +1110,7 @@ void CRender::render_scope_hud()
 
 	if (!m_scope_back.empty())
 	{
-		//	FUNCTIONAL PARITY fix (Sol finding 6): this list now mixes type-1
-		//	lens entries (key=EPS, is_lens=true) with ordinary HUD geometry
+		//	This list mixes type-1 lens entries (key=EPS, is_lens=true) with ordinary HUD geometry
 		//	deferred from add_Dynamic's plain `else` arm (key=distSQ,
 		//	is_lens=false, this file) - R4's SAME mapHUD shares both.
 		//	DSGraphItem<float,false>:: operator< (R4's mapHUD is
@@ -1337,7 +1181,7 @@ void CRender::render_scope_hud()
 //	--------------------------------------------------------------------------
 //	3DSS type 3 (reticle) - R4's render_Reticle()/r_dsgraph_render_ScopeSorted():
 //	strict back-to-front under HUD projection. Called from
-//	CRenderTarget::phase_3DSSReticle() (r5_rendertarget.cpp), R4's own call shape
+//	CRenderTarget::phase_3DSSReticle() (r5_rendertarget_ssfx.cpp), R4's own call shape
 //	(RImplementation.render_Reticle() -> GMBase.r_dsgraph_render_ScopeSorted()).
 void CRender::render_ScopeSorted()
 {
@@ -1361,9 +1205,9 @@ void CRender::render_ScopeSorted()
 		RCache.set_Element(s.e);
 		apply_object(s.robj);
 		apply_lmaterial();
-		//	Finding 5, same R4 shape as render_scope_hud's draw_scope above.
-		//	reticle drain, single-pass (set_Element(s.e) above defaults to pass
-		//	0), real ssa. Stamped right before Render().
+		//	Same R4 shape as render_scope_hud's draw_scope above: reticle drain,
+		//	single-pass (set_Element(s.e) above defaults to pass 0), real ssa.
+		//	Stamped right before Render().
 		r5_vk_demand_touch_element0(s.e, s.ssa, r5_vk_demand_flags_for(s.v, s.e) | vkDemandHUD, EVkDemandPath::ScopeHud);
 		s.v->Render(calcLOD(s.ssa, s.v->vis.sphere.R));
 	}
@@ -1470,23 +1314,15 @@ void CRender::render_afterupscaling()
 	m_after_upscaling.clear();
 }
 
-//	--------------------------------------------------------------------------
-//	Scope/shader output-layout guard, the named recurring class on this
-//	project: an element whose pixel shader declares more SV_Target outputs than
-//	the open render scope has attachments silently drops the extras
-//	(deffer_particle in a 1-attachment scope wrote its packed position into
-//	rt_Color and lost the colour target). N > M is the actionable direction; N
-//	< M is legal wherever the caller has not proven otherwise (the
-//	4-attachment G-buffer is filled by 2-output deffer shaders) - EXCEPT when
-//	the caller already proved the element is forward-class (non-particle,
-//	iPriority/2 != 0) and its pass declares exactly one output: that
-//	combination can only mean a forward shader executing inside the deferred
-//	scope, so callers that have not proven the class pass forward_class=false
-//	and never trip it.
-//	Wall-clock throttled, deduped per distinct shader name per window, and the
-//	dedup set resets on the same tick a line prints - an unreset cap fills
-//	during the loading screen and goes permanently silent, which has produced
-//	four false negatives on this project.
+//	Scope/shader output-layout guard, a recurring defect class: an element whose pixel shader declares more SV_Target outputs
+//	than the open render scope has attachments silently drops the extras (deffer_particle in a 1-attachment scope wrote its
+//	packed position into rt_Color and lost the colour target). N > M is the actionable direction; N < M is legal wherever the
+//	caller has not proven otherwise (the 4-attachment G-buffer is filled by 2-output deffer shaders) - EXCEPT when the caller
+//	already proved the element is forward-class (non-particle, iPriority/2 != 0) and its pass declares exactly one output: that
+//	can only mean a forward shader executing inside the deferred scope. Callers that have not proven the class pass
+//	forward_class=false and never trip it.
+//	Wall-clock throttled, deduped per distinct shader name per window, and the dedup set resets on the same tick a line prints:
+//	an unreset cap fills during the loading screen and goes permanently silent.
 static u32 s_scope_report_next = 0;
 static LPCSTR s_scope_seen[16];
 
@@ -1543,23 +1379,15 @@ static u32 r5_staged_color_count()
 	return count;
 }
 
-//	Why this aggregator exists: HOM.visible(vis_data&) has two ways to answer
-//	"not occluded" unconditionally that are SILENT from the admission side -
-//	bEnabled false (Load() never reaching HOM.cpp, or an Unload() with no
-//	matching reload), or Render_DB's frustum_query against the loaded .hom
-//	model coming back empty, which leaves Raster with nothing rasterized for
-//	_visible()'s Raster.test() to ever find. Neither shows in hom_tests/
-//	hom_rasters: those count call attempts, not whether CHOM::Render() did real
-//	work this frame. So this sums the three per-frame HOM walks (static
-//	render_scene_static, dynamic render_scene_dynamic, particle
-//	render_scene_particles_gbuffer) into one line printed alongside
-//	Device.Statistic->RenderCALC_HOM's own count/result, and one capture then
-//	shows both sides. HOM does cull on this renderer: 'VK hom:' reports single
-//	digits to several hundred `rejected` per frame against roughly 600-4500
-//	`issued` (588 of 4468 in one sampled frame) with CHOM::Render called and
-//	costing real milliseconds, and 'VK scene's own `occluded` field is nonzero
-//	alongside it. A zero `rejected` beside a zero RenderCALC_HOM cost is the
-//	fail-open signature this record was added to catch, not the normal state.
+//	Why this aggregator exists: HOM.visible(vis_data&) has two ways to answer "not occluded" unconditionally that are SILENT
+//	from the admission side - bEnabled false (Load() never reaching HOM.cpp, or an Unload() with no matching reload), or
+//	Render_DB's frustum_query against the loaded .hom model coming back empty, which leaves Raster with nothing for _visible()'s
+//	Raster.test() to find. Neither shows in hom_tests/hom_rasters (those count call attempts, not whether CHOM::Render() did real
+//	work this frame). So this sums the three per-frame HOM walks (static render_scene_static, dynamic render_scene_dynamic,
+//	particle render_scene_particles_gbuffer) into one line printed alongside Device.Statistic->RenderCALC_HOM's own
+//	count/result, so one capture shows both sides. When HOM culls, 'VK hom:' reports a nonzero `rejected` count against a much
+//	larger `issued` count, CHOM::Render costs real milliseconds, and 'VK scene's `occluded` field is nonzero alongside it. A zero
+//	`rejected` beside a zero RenderCALC_HOM cost is the fail-open signature this record exists to catch, not the normal state.
 static u32 s_hom_agg_frame = 0xFFFFFFFFu;
 static u32 s_hom_agg_issued = 0, s_hom_agg_resolved = 0, s_hom_agg_rejected = 0;
 
@@ -1575,17 +1403,12 @@ static void r5_hom_census_add(u32 issued, u32 resolved, u32 rejected)
 	s_hom_agg_rejected += rejected;
 }
 
-//	Same frame-keyed aggregation shape as r5_hom_census_add just above,
-//	scoped to flora: render_smap_static is the ONE caster-list function
-//	shared by rain/spot/point (this file's own header comment on the
-//	function), called many times a frame (once for rain, once per spot
-//	light, up to six times per point light face) - a per-call print would
-//	be spam, so each call's local flora tally is summed here and printed
-//	once from the SAME 'VK hom:' report tail below (already this file's
-//	established cross-cutting frame-aggregate print site) as 'VK flora
-//	spot/point/rain:'. Labeled distinct from render_scene_static's 'VK
-//	flora:' and render_scene_smap's 'VK flora sun-smap:' - all three feed
-//	the SAME RCache.stat.r.s_flora accumulator, none is the total alone.
+//	Same frame-keyed aggregation shape as r5_hom_census_add just above, scoped to flora: render_smap_static is the ONE
+//	caster-list function shared by rain/spot/point, called many times a frame (once for rain, once per spot light, up to six
+//	times per point light), so a per-call print would be spam. Each call's local flora tally is summed here and printed once
+//	from the same 'VK hom:' report tail below as 'VK flora spot/point/rain:', distinct from render_scene_static's 'VK flora:' and
+//	render_scene_smap's 'VK flora sun-smap:' - all three feed the SAME RCache.stat.r.s_flora accumulator, none is the total
+//	alone.
 static u32 s_flora_smap_agg_frame = 0xFFFFFFFFu;
 static u32 s_flora_smap_agg_considered = 0, s_flora_smap_agg_admitted = 0,
     s_flora_smap_agg_rej_type_filter = 0, s_flora_smap_agg_rej_frustum = 0,
@@ -1668,8 +1491,8 @@ void CRender::render_scene_static()
 	//	Explicit rebind here, where R4's equivalent scene pass has none - R4's
 	//	dsgraph draw relies on RCache's own SetCacheXform cache instead. Not a
 	//	divergence in VALUE: nothing writes Device.mView between device.cpp's
-	//	Matrices block and this frame's Render() call (see the D1 note at this
-	//	function's ViewBase build, r5.cpp), so R4's cached read and this direct
+	//	Matrices block and this frame's Render() call (see the note at this
+	//	function's ViewBase build), so R4's cached read and this direct
 	//	read are the same bytes. The explicit set is required here because R5's
 	//	Vulkan constant upload has no equivalent of R4's implicit per-draw
 	//	cache flush - VK needs the value pushed before the ring is consumed,
@@ -1793,33 +1616,22 @@ void CRender::render_scene_static()
 	    wmarks = 0, lods = 0, pass_draws = 0, no_sector = 0, sector_unreached = 0,
 	    hom_tests = 0, hom_rasters = 0, admitted = 0;
 	u32 by_type[16] = {};
-	//	Population census for the same StaticLodDivergence investigation the
+	//	Static population census, documented at the
 	//	print site (this function's -dxdebug report block, below) documents -
 	//	local, not `static`, matching by_type's own per-frame-then-print
 	//	convention right above.
 	u32 static_ssa_hist[8] = {};
 	u32 static_lod_hist[4] = {};
-	//	Flora-specific census: partitions flora_considered exactly into
-	//	flora_admitted (queued with >=1 real pass) + flora_routed (queued
-	//	into the water/forward/wmark/3DSS-scope lists instead of
-	//	m_flat_draws - a DIFFERENT pass still Renders() these, so they are
-	//	NOT rejections, just diverted; tree materials never set these flags
-	//	in practice, but the counter stays honest if one ever does) plus the
-	//	real rejection buckets below, mirroring the generic walk/draw
-	//	counters above but scoped to MT_TREE_ST/MT_TREE_PM so a paired VK/DX
-	//	capture can tell which gate is actually responsible for a flora-
-	//	count gap instead of guessing from type-blind totals. flora_drawn is
-	//	the draw-time survivor count of THIS walk's own sorted draw loop
-	//	ONLY - it does not (and cannot, without instrumenting render_scene_
-	//	forward/phase_wallmarks/the water and 3DSS-scope draw loops too, all
-	//	outside this function) see a flora_routed entry actually Render()ing
-	//	in its own separate pass. So flora_drawn == flora_admitted -
-	//	flora_rej_starved holds exactly WHEN flora_routed is 0, which every
-	//	shipped tree blender (Blender_tree.cpp) guarantees today - the
-	//	moment flora_routed reads nonzero in a real capture, flora_drawn
-	//	legitimately undercounts total flora draws by that same amount, by
-	//	design, and the log line below says so explicitly rather than
-	//	implying one clean total.
+	//	Flora-specific census: partitions flora_considered exactly into flora_admitted (queued with >=1 real pass) + flora_routed
+	//	(queued into the water/forward/wmark/3DSS-scope lists instead of m_flat_draws - a DIFFERENT pass still Renders() these, so
+	//	they are diverted, not rejected; tree materials never set these flags in practice, but the counter stays honest if one does)
+	//	plus the real rejection buckets below, mirroring the generic walk/draw counters but scoped to MT_TREE_ST/MT_TREE_PM so a
+	//	paired VK/DX capture can tell which gate is responsible for a flora-count gap. flora_drawn is the draw-time survivor count of
+	//	THIS walk's sorted draw loop ONLY - it cannot see a flora_routed entry Render()ing in its own pass
+	//	(render_scene_forward/phase_wallmarks/the water and 3DSS-scope draw loops are outside this function). So flora_drawn ==
+	//	flora_admitted - flora_rej_starved holds exactly WHEN flora_routed is 0, which every shipped tree blender
+	//	(Blender_tree.cpp) guarantees; once flora_routed reads nonzero, flora_drawn legitimately undercounts total flora draws by
+	//	that amount, and the log line says so.
 	u32 flora_considered = 0, flora_admitted = 0, flora_routed = 0, flora_drawn = 0,
 	    flora_rej_starved = 0, flora_rej_lod_child = 0, flora_rej_no_sector = 0,
 	    flora_rej_unreached = 0, flora_rej_frustum = 0, flora_rej_occluded = 0,
@@ -1848,34 +1660,19 @@ void CRender::render_scene_static()
 	CTimer walk, prof;
 	if (RenderDebug::Enabled())
 		walk.Start();
-	//	Phase census (r5.h:eR5Phase), five spans over this one function: the
-	//	walk, the admission resolve, the state sort and the sorted draw loop -
-	//	plus R5P_flat itself as the residual. Raw QPC pairs rather than
-	//	R5_PHASE scopes because a scope would need braces around a 350-line
-	//	loop - the reindent is the whole diff, and the accounting is identical.
-	//	The enclosing R5_PHASE(R5P_flat) at the call site subtracts all of
-	//	these, so its own slot reads the residual: the stash clears above and
-	//	the throttled report block below, nothing else. (scene-begin cost
-	//	split): walk vs admission used to be one fused R5P_collect bucket -
-	//	this loop tests sector/frustum/HOM (R4's add_Static equivalent,
-	//	r__dsgraph_build.cpp) and then, for whatever survives, resolves
-	//	SSA/LOD/element and files it into a bucket (R4's
-	//	r_dsgraph_insert_static equivalent, r__dsgraph_build.cpp) IN THE SAME
-	//	PER-VISUAL ITERATION with ~19 different early `continue`s between the
-	//	two halves - wrapping either half in braces would be the same reindent
-	//	the comment above already rules out. ScopedStepTick (r5.h) is a local
-	//	RAII guard instead: C++ destroys a loop-body local at every exit from
-	//	an iteration, `continue` included, not only at the closing brace, so
-	//	one guard constructed right after `V` is read accounts every exit into
-	//	t_walk_ticks with ZERO changes to any of the loop's existing `continue`
-	//	statements; `Switch()` at the one point the two halves are genuinely
-	//	distinguishable (walk tests done, admission resolve not yet started -
-	//	right after the HOM occlusion check above) flushes the walk segment and
-	//	starts the admission one. Gated on RenderDebug::Enabled() throughout, like every
-	//	other QPC pair in this file. Promoted out of this function to r5.h so
-	//	the sorted draw loop below and render_smap_static's caster walk (both
-	//	'VK draw split:'/'VK smap split:', this function's own census block)
-	//	can reuse the identical mechanism instead of a second one.
+	//	Phase census (r5.h:eR5Phase), five spans over this one function: the walk, the admission resolve, the state sort and the
+	//	sorted draw loop - plus R5P_flat itself as the residual. Raw QPC pairs rather than R5_PHASE scopes because a scope would
+	//	need braces around a 350-line loop. The enclosing R5_PHASE(R5P_flat) at the call site subtracts all of these, so its own
+	//	slot reads the residual: the stash clears above and the throttled report block below.
+	//	Walk vs admission: this loop tests sector/frustum/HOM (R4's add_Static equivalent, r__dsgraph_build.cpp) and then, for
+	//	whatever survives, resolves SSA/LOD/element and files it into a bucket (R4's r_dsgraph_insert_static equivalent) IN THE SAME
+	//	PER-VISUAL ITERATION with ~19 early `continue`s between the two halves. ScopedStepTick (r5.h) is a local RAII guard: C++
+	//	destroys a loop-body local at every exit from an iteration, `continue` included, so one guard constructed right after `V` is
+	//	read accounts every exit into t_walk_ticks with ZERO changes to the loop's `continue`s; `Switch()` at the one point the
+	//	halves are distinguishable (walk tests done, admission resolve not started - right after the HOM occlusion check above)
+	//	flushes the walk segment and starts the admission one. Gated on RenderDebug::Enabled() like every other QPC pair in this
+	//	file. It lives in r5.h so the sorted draw loop below and render_smap_static's caster walk ('VK draw split:'/'VK smap
+	//	split:') reuse the identical mechanism.
 	u64 t_walk_ticks = 0, t_admit_ticks = 0;
 	float t_element = 0.f, t_render = 0.f;
 
@@ -2027,9 +1824,9 @@ void CRender::render_scene_static()
 			continue;
 		}
 
-		//	The constant-ring budget check used to sit HERE and is now at draw
-		//	time (see the draw phase below). It cannot stay in the walk: the
-		//	walk no longer draws, so ConstantRingVK.cursor does not move while
+		//	The constant-ring budget check is at draw time (see the draw phase
+		//	below), not here: the walk does not draw, so ConstantRingVK.cursor
+		//	does not move while
 		//	it runs, and a test against a value that is constant for the whole
 		//	loop either starves nothing or starves the entire scene.
 		if (!V->shader)
@@ -2051,13 +1848,9 @@ void CRender::render_scene_static()
 		//	(r__dsgraph_render.cpp's item.ssa).
 		const float ssa = V->vis.sphere.R * V->vis.sphere.R / distSQ;
 
-		//	Screen-area discard, the test R4 applies to everything it inserts
-		//	(r__dsgraph_build.cpp). Frustum rejection keeps whatever is in
-		//	front of the camera, however small: on an open view that is
-		//	thousands of visuals each paying a full element switch, descriptor
-		//	push and draw to cover a handful of pixels. r_ssaDISCARD was
-		//	already being computed every frame in Calculate() with nothing
-		//	reading it.
+		//	Screen-area discard, the test R4 applies to everything it inserts (r__dsgraph_build.cpp). Frustum rejection keeps
+		//	whatever is in front of the camera, however small: on an open view that is thousands of visuals each paying a full element
+		//	switch, descriptor push and draw to cover a handful of pixels. r_ssaDISCARD is computed every frame in Calculate().
 		//
 		//	Emissive visuals are exempt for the same reason R4 exempts them: a
 		//	distant lamp or anomaly glow is a few pixels but is meant to be
@@ -2117,28 +1910,15 @@ void CRender::render_scene_static()
 				++flora_rej_no_element;
 			continue;
 		}
-		//	3DSS (3D Shader Scopes) routing, static-walk counterpart of
-		//	add_Dynamic's own switch (this file) - see that site's header
-		//	comment for the full R4 citation and why the routing itself is
-		//	gated on scope_3D_fake_enabled here rather than left ungated the
-		//	way R4's own switch is. R4's r_dsgraph_insert_static has NO
-		//	iScopeLense handling at all - a whole-tree grep for that field
-		//	across shared xrRender/ returns exactly one switch, inside
-		//	r_dsgraph_insert_dynamic. Every deployed 3DSS lens shader lives on
-		//	a weapon scope mesh, which R5 (like R4) only ever reaches through
-		//	add_Dynamic - the static walk's own Visuals[] database holds level
-		//	architecture, never HUD-attached weapon geometry (see the R5P_hud
-		//	call site's own comment: "the HUD manager hands its visuals
-		//	straight to the graph manager" bypassing the spatial database
-		//	entirely). This arm is therefore inert on every corpus any corpus
-		//	survey verified - but it costs one pointer-flag test per static
-		//	visual and closes the gap outright for the case R4 itself does not
-		//	defend against either (a scope-lens material authored onto static
-		//	geometry by mistake), which is strictly better than R4's own silent
-		//	fall-through. No `m_in_hud`/cam gate: the static walk has no such
-		//	concept - every entry here is world geometry, never HUD - so xform
-		//	is Fidentity and robj is nullptr, matching this walk's own
-		//	m_forward/m_wmarks static pushes a few lines below.
+		//	3DSS (3D Shader Scopes) routing, the static-walk counterpart of add_Dynamic's switch (this file; see that site's header
+		//	comment for the R4 citation and why the routing is gated on scope_3D_fake_enabled here rather than ungated as in R4). R4's
+		//	r_dsgraph_insert_static has NO iScopeLense handling: the only such switch in shared xrRender/ is inside
+		//	r_dsgraph_insert_dynamic. Every deployed 3DSS lens shader lives on a weapon scope mesh, which R5 (like R4) only reaches
+		//	through add_Dynamic - the static walk's Visuals[] holds level architecture, never HUD-attached weapon geometry. This arm is
+		//	therefore inert on real content, but costs one pointer-flag test per static visual and closes the gap for a scope-lens
+		//	material authored onto static geometry by mistake, which R4 does not defend against. No `m_in_hud`/cam gate: the static
+		//	walk has no such concept - every entry is world geometry - so xform is Fidentity and robj is nullptr, matching this walk's
+		//	m_forward/m_wmarks static pushes below.
 		if (scope_3D_fake_enabled && E->flags.iScopeLense)
 		{
 			switch (E->flags.iScopeLense)
@@ -2163,21 +1943,14 @@ void CRender::render_scene_static()
 			}
 		}
 
-		//	Distortion is a separate shader element, not a mode of the visible
-		//	one. Shader.h assigns E[4] to distortion or self-illumination, and
-		//	that element writes a screen-space offset biased around the neutral
-		//	value. The element this walk selected writes COLOUR, so pushing it
-		//	into the distort scope makes the composite read its red channel as
-		//	a horizontal offset - which is what made weapon red-dot sights warp
-		//	the scene behind them instead of drawing. distSQ threaded
-		//	explicitly (not the struct's 0.f default) - this walk already
-		//	computed it above for the SSA discard/element select above, the
-		//	same value the water push (`m_water.push_back({V, E, distSQ})`, a
-		//	few lines below) and the wallmark push (`m_wmarks.push_back({V, E,
-		//	Fidentity, FALSE, distSQ})`, further down) use. Leaving it
-		//	defaulted made render_scene_distort's phase-0 std::sort a no-op
-		//	over the WHOLE static bucket - the majority of every frame's
-		//	distort elements - defeating the sort added it to drive.
+		//	Distortion is a separate shader element, not a mode of the visible one. Shader.h assigns E[4] to distortion or
+		//	self-illumination, and that element writes a screen-space offset biased around the neutral value. The element this walk
+		//	selected writes COLOUR, so pushing it into the distort scope makes the composite read its red channel as a horizontal offset
+		//	(weapon red-dot sights would warp the scene behind them instead of drawing). distSQ is threaded explicitly, not the struct's
+		//	0.f default: this walk already computed it for the SSA discard/element select, the same value the water push
+		//	(`m_water.push_back({V, E, distSQ})`) and the wallmark push (`m_wmarks.push_back({V, E, Fidentity, FALSE, distSQ})`) use.
+		//	Leaving it defaulted would make render_scene_distort's phase-0 std::sort a no-op over the WHOLE static bucket, the majority
+		//	of every frame's distort elements.
 		if (V->shader && o.distortion_enabled)
 		{
 			ShaderElement* Ed = &*V->shader->E[4];
@@ -2185,17 +1958,12 @@ void CRender::render_scene_static()
 				m_distort.push_back({V, Ed, Fidentity, FALSE, nullptr, FALSE, distSQ});
 		}
 
-		//	Gated exactly as r__dsgraph_build gates it, and the gate is the point.
-		//	R4's water branch pushes to its water list and returns ONLY when
-		//	ssfx_water is on; with the module off the early return never fires and
-		//	water falls through to the ordinary path, ending up in the sorted
-		//	back-to-front list below like any other transparent surface.
-		//
-		//	R5 previously took this branch unconditionally, so with ssfx_water off
-		//	every water surface was pulled out of the ordinary path and forward
-		//	rendered through water.ps while DX11 drew the same surfaces the normal
-		//	way. That is a divergence, not a configuration difference, and it is
-		//	why VK water read pale and transparent against a correct DX11 frame.
+		//	Gated exactly as r__dsgraph_build gates it, and the gate is the point. R4's water branch pushes to its water list and
+		//	returns ONLY when ssfx_water is on; with the module off the early return never fires and water falls through to the
+		//	ordinary path, ending up in the sorted back-to-front list below like any other transparent surface. Taking this branch
+		//	unconditionally would pull every water surface out of the ordinary path and forward-render it through water.ps while DX11
+		//	draws the same surfaces the normal way - a divergence, not a configuration difference (VK water would read pale and
+		//	transparent against a correct DX11 frame).
 		if (E->flags.isWater && (o.ssfx_water || ssfx_ice_on()))
 		{
 			++water_ssfx;
@@ -2216,24 +1984,13 @@ void CRender::render_scene_static()
 		//	deferred base pass: the priority gate below fires before the base-
 		//	pass insertion.
 
-		//	Priority is what decides deferred vs forward, and R4 says so in a
-		//	comment: r4_R_render.cpp's render_forward() is "Main render -
-		//	second order geometry (the one, that doesn't support deffering)"
-		//	and it calls r_dsgraph_render_static(1) /
-		//	r_dsgraph_render_dynamic(1) - the SECONDARY priority bucket.
-		//	r__dsgraph_build derives it as `iPriority / 2` and files each pass
-		//	under mapStaticPasses[priority][pass], so priority 0 goes to the
-		//	G-buffer and priority 1 goes forward, after the tonemap.
-		//	This is the whole reason water and the metal fences were invisible
-		//	before the gate existed: their elements are single-output alpha-
-		//	blended forward shaders - `water_regular` and the R1-era `vert` -
-		//	and the walk drew them into the 4-target base pass, where slot 0 is
-		//	rt_Position. Their one SV_Target write landed in packed position
-		//	data and nothing reached rt_Color, so they contributed no albedo
-		//	and the composite showed nothing.
-		//	BStrictB2F is NOT the gate; it is a finer back-to-front sort
-		//	applied within the forward set, which is why it read zero on every
-		//	frame while geometry was still going missing.
+		//	Priority is what decides deferred vs forward, as R4 says: r4_R_render.cpp's render_forward() is "Main render - second
+		//	order geometry (the one, that doesn't support deffering)" and calls r_dsgraph_render_static(1) /
+		//	r_dsgraph_render_dynamic(1) - the SECONDARY priority bucket. r__dsgraph_build derives it as `iPriority / 2` and files each
+		//	pass under mapStaticPasses[priority][pass], so priority 0 goes to the G-buffer and priority 1 goes forward, after the
+		//	tonemap. Water and the metal fences are single-output alpha-blended forward shaders (`water_regular`, the R1-era `vert`);
+		//	drawn into the 4-target base pass, their one SV_Target write would land in slot 0 (rt_Position) as packed position data and
+		//	nothing would reach rt_Color. bStrictB2F is NOT the gate; it is a finer back-to-front sort applied within the forward set.
 		if (E->flags.iPriority / 2 != 0 || E->flags.bStrictB2F)
 		{
 			++b2f_forward;
@@ -2336,19 +2093,18 @@ void CRender::render_scene_static()
 				++flora_rej_no_element;
 			//	An element whose passes are ALL null: nothing to collect, so no
 			//	entry carries this visual's accounting and the residual check
-			//	below would open up by one. It used to fall out of the walk
-			//	counted by nothing at all - same silent hole, now named. Same
-			//	disposition as a missing element, because that is what it is.
+			//	below would open up by one. Counted as a missing element, because
+			//	that is what it is.
 			++skipped;
 			++m_skip_no_element;
 		}
 	}
 
-	//	The former single R5P_collect bucket, split. t_walk_ticks/t_admit_ticks
+	//	Walk vs admission split of the single R5P_collect bucket. t_walk_ticks/t_admit_ticks
 	//	are the ScopedStepTick guard's totals - together they cover the whole
 	//	loop above (every `continue` and the natural fall-through both fire the
-	//	guard's destructor), so this pair sums to what R5P_collect used to
-	//	report, to within the loop's own per-iteration housekeeping (array
+	//	guard's destructor), so this pair sums to what a single R5P_collect bucket
+	//	would report, to within the loop's own per-iteration housekeeping (array
 	//	deref, for-condition test) that runs outside the guard's lifetime -
 	//	immeasurably small against a 7-8 ms bracket.
 	if (RenderDebug::Enabled())
@@ -2359,69 +2115,35 @@ void CRender::render_scene_static()
 	g_r5_scenebegin_visuals += Visuals.size();
 	g_r5_scenebegin_admitted += admitted;
 
-	//	Draw phase: state-sorted ----------------------------------------- R4's
-	//	dsgraph is a sort, not a bag. r__dsgraph_render.cpp's
-	//	r_dsgraph_render_graph walks each pass bucket, sorts it
-	//	(`std::sort(queue.begin(), queue.end())`, "Sort by generated sort key to
-	//	replicate previous fixed map behaviour") on a key built from
-	//	state/GS/HS/DS in the high word and VS/PS/constants/textures in the low
-	//	one, then re-binds only the fields that differ from the previous packet
-	//	- `if (packet.pVS != pVS) RCache.set_VS(...)` and so on down the list.
-	//	Consecutive draws therefore share state by construction. R5 had no such
-	//	stage: render_scene_static drew in Visuals[] load order, so two adjacent
-	//	draws almost never shared an element. The sort key here is the resolved
-	//	SPass* rather than R4's 128-bit packing, because on this renderer that
-	//	ONE pointer is the state. set_Element(E, iPass) binds P.state, P.vs,
-	//	P.ps, P.gs/hs/ds/cs, P.constants and P.T out of E->passes[iPass] and
-	//	reads nothing else (R_Backend_Runtime.h: CBackend::set_Element) - every
-	//	field R4 keys on, from one dereference. Keying on the PASS, not on
-	//	(element, pass), is what gives R4's grouping granularity:
-	//	CResourceManager::_CreatePass (ResourceManager_Resources.cpp) returns
-	//	an existing SPass for any proto that compares `equal`, so a pass shared
-	//	by two materials IS one object and two elements naming it bind byte-
-	//	identical state. Under the old key those draws sat in different runs
-	//	and re-bound the same element contents; now one run spans them. Equal
-	//	SPass* is sufficient for identical pipeline, descriptors and constant
-	//	table; it is still not necessary (two distinct passes can compile to
-	//	the same pipeline), so the grouping stays conservative, never wrong.
-	//	Legality: this is the deferred base pass, depth-tested, and everything
-	//	order-dependent has already left the list - forward and strict-B2F by
-	//	priority, ssfx water, wallmarks, distortion and emissive into their own
-	//	stashes. Those stashes are filled at COLLECT time, so they still hold
-	//	walk order and the passes that drain them are unaffected. R4 reorders
-	//	this exact same set for this exact same reason. Total order, visual
-	//	pointer as the tiebreak: the pass alone leaves thousands of ties and
-	//	std::sort would permute them differently from frame to frame, which
-	//	makes captures unrepeatable. The visual makes it total: one element per
-	//	visual per walk, so (pass, v) is unique. No stable_sort: its per-call
-	//	temporary buffer is an allocation this path exists to avoid.
+	//	Draw phase: state-sorted. R4's dsgraph is a sort, not a bag: r__dsgraph_render.cpp's r_dsgraph_render_graph walks each pass
+	//	bucket, sorts it (`std::sort(queue.begin(), queue.end())`, "Sort by generated sort key to replicate previous fixed map
+	//	behaviour") on a key built from state/GS/HS/DS in the high word and VS/PS/constants/textures in the low one, then re-binds
+	//	only the fields that differ from the previous packet. Consecutive draws therefore share state by construction; drawing in
+	//	Visuals[] load order would almost never share an element between adjacent draws.
+	//	The sort key here is the resolved SPass*, not R4's 128-bit packing, because on this renderer that ONE pointer is the state:
+	//	set_Element(E, iPass) binds P.state, P.vs, P.ps, P.gs/hs/ds/cs, P.constants and P.T out of E->passes[iPass] and reads nothing
+	//	else (R_Backend_Runtime.h: CBackend::set_Element). Keying on the PASS, not (element, pass), matches R4's grouping
+	//	granularity: CResourceManager::_CreatePass (ResourceManager_Resources.cpp) returns an existing SPass for any proto that
+	//	compares `equal`, so a pass shared by two materials IS one object. Equal SPass* is sufficient for identical pipeline,
+	//	descriptors and constant table but not necessary (two distinct passes can compile to the same pipeline), so the grouping
+	//	stays conservative, never wrong.
+	//	Legality: this is the deferred base pass, depth-tested, and everything order-dependent has already left the list - forward
+	//	and strict-B2F by priority, ssfx water, wallmarks, distortion and emissive into their own stashes, which are filled at
+	//	COLLECT time and so still hold walk order. R4 reorders this exact set for the same reason. Total order, visual pointer as
+	//	the tiebreak: the pass alone leaves thousands of ties and std::sort would permute them differently frame to frame, making
+	//	captures unrepeatable; one element per visual per walk makes (pass, v) unique. No stable_sort: its per-call temporary buffer
+	//	is an allocation this path exists to avoid.
 	//
-	//	Key order is (pass, pipe_key, ctable_key, tex_key, p, depth_q, v).
-	//	`pass` leads so every element's pass 0 draws before its pass 1: a
-	//	2-pass shader (r2_terrain_z_prepass: depth write in pass 0, ZFUNC EQUAL
-	//	in pass 1) must not have pass 1 land in an earlier pipe_key run than
-	//	its own pass 0. Single-pass elements all sit in pass 0, so their
-	//	clustering is unchanged.
-	//	pipe_key (hash of the pass's VS/PS, then its SState), ctable_key
-	//	(p->constants) and tex_key (p->T) are all pure functions of p, copied
-	//	into the entry at collect time, so p-runs stay contiguous within a pass
-	//	group - the run boundary in the draw loop is still `d.p != cur_P` -
-	//	while passes that share shaders/state cluster, then passes sharing a
-	//	constant table,
-	//	then passes sharing a texture list. That is what lets set_Constants
-	//	(`ctable == C`) and set_Textures (`T == _T`) early-out across run
-	//	boundaries and lets the apply_lmaterial tracker below skip runs. All
-	//	three are stable for a given frame's pass set (addresses of live
-	//	resources), so equal inputs sort equal; the (pass, v) pair still
-	//	makes the order total. depth_q orders front-to-back
-	//	ONLY inside one p-run, i.e. among draws that bind identical state, so
-	//	it can never add a state change. Eligibility (see Legality above): the
-	//	list is the opaque deferred base pass; priority>=2 and strict-B2F go to
-	//	m_forward, water/wmark/distort/scope/emissive to their own stashes.
-	//	Within a p-run the old order was the visual's heap address, i.e.
-	//	already arbitrary, so no draw order that mattered is lost. Every key
-	//	is an integer computed at append time: a strict weak order by
-	//	construction, no NaN reaches the comparator, no allocation.
+	//	Key order is (pass, pipe_key, ctable_key, tex_key, p, depth_q, v). `pass` leads so every element's pass 0 draws before its
+	//	pass 1: a 2-pass shader (r2_terrain_z_prepass: depth write in pass 0, ZFUNC EQUAL in pass 1) must not have pass 1 land in an
+	//	earlier pipe_key run than its own pass 0. pipe_key (hash of the pass's VS/PS, then its SState), ctable_key (p->constants) and
+	//	tex_key (p->T) are pure functions of p, copied into the entry at collect time, so p-runs stay contiguous within a pass group
+	//	(the run boundary in the draw loop is still `d.p != cur_P`) while passes that share shaders/state cluster, then passes
+	//	sharing a constant table, then a texture list. That lets set_Constants (`ctable == C`) and set_Textures (`T == _T`) early-out
+	//	across run boundaries and the apply_lmaterial tracker below skip runs. All three are stable for a frame's pass set, so equal
+	//	inputs sort equal. depth_q orders front-to-back ONLY inside one p-run, among draws that bind identical state, so it never
+	//	adds a state change. Every key is an integer computed at append time: a strict weak order by construction, no NaN reaches
+	//	the comparator, no allocation.
 	const u64 t_sort0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 	std::sort(m_flat_draws.begin(), m_flat_draws.end(),
 	          [](const FlatDraw& a, const FlatDraw& b)
@@ -2451,28 +2173,16 @@ void CRender::render_scene_static()
 	SPass* cur_P = nullptr;
 	//	Fresh per loop: first run always applies. See apply_lmaterial_tracked.
 	LmatTrack lmat_track;
-	//	W5-D4: the main G-buffer draw loop is one pass for the MDI probe (site 0).
+	//	The main G-buffer draw loop is one pass for the MDI probe (site 0).
 	R5MdiRun probe_mdi(r5_mdi_probe().site[0], false);
 	for (const FlatDraw& d : m_flat_draws)
 	{
-		//	Constant-ring budget, moved here from the walk. It has to be at
-		//	draw time: the cursor only advances when something draws, so the
-		//	same test inside the collect loop reads one value for the whole
-		//	frame and degenerates into all-or-nothing.
-		//
-		//	FLAGGED, because the dropped SET changes shape: it used to be an
-		//	arbitrary tail of Visuals[] load order, and it is now the tail of
-		//	the sort - the last materials by SPass address. Same count of
-		//	draws survives, but a starved frame now loses whole materials
-		//	rather than a spatially random scatter. That is the trade the sort
-		//	buys and it is the more visible failure of the two; the ring's own
-		//	self-sizing (budget_drops) is what is meant to stop it happening.
-		//	One further consequence of moving the test: a frame that entered
-		//	this walk with the ring already past budget used to starve every
-		//	visual before it could reach the water/forward/wmark/emissive
-		//	stashes, and now fills them normally. Those passes carry their own
-		//	budget checks, and a scene that starved from the first visual was
-		//	blank either way.
+		//	Constant-ring budget, at draw time: the cursor only advances when something draws, so the same test inside the collect
+		//	loop would read one value for the whole frame and degenerate into all-or-nothing. NOTE the dropped SET is the tail of the
+		//	sort - the last materials by SPass address - so a starved frame loses whole materials rather than a spatially random
+		//	scatter. The ring's self-sizing (budget_drops) is what is meant to stop starvation. A frame that enters this walk with the
+		//	ring already past budget still fills the water/forward/wmark/emissive stashes normally; those passes carry their own budget
+		//	checks.
 		if (ConstantRingVK.cursor >= budget)
 		{
 			//	Raw threshold + break cursor. `budget` here is the ABSOLUTE one
@@ -2490,21 +2200,13 @@ void CRender::render_scene_static()
 			continue;
 		}
 
-		//	Descriptor/state-churn (bind+lmat+cull, charged PER RUN below, only
-		//	when d.p!=cur_P) vs real submission (lod+ submit, charged PER DRAW)
-		//	- see 'VK draw split:' (CRender:: Render's own census block) for
-		//	what this answers. One ScopedStepTick per iteration, started on the
-		//	lod bucket (so the `if (d.p != cur_P)` branch test itself, on a
-		//	same-run iteration, is folded into lod as negligible overhead - the
-		//	same kind of fold render_scene_static's own walk/admit split already
-		//	accepts for its loop's iteration housekeeping); Switch()ed through
-		//	bind/lmat/cull on a run change, back to lod, then to submit right
-		//	before Render(). ring0 spans the whole iteration so a run-starting
-		//	draw's ring bytes include its state ring writes and a mid-run
-		//	draw's include only its own object constants - deliberately NOT
-		//	split further, 'ring bytes' is a single total.
-		//	W5-D4: counted here, past the budget `continue` above, so only draws
-		//	that are really submitted are keyed.
+		//	Descriptor/state-churn (bind+lmat+cull, charged PER RUN below, only when d.p!=cur_P) vs real submission (lod+submit, charged
+		//	PER DRAW); see 'VK draw split:' (CRender::Render's census block). One ScopedStepTick per iteration, started on the lod bucket
+		//	(so the `if (d.p != cur_P)` branch test on a same-run iteration is folded into lod, the same kind of fold
+		//	render_scene_static's walk/admit split accepts); Switch()ed through bind/lmat/cull on a run change, back to lod, then to
+		//	submit right before Render(). ring0 spans the whole iteration, so a run-starting draw's ring bytes include its state ring
+		//	writes and a mid-run draw's only its own object constants - deliberately not split further. Counted here, past the budget
+		//	`continue` above, so only draws that are really submitted are keyed.
 		if (RenderDebug::Enabled())
 			probe_mdi.note(d.v, d.p);
 		const VkDeviceSize draw_ring0 = RenderDebug::Enabled() ? ConstantRingVK.cursor : 0;
@@ -2522,23 +2224,14 @@ void CRender::render_scene_static()
 			RCache.set_Element(d.e, d.pass);
 			if (RenderDebug::Enabled())
 				t_element += prof.GetElapsed_ms_f();
-			//	R4's dsgraph applies the light-material after every element or
-			//	texture change (r__dsgraph_render.cpp: the set_Textures arm
-			//	calls apply_lmaterial right after) - a file R5 never runs
-			//	('deliberately not a dsgraph'). Without it every static packed
-			//	whatever L_material the LAST dynamic or detail draw left in
-			//	RCache.hemi; draw order is camera-keyed, which was exactly the
-			//	'materials change with view angle' report. Per RUN, not per
-			//	draw, for R4's own reason: what invalidates it is set_Element
-			//	re-running the constant handlers over the by-name value, and
-			//	inside a run set_Element does not run. Visual::Render only
-			//	pushes constants and geometry (Fvisual::Render,
-			//	FTreeVisual::Render) - it never rebinds textures or a table.
-			//	Elided when the run keeps the previous run's constant table
-			//	and resolves to the same (L_material.w, hot, glow): the bytes
-			//	apply_lmaterial would write are already in that table's
-			//	persistent shadow. d.p->constants is the table set_Element
-			//	just bound (set_Constants(P.constants)).
+			//	R4's dsgraph applies the light-material after every element or texture change (r__dsgraph_render.cpp: the set_Textures
+			//	arm calls apply_lmaterial right after) - a file R5 never runs. Without it every static would pack whatever L_material the
+			//	LAST dynamic or detail draw left in RCache.hemi, and materials would change with view angle (draw order is camera-keyed).
+			//	Per RUN, not per draw, for R4's reason: what invalidates it is set_Element re-running the constant handlers over the by-name
+			//	value, and inside a run set_Element does not run; Visual::Render only pushes constants and geometry (Fvisual::Render,
+			//	FTreeVisual::Render), never rebinding textures or a table. Elided when the run keeps the previous run's constant table and
+			//	resolves to the same (L_material.w, hot, glow): the bytes apply_lmaterial would write are already in that table's persistent
+			//	shadow. d.p->constants is the table set_Element just bound (set_Constants(P.constants)).
 			draw_step.Switch(&g_draw_split_lmat_ticks);
 			apply_lmaterial_tracked(static_cast<const void*>(d.p->constants._get()), lmat_track);
 			//	Front-face convention: R5 pairs a negative viewport height with
@@ -2590,51 +2283,23 @@ void CRender::render_scene_static()
 				++by_type[d.v->Type];
 			if (d.v->Type == MT_TREE_ST || d.v->Type == MT_TREE_PM)
 				++flora_drawn;
-			//	Tree ambient diagnostic (black-tree investigation). READ-ONLY:
-			//	R_constant_table::get() is a plain search, not a mutation, so
-			//	this cannot perturb the draw that just happened - unlike
-			//	RCache.get_ConstantDirect, which hands out a writable ring
-			//	pointer and would mark the block changed for a probe that
-			//	never intends to write. That is why this reports PRESENCE and
-			//	STAGE only, never the uploaded bytes: a safe by-value reader
-			//	over vk_block_record/VK_ConstantBufferShadow would have to
-			//	live in r_constants.h/xrRenderVK, neither of which this file
-			//	owns.
-			//	FTreeVisual::Render (FTreeVisual.cpp, shared) uploads its
-			//	ambient entirely from baked OGF c_scale/c_bias/c_sun by name,
-			//	NOT from RCache.hemi/L_material - deffer_tree_bump.vs computes
-			//	`hemi = I.Nh.w * c_scale.w + c_bias.w` and (no lightmap texture
-			//	on a tree material, so uber_deffer's `lmap` bool is FALSE and
-			//	the compiled pair is deffer_tree/deffer_base, never the _lmh
-			//	variant) `suno = I.Nh.w * c_sun.x + c_sun.y` under
-			//	USE_R2_STATIC_SUN, entirely independent of this loop's own
-			//	sticky o_hemi/o_sun. Logged anyway, once per window, so a
-			//	capture can rule the sticky value in or out with evidence
-			//	instead of by re-reading this comment.
-			//	Lead retired (2026-08-31 L_material.x/y null-arm audit): the VK
-			//	sticky pair this block logs (0.06/0.75, r5.h's own default
-			//	member init) vs R4's 0/0 (r4.h has NO default init and
-			//	apply_object(0) is a bare early-return - never a zeroing arm)
-			//	is a real R4/R5 divergence, but grepping the FULL mounted r3
-			//	shader corpus (every winning file per C:/GAMMA/vfs.txt) for
-			//	L_material.x/.y/.r/.g finds no reader anywhere in
-			//	deffer_tree_*.vs/.ps, hmodel.h, or gbuffer_stage.h. Readers
-			//	do exist elsewhere but none are on the tree/deferred path:
-			//	common_functions.h's calc_model_lq_lighting (.x and .y) is
-			//	called from forward LQ model shaders model_def_lq.vs/
-			//	model_env_lq.vs and from scope/lens/rain overlays
-			//	(scope_custom_lens.h, models_reflex_lens.ps,
-			//	models_scope_reticle(_precise).ps, effects_rain(_splash).ps);
-			//	scope_3dss_common.h reads L_material.g directly; and the
-			//	winning deffer_model_{flat,bump,hud_flat,hud_bump}.vs read
-			//	L_material.y into O.tcdh.w, but only under
-			//	`USE_R2_STATIC_SUN && !USE_LM_HEMI` - USE_R2_STATIC_SUN is
-			//	not defined in this build, so that read is dead code here.
-			//	None of these touch deffer_tree_*/hmodel.h. Confirms this
-			//	comment block's own claim below: nothing a tree draws
-			//	through ever reads o_hemi/o_sun. Do not re-chase this pair
-			//	for black trees without a new mounted-corpus grep turning up
-			//	an actual tree/hmodel reader.
+			//	Tree ambient diagnostic. READ-ONLY: R_constant_table::get() is a plain search, not a mutation, so it cannot perturb the
+			//	draw that just happened (unlike RCache.get_ConstantDirect, which hands out a writable ring pointer and would mark the block
+			//	changed). That is why this reports PRESENCE and STAGE only, never the uploaded bytes: a safe by-value reader over
+			//	vk_block_record/VK_ConstantBufferShadow would have to live in r_constants.h/xrRenderVK, which this file does not own.
+			//	FTreeVisual::Render (FTreeVisual.cpp, shared) uploads its ambient entirely from baked OGF c_scale/c_bias/c_sun by name, NOT
+			//	from RCache.hemi/L_material: deffer_tree_bump.vs computes `hemi = I.Nh.w * c_scale.w + c_bias.w` and (no lightmap texture on
+			//	a tree material, so uber_deffer's `lmap` bool is FALSE and the compiled pair is deffer_tree/deffer_base, never the _lmh
+			//	variant) `suno = I.Nh.w * c_sun.x + c_sun.y` under USE_R2_STATIC_SUN, independent of this loop's sticky o_hemi/o_sun. It is
+			//	logged once per window so a capture can rule the sticky value in or out.
+			//	The VK sticky pair this block logs (0.06/0.75, r5.h's default member init) differs from R4's 0/0 (r4.h has NO default init
+			//	and apply_object(0) is a bare early-return, never a zeroing arm), but no reader of L_material.x/.y/.r/.g exists on the
+			//	tree/deferred path of the mounted shader corpus (deffer_tree_*.vs/.ps, hmodel.h, gbuffer_stage.h). Readers elsewhere are off
+			//	that path: common_functions.h's calc_model_lq_lighting (forward LQ model shaders, scope/lens/rain overlays),
+			//	scope_3dss_common.h (L_material.g), and deffer_model_{flat,bump,hud_flat,hud_bump}.vs (L_material.y into O.tcdh.w, only
+			//	under `USE_R2_STATIC_SUN && !USE_LM_HEMI`, and USE_R2_STATIC_SUN is not defined in this build). Nothing a tree draws through
+			//	reads o_hemi/o_sun; do not re-chase this pair for black trees without a new corpus search finding an actual tree/hmodel
+			//	reader.
 			if (RenderDebug::Enabled() && (d.v->Type == MT_TREE_ST || d.v->Type == MT_TREE_PM) && d.p && d.p->constants)
 			{
 				static u32 s_tree_const_next = 0;
@@ -2667,7 +2332,7 @@ void CRender::render_scene_static()
 
 	if (RenderDebug::Enabled())
 		r5_phase_add(R5P_draw, CPU::QPC() - t_draw0);
-	//	W5-D4: the key sort (key frames only) is charged after the R5P_draw
+	//	The key sort (key frames only) is charged after the R5P_draw
 	//	bracket closes, not into it.
 	probe_mdi.finish();
 
@@ -2739,20 +2404,11 @@ void CRender::render_scene_static()
 	//	build happens to log.
 	r5_hom_census_add(hom_tests, hom_rasters, occluded);
 
-	//	Wall-clock throttled, NOT a first-N-frames gate. The gate this replaces
-	//	fired only on frames 1 to 3, which are loading frames, so it never once
-	//	printed a gameplay frame and the counts it produced could not answer why
-	//	the draw totals differ from the D3D path. Same lesson the fog line taught.
-	//	The residual check is NOT part of the census and is NOT gated on
-	//	-dxdebug: it is a fault report, and one uncounted `continue` here once
-	//	hid over a third of every visual in the level. It carries its own
-	//	throttle so it stays budgeted on its own rather than borrowing the
-	//	census window's.
-	//
-	//	The sum must equal `considered`. Every `continue` in the walk above owns
-	//	a counter here; that is the whole point of the check, and three of these
-	//	were added only after a disposition holding thousands of visuals per
-	//	frame turned out to be invisible to every report.
+	//	Wall-clock throttled, NOT a first-N-frames gate (frames 1 to 3 are loading frames, so such a gate never prints a gameplay
+	//	frame). The residual check is NOT part of the census and is NOT gated on -dxdebug: it is a fault report, carries its own
+	//	throttle, and exists because one uncounted `continue` once hid over a third of every visual in the level. The sum must equal
+	//	`considered`: every `continue` in the walk above owns a counter here, and several were added only after a disposition
+	//	holding thousands of visuals per frame proved invisible to every report.
 	{
 		const u32 accounted = drawn + culled + occluded + tiny + skip_hier + skip_lod +
 			skip_lod_child + nulls + skipped + starved + b2f_forward +
@@ -2808,19 +2464,12 @@ void CRender::render_scene_static()
 		    near_lod < 1e29f ? _sqrt(near_lod) : -1.f, name_of(near_lod_v),
 		    near_nosector < 1e29f ? _sqrt(near_nosector) : -1.f, name_of(near_nosector_v),
 		    near_unreached < 1e29f ? _sqrt(near_unreached) : -1.f, name_of(near_unreached_v));
-		//	Census: the camera-seeded portal walk's own breakdown for THIS
-		//	frame (not the throttled aggregate r5_sectors.cpp already prints
-		//	under -dxdebug for every TraverseSectors call) - sectors reached,
-		//	portals clipped, and the new SSA-fade/HOM-reject columns, right
-		//	beside the no-sector/sector-unreached counts they feed.
-		//	`sectors_reached` is the visitor callback's own tally, proving
-		//	`visit` fired the expected number of times independent of the stats
-		//	struct. hom-tests/hom-rasters: the static walk's own
-		//	HOM.visible(V->vis) calls just above, `rasters` << `tests` is the
-		//	vis_data frame-delay cache actually skipping most of them, printed
-		//	here rather than invented - dynamic/particle get their own hom-
-		//	tests/hom-rasters pair on '* VK scene dynamic'/'* VK scene
-		//	particles' below, from the new m_hom_dyn_cache (r5.h).
+		//	Census: the camera-seeded portal walk's own breakdown for THIS frame (not the throttled aggregate r5_sectors.cpp prints
+		//	under -dxdebug for every TraverseSectors call) - sectors reached, portals clipped, and the SSA-fade/HOM-reject columns,
+		//	beside the no-sector/sector-unreached counts they feed. `sectors_reached` is the visitor callback's own tally, proving
+		//	`visit` fired the expected number of times independent of the stats struct. hom-tests/hom-rasters are the static walk's
+		//	HOM.visible(V->vis) calls just above; `rasters` << `tests` shows the vis_data frame-delay cache skipping most of them.
+		//	Dynamic/particle have their own pair on '* VK scene dynamic'/'* VK scene particles' below, from m_hom_dyn_cache (r5.h).
 		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK scene sectors: seed %p reached %u (visitor %u), portals clipped %u, "
 		    "depth %u | faded %u ssa-faded %u ssa-rej %u band-rej %u hom-rej %u | "
 		    "%u visuals no-sector, %u sector-unreached | %u hom-tests, %u hom-rasters",
@@ -2831,24 +2480,15 @@ void CRender::render_scene_static()
 		    camera_walk_stats.portals_rejected_hom, no_sector, sector_unreached,
 		    hom_tests, hom_rasters);
 		++m_scene_reports;
-		//	Every disposition is printed and the total is printed beside them, so
-		//	the line proves its own arithmetic. An unaccounted-for difference
-		//	between `considered` and the sum of the rest is a silent drop, which
-		//	is the failure mode this check exists to catch. One uncounted
-		//	`continue` here once hid over a third of every visual in the level.
+		//	Every disposition is printed and the total beside them, so the line proves its own arithmetic: an unaccounted difference
+		//	between `considered` and the sum of the rest is a silent drop, the failure mode this check exists to catch.
 		//
-		//	`lod billboards` counts the objects substituted by a camera-facing
-		//	impostor and handed to render_scene_lods; `lod skipped` counts only
-		//	the close parents whose children draw at full detail instead;
-		//	`lod child skipped` counts the children of a FAR parent (ssa at or
-		//	below r_ssaLOD_B) that did NOT draw - the gate that used to be
-		//	missing, so the billboard no longer had ghosted full-detail
-		//	geometry standing next to it out to 2-3 km.
-		//	The emissive pair is the PREVIOUS frame's: render_scene_emissive
-		//	runs after this walk, so the current frame's draw count is not
-		//	known here. Both numbers come from the same earlier frame, so the
-		//	drawn-of-collected comparison is still a true one. The dtex range
-		//	is this frame's live HQ/LQ switch distance.
+		//	`lod billboards` counts the objects substituted by a camera-facing impostor and handed to render_scene_lods; `lod skipped`
+		//	counts only the close parents whose children draw at full detail instead; `lod child skipped` counts the children of a FAR
+		//	parent (ssa at or below r_ssaLOD_B) that did NOT draw, so the billboard has no ghosted full-detail geometry beside it out to
+		//	2-3 km. The emissive pair is the PREVIOUS frame's (render_scene_emissive runs after this walk), and both numbers come from
+		//	the same earlier frame, so the drawn-of-collected comparison is still a true one. The dtex range is this frame's live HQ/LQ
+		//	switch distance.
 		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK scene: frame %u - %u considered, %u drawn, %u frustum-culled, %u "
 		    "occluded, %u too small, %u hier skipped, %u lod skipped, %u lod child "
 		    "skipped, %u null, %u without a usable shader, %u past the constant "
@@ -2860,17 +2500,12 @@ void CRender::render_scene_static()
 		    u32(PipelineManagerVK.builds), u32(ConstantRingVK.cursor / 1024),
 		    u32(ConstantRingVK.slice_size / 1024), b2f_forward, water_ssfx, wmarks, lods,
 		    no_sector, sector_unreached, m_emissive_drawn, m_emissive_collected, r_dtex_range);
-		//	Per-type counts, because a bare draw total says nothing about which
-		//	subsystem owns the frame. Trees and skinned meshes cost far more per
-		//	draw than a static mesh - trees push per-instance wind constants,
-		//	skinned meshes push bone matrices - so the mix is what decides
-		//	whether the fix is culling, batching or the flora path.
+		//	Per-type counts, because a bare draw total says nothing about which subsystem owns the frame. Trees and skinned meshes
+		//	cost far more per draw than a static mesh (trees push per-instance wind constants, skinned meshes push bone matrices), so
+		//	the mix decides whether the fix is culling, batching or the flora path.
 		//
-		//	MT_LOD is deliberately absent. The LOD arm `continue`s before this
-		//	array is touched, so printing by_type[MT_LOD] could only ever report
-		//	zero - a counter that cannot vary is not evidence, and this one was
-		//	briefly mistaken for proof that no billboard ever drew. The honest
-		//	number is `lod billboards` on the line above.
+		//	MT_LOD is deliberately absent: the LOD arm `continue`s before this array is touched, so by_type[MT_LOD] could only ever
+		//	report zero, and a counter that cannot vary is not evidence. The honest number is `lod billboards` on the line above.
 		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK scene: frame %u by type - static %u, progressive %u, tree_st %u, "
 		    "tree_pm %u, skeleton(anim %u rigid %u)",
 		    m_scene_reports, by_type[MT_NORMAL], by_type[MT_PROGRESSIVE],
@@ -2904,22 +2539,13 @@ void CRender::render_scene_static()
 		    flora_drawn, flora_rej_starved, flora_rej_lod_child, flora_rej_no_sector,
 		    flora_rej_unreached, flora_rej_frustum, flora_rej_occluded,
 		    flora_rej_no_shader, flora_rej_ssa, flora_rej_no_element);
-		//	Static population census (StaticLodDivergence, VK-vs-DX vert/dip
-		//	investigation): one increment per real Render() this walk's draw
-		//	loop will issue for an admitted static visual (r5_ssa_bucket call
-		//	site below, at m_flat_draws.push_back - the exact granularity
-		//	RCache.stat.r.s_static.add fires at, FVisual.cpp/FProgressive.cpp),
-		//	not one per visual. r_ssaDISCARD threshold and calcLOD's [0,1]
-		//	output are both R4-verbatim (R_calculate.cpp/r__dsgraph_render.cpp
-		//	calcLOD; this file's own copy is byte-identical, see calcLOD's own
-		//	comment above) - a shift toward the high-ssa/high-lod end here
-		//	between two paired captures, with rs_stats STATIC verts/dip rising
-		//	to match, is the population-mix signature this census exists to
-		//	catch: DX has no equivalent counter (there is no per-object DX
-		//	admission trace to diff against), so absent a shared instrument the
-		//	best a next capture can do is compare this histogram's OWN shape
-		//	across two VK runs (or against a manually reconstructed DX
-		//	expectation) rather than a byte-for-byte VK-vs-DX diff.
+		//	Static population census (VK-vs-DX vert/dip comparison): one increment per real Render() this walk's draw loop will issue
+		//	for an admitted static visual (r5_ssa_bucket call site below, at m_flat_draws.push_back - the granularity
+		//	RCache.stat.r.s_static.add fires at, FVisual.cpp/FProgressive.cpp), not one per visual. r_ssaDISCARD and calcLOD's [0,1]
+		//	output are R4-verbatim (R_calculate.cpp/r__dsgraph_render.cpp calcLOD; this file's copy is byte-identical). A shift toward
+		//	the high-ssa/high-lod end between two paired captures, with rs_stats STATIC verts/dip rising to match, is the population-mix
+		//	signature this census exists to catch. DX has no per-object admission trace to diff against, so compare this histogram's
+		//	shape across VK runs (or against a reconstructed DX expectation), not byte-for-byte.
 		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK static census: frame %u ssa-buckets(doubling from "
 		    "r_ssaDISCARD) %u %u %u %u %u %u %u %u | lod-quartiles [0-.25) %u "
 		    "[.25-.5) %u [.5-.75) %u [.75-1] %u",
@@ -2932,42 +2558,28 @@ void CRender::render_scene_static()
 }
 
 //	--------------------------------------------------------------------------
-//	Dynamic objects. The spatial query finds every renderable in the view
-//	frustum and each one calls renderable_Render, which calls back through
-//	add_Dynamic with the visual and its world-space transform. Drawing
-//	immediately is the same spirit as render_scene_static: no dsgraph, just the
-//	parts underneath. Skinned visuals upload their bone matrices through the
-//	shared SkeletonX constant-array path (set_ca into the vertex constant
-//	buffer), which is live under USE_VK - skinning is not bind-pose on R5.
-//	rsDrawDynamic: R4 gates its whole dynamic capture on this flag
-//	(CDSGraphManager::r_dsgraph_capture_dynamic, r__dsgraph_render.cpp - `if
-//	(psDeviceFlags.test(rsDrawDynamic)) { q_frustum(...); }`). R5's sibling
-//	dynamic walks (render_scene_particles, render_scene_particles_gbuffer)
-//	already carry the same test; this one had been checking only
-//	g_SpatialSpace, so disabling dynamic drawing removed dynamic
-//	shadows/particles but left NPCs/props/viewmodel visible. - see
-//	m_hom_dyn_cache's comment (r5.h) for the rationale. Mirrors
-//	CHOM::visible(vis_data&)'s exact algorithm: a never-seen key always tests
-//	(hom_frame starts at 0, and Device.dwFrame < 0 is never true), a hit that
-//	comes back visible schedules the NEXT test 10-25 frames out, and a hit that
-//	comes back hidden schedules the next test for next frame - hidden objects
-//	get no caching benefit, exactly as the static path's cache does not,
-//	because an occluder disappearing must be noticed promptly.
+//	Dynamic objects. The spatial query finds every renderable in the view frustum and each one calls renderable_Render, which
+//	calls back through add_Dynamic with the visual and its world-space transform. Drawing immediately is the same spirit as
+//	render_scene_static: no dsgraph, just the parts underneath. Skinned visuals upload their bone matrices through the shared
+//	SkeletonX constant-array path (set_ca into the vertex constant buffer), live under USE_VK - skinning is not bind-pose on R5.
+//	rsDrawDynamic: R4 gates its whole dynamic capture on this flag (CDSGraphManager::r_dsgraph_capture_dynamic,
+//	r__dsgraph_render.cpp - `if (psDeviceFlags.test(rsDrawDynamic)) { q_frustum(...); }`). R5's sibling dynamic walks
+//	(render_scene_particles, render_scene_particles_gbuffer) carry the same test, and so does this one: disabling dynamic
+//	drawing removes NPCs/props/viewmodel as well as dynamic shadows/particles.
+//
+//	hom_dynamic_visible: see m_hom_dyn_cache's comment (r5.h) for the rationale. Mirrors CHOM::visible(vis_data&)'s algorithm: a
+//	never-seen key always tests (hom_frame starts at 0, and Device.dwFrame < 0 is never true), a hit that comes back visible
+//	schedules the NEXT test 10-25 frames out, and a hit that comes back hidden schedules the next test for next frame - hidden
+//	objects get no caching benefit, as in the static path, because an occluder disappearing must be noticed promptly.
 bool CRender::hom_dynamic_visible(ISpatial* key, Fsphere& sphere, u32& tests, u32& rasters)
 {
 	++tests;
-	//	R4's r__dsgraph_build.cpp gate (`if
-	//	(ps_r__common_flags.test(RFLAG_HOM_DYNAMIC)) {... if
-	//	(!RImplementation.HOM.visible(world_bb)) return; }`), ported.
-	//	RFLAG_HOM_DYNAMIC defaults OFF (xrRender_console.cpp's `Flags32
-	//	ps_r__common_flags = {0}`; own changelog: "r__hom_dynamic is disabled
-	//	by default") - R4's own default is to SKIP the dynamic-HOM occlusion
-	//	query entirely and fall through as visible, never touching CHOM at all
-	//	for that candidate. Checked BEFORE the cache lookup below, not after: a
-	//	cold gate must never create or touch an m_hom_dyn_cache entry for
-	//	`key`, so that toggling the cvar back on mid-session finds every key
-	//	exactly as if it had never been asked - never carrying a stale verdict
-	//	frozen from while the gate was off.
+	//	R4's r__dsgraph_build.cpp gate (`if (ps_r__common_flags.test(RFLAG_HOM_DYNAMIC)) {... if
+	//	(!RImplementation.HOM.visible(world_bb)) return; }`), ported. RFLAG_HOM_DYNAMIC defaults OFF (xrRender_console.cpp's
+	//	`Flags32 ps_r__common_flags = {0}`) - R4's own default is to SKIP the dynamic-HOM occlusion query entirely and treat the
+	//	candidate as visible without touching CHOM. Checked BEFORE the cache lookup below: a cold gate must never create or touch an
+	//	m_hom_dyn_cache entry for `key`, so that toggling the cvar on mid-session finds every key as if never asked, never carrying
+	//	a stale verdict from while the gate was off.
 	if (!ps_r__common_flags.test(RFLAG_HOM_DYNAMIC))
 		return true;
 	//	Defensive size cap in lieu of an explicit level-unload clear (see
@@ -2987,7 +2599,7 @@ bool CRender::hom_dynamic_visible(ISpatial* key, Fsphere& sphere, u32& tests, u3
 	return result != 0;
 }
 
-//	W5-D2 (-dxdebug only, read-only): where R5P_dynamic goes. R5P_dynamic
+//	Dynamic-walk breakdown (-dxdebug only, read-only): where R5P_dynamic goes. R5P_dynamic
 //	(CRender::Render, R5_PHASE) wraps exactly render_scene_dynamic() and nothing
 //	else - the HUD, the G-buffer particles, the LODs and the wallmarks are
 //	separate phases - so the buckets below tile that one function:
@@ -3078,7 +2690,7 @@ static void r5_dyn_probe_flush()
 	w = R5DynProbe::Window{};
 }
 
-//	5A-0b (-dxdebug only): apply_object and apply_lmaterial inside add_Dynamic's
+//	Shadow-caster timing (-dxdebug only): apply_object and apply_lmaterial inside add_Dynamic's
 //	pass loop timed separately while smap == true, i.e. once per pass of every
 //	dynamic shadow caster draw (sun cascades, spot/point lights). The main-scene
 //	timing (s_dyn_probe above) is a separate path and untouched. Three QPC reads
@@ -3115,7 +2727,7 @@ void CRender::render_scene_dynamic()
 	if (!g_SpatialSpace || !psDeviceFlags.test(rsDrawDynamic))
 		return;
 
-	//	W5-D2: t0 opens the function's wall clock; t1/t2/tc/t_end are the
+	//	t0 opens the function's wall clock; t1/t2/tc/t_end are the
 	//	other readings every bucket is a difference of.
 	const u64 dyn_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 	u64 dyn_obj_ticks = 0, dyn_add_ticks = 0, dyn_apply_ticks = 0, dyn_worst_ticks = 0;
@@ -3150,27 +2762,17 @@ void CRender::render_scene_dynamic()
 	                          ViewBase);
 	const u64 dyn_t2 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 
-	//	Sector-presence + camera-visible-sector + per-sector-frustum + HOM
-	//	admission refinement, R4's r__dsgraph_render.cpp verbatim (the per-
-	//	item loop AFTER its own broad-phase q_frustum(i_frustum) call above,
-	//	the same two-layer shape R5's own q_frustum(ViewBase) call already has
-	//	- only the per-item refinement was missing). `i_mask[fl_normal]` gates
-	//	R4's HOM test; render_scene_dynamic only ever runs in the normal phase
-	//	(shadow-map casters are a wholly separate walk, render_smap_dynamic),
-	//	so that mask bit is always true here and the HOM test is unconditional.
-	//	R4 runs HOM first, sector/frustum after (r__dsgraph_render.cpp
-	//	precedes) - here the four gates are reordered cheap-first (sector-null,
-	//	the O(1) reached-sector hash lookup, then the small per-sector frustum
-	//	loop) with the HOM probe LAST, since it is the only one of the four
-	//	that is not a hash lookup or a handful of plane tests. Final admission
-	//	is still the AND of the same four conditions, so the admitted set is
-	//	identical either way - reordering only skips a HOM probe for an item
-	//	that was going to be rejected anyway by a cheaper gate, which is
-	//	exactly what the "directional dip" (facing toward fewer reached
-	//	sectors, so more of the broad-phase set fails the reached-sector check)
-	//	should get for free. hom_dynamic_visible() (above) then caches the
-	//	survivors' verdicts across frames instead of re-probing every one of
-	//	them every frame.
+	//	Sector-presence + camera-visible-sector + per-sector-frustum + HOM admission refinement, R4's r__dsgraph_render.cpp
+	//	verbatim (the per-item loop AFTER its own broad-phase q_frustum(i_frustum) call, the same two-layer shape R5's
+	//	q_frustum(ViewBase) call has). `i_mask[fl_normal]` gates R4's HOM test; render_scene_dynamic only runs in the normal phase
+	//	(shadow-map casters are the separate render_smap_dynamic walk), so that mask bit is always true here and the HOM test is
+	//	unconditional.
+	//	R4 runs HOM first, sector/frustum after; here the four gates are reordered cheap-first (sector-null, the O(1) reached-sector
+	//	hash lookup, the small per-sector frustum loop) with the HOM probe LAST, since it is the only one that is not a hash lookup
+	//	or a handful of plane tests. Final admission is still the AND of the same four conditions, so the admitted set is identical;
+	//	reordering only skips a HOM probe for an item a cheaper gate was going to reject anyway (which is what a "directional dip" -
+	//	facing toward fewer reached sectors - gets for free). hom_dynamic_visible() (above) then caches the survivors' verdicts
+	//	across frames instead of re-probing every one every frame.
 	u32 dyn_no_sector = 0, dyn_unreached = 0, dyn_occluded = 0, dyn_frustum = 0, dyn_drawn = 0;
 	u32 dyn_hom_tests = 0, dyn_hom_rasters = 0;
 	for (ISpatialShared& s : m_scene_dyn_renderables)
@@ -3217,7 +2819,7 @@ void CRender::render_scene_dynamic()
 		set_Object(r);
 		//	Particle objects are not in this query's mask; they are drawn by
 		//	render_scene_particles in the forward section.
-		//	W5-D2: one QPC pair per drawn object; add_Dynamic's own scope and
+		//	One QPC pair per drawn object; add_Dynamic's own scope and
 		//	apply_object's pair (armed by `on`) report back through s_dyn_probe.
 		u64 dyn_obj_t0 = 0;
 		if (RenderDebug::Enabled())
@@ -3266,7 +2868,7 @@ void CRender::render_scene_dynamic()
 			    u32(m_scene_dyn_renderables.size()), dyn_drawn, dyn_no_sector, dyn_unreached,
 			    dyn_occluded, dyn_frustum, dyn_hom_tests, dyn_hom_rasters);
 	}
-	//	W5-D2: the frame's split. The spike line is decided and printed before
+	//	The frame's split. The spike line is decided and printed before
 	//	the clear so its names are built while the spatial share-count still
 	//	pins the worst object; its `tot` is therefore the function minus the
 	//	clear (a few microseconds of refcount drops, its own bucket below).
@@ -3328,30 +2930,20 @@ void CRender::render_scene_dynamic()
 	}
 }
 
-//	Particles, drawn in the scope that matches their element's output layout.
-//	The particle blender is shared and byte-identical on both renderers: for
-//	the SET blend mode it emits the deffer_particle pass, a full G-buffer
-//	shader whose PS declares two SV_Target outputs (position, then color/gloss
-//	- gbuffer_stage.h's f_deffer). R4 files that element into
-//	mapDynamicPasses[0] - the priority-0 bucket rendered inside
-//	phase_scene_begin (r4_R_render.cpp) - so its two outputs land in
-//	rt_Position and rt_Color and the particle is lit by the accumulation pass.
-//	R5's walk used to draw every particle in the forward section, where slot 0
-//	is rt_Color and slots 1-3 are null: the packed position landed in the
-//	colour target and the colour output was dropped - the same "shader whose
-//	output layout does not match the render scope" class as the sky and the
-//	stub trap. The two passes below split on the element's actual output count,
-//	which is the semantic version of R4's bucket arithmetic: a particle whose
-//	selected element declares one output (the particle VS/PS the other blend
-//	modes use) is forward-class: collected into m_particles_forward and drawn
-//	here, after the scene, in the rt_Color scope it fits; - a particle whose
-//	selected element declares more than one output (the deffer_particle
-//	G-buffer shader) is G-buffer-class: drawn immediately in
-//	render_scene_particles_gbuffer, inside the scene phase. Both passes route
-//	per item, mirroring add_Dynamic's MT_PARTICLE_GROUP unwrap, because a group
-//	owns no shader of its own - its items do, and a group can mix SET with
-//	forward blend modes. Routing the group as a unit would put whichever class
-//	is in the minority in the wrong scope.
+//	Particles, drawn in the scope that matches their element's output layout. The particle blender is shared and
+//	byte-identical on both renderers: for the SET blend mode it emits the deffer_particle pass, a full G-buffer shader whose PS
+//	declares two SV_Target outputs (position, then color/gloss - gbuffer_stage.h's f_deffer). R4 files that element into
+//	mapDynamicPasses[0] - the priority-0 bucket rendered inside phase_scene_begin (r4_R_render.cpp) - so its two outputs land in
+//	rt_Position and rt_Color and the particle is lit by the accumulation pass. Drawing every particle in the forward section,
+//	where slot 0 is rt_Color and slots 1-3 are null, would put the packed position into the colour target and drop the colour
+//	output (the "shader whose output layout does not match the render scope" class).
+//	The two passes below split on the element's actual output count, the semantic version of R4's bucket arithmetic: a particle
+//	whose selected element declares one output (the particle VS/PS the other blend modes use) is forward-class: collected into
+//	m_particles_forward and drawn here, after the scene, in the rt_Color scope it fits; a particle whose selected element
+//	declares more than one output (the deffer_particle G-buffer shader) is G-buffer-class: drawn immediately in
+//	render_scene_particles_gbuffer, inside the scene phase. Both passes route per item, mirroring add_Dynamic's
+//	MT_PARTICLE_GROUP unwrap, because a group owns no shader of its own - its items do, and a group can mix SET with forward
+//	blend modes. Routing the group as a unit would put whichever class is in the minority in the wrong scope.
 
 //	--------------------------------------------------------------------------
 
@@ -3394,7 +2986,7 @@ void CRender::render_scene_particles()
 	m_particles_forward.clear();
 
 	//	One line per 10s window, throttled on the wall clock like the frame
-	//	pulse (r5_stubs.cpp End): a frame-count gate would stretch with the
+	//	pulse (r5_device_render.cpp End): a frame-count gate would stretch with the
 	//	framerate and read the loading screen's numbers as gameplay.
 }
 
@@ -3439,17 +3031,12 @@ void CRender::r5_route_particle_item(dxRender_Visual* V, const Fmatrix& xform, c
 		return;
 	}
 
-	//	The distortion element, R4's contract: r_dsgraph_insert_dynamic files
-	//	every visual whose E[4] carries bDistort into the Distort bucket IN
-	//	ADDITION to its normal insert (r__dsgraph_build.cpp, sh_d = E[4]),
-	//	independent of which colour element gets selected. The campfire and
-	//	anomaly heat shimmer are particles whose ONLY visible product is that
-	//	E[4] draw - the colour pass is a near-invisible sprite - and the class
-	//	split below never looked at E[4], so every distort-class particle fell
-	//	through to the forward list and rt_Distort stayed at its neutral clear
-	//	for the feature's whole life (user mode-12 capture: black at the
-	//	flame). Fired only on the forward-stash arms: the add_Dynamic arm
-	//	collects E[4] itself, and a second push here would draw it twice.
+	//	The distortion element, R4's contract: r_dsgraph_insert_dynamic files every visual whose E[4] carries bDistort into the
+	//	Distort bucket IN ADDITION to its normal insert (r__dsgraph_build.cpp, sh_d = E[4]), independent of which colour element gets
+	//	selected. The campfire and anomaly heat shimmer are particles whose ONLY visible product is that E[4] draw - the colour pass
+	//	is a near-invisible sprite - so the class split below must look at E[4], or every distort-class particle falls through to the
+	//	forward list and rt_Distort stays at its neutral clear. Fired only on the forward-stash arms: the add_Dynamic arm collects
+	//	E[4] itself, and a second push here would draw it twice.
 	auto push_distort = [&]()
 	{
 		if (!o.distortion_enabled)
@@ -3507,25 +3094,15 @@ void CRender::render_scene_particles_gbuffer()
 	//	capacity, never a reference, survives across frames.
 	g_SpatialSpace->q_frustum(m_scene_particles_scratch, ISpatial_DB::O_ORDERED, STYPE_PARTICLE, ViewBase);
 
-	//	Same sector-presence + camera-visible-sector + per-sector- frustum +
-	//	HOM admission refinement as render_scene_dynamic above, applied once
-	//	here before routing (r5_route_particle_item) so BOTH the immediate
-	//	G-buffer draw and the forward stash only ever see admitted particles -
-	//	R4 files STYPE_PARTICLE through the identical r__dsgraph_render.cpp
-	//	per-item loop as STYPE_RENDERABLE, just a different insert target
-	//	(r_dsgraph_insert_dynamic routes by the visual's own priority/pass,
-	//	same as add_Dynamic does here). One spatial entry per particle EFFECT
-	//	object (this loop's `s`), never per individual particle inside it - the
-	//	same object-level granularity R4's per-item loop has, confirmed against
-	//	r__dsgraph_render.cpp, which iterates lstRenderables (one entry per
-	//	spatial object) regardless of STYPE_RENDERABLE vs STYPE_PARTICLE. same
-	//	cheap-first reorder as render_scene_dynamic above (sector-null,
-	//	reached-sector hash lookup, frustum loop, THEN the cached HOM probe) -
-	//	a rain/water-splash burst can put thousands of STYPE_PARTICLE spatials
-	//	through the broad-phase query above in one frame, and most of the CPU
-	//	saving from skipping unnecessary HOM probes lands here, not in
-	//	render_scene_dynamic, since particle counts are the volatile part of
-	//	the scene population.
+	//	Same sector-presence + camera-visible-sector + per-sector-frustum + HOM admission refinement as render_scene_dynamic
+	//	above, applied once here before routing (r5_route_particle_item) so BOTH the immediate G-buffer draw and the forward stash
+	//	only see admitted particles. R4 files STYPE_PARTICLE through the identical r__dsgraph_render.cpp per-item loop as
+	//	STYPE_RENDERABLE, just into a different insert target (r_dsgraph_insert_dynamic routes by the visual's own priority/pass, as
+	//	add_Dynamic does here). One spatial entry per particle EFFECT object (this loop's `s`), never per individual particle: R4's
+	//	loop iterates lstRenderables, one entry per spatial object, regardless of STYPE. Same cheap-first reorder as
+	//	render_scene_dynamic (sector-null, reached-sector hash lookup, frustum loop, THEN the cached HOM probe): a rain/water-splash
+	//	burst can put thousands of STYPE_PARTICLE spatials through the broad-phase query in one frame, so most of the saving from
+	//	skipping HOM probes lands here.
 	u32 part_no_sector = 0, part_unreached = 0, part_occluded = 0, part_frustum = 0, part_routed = 0;
 	u32 part_hom_tests = 0, part_hom_rasters = 0;
 	for (ISpatialShared& s : m_scene_particles_scratch)
@@ -3579,20 +3156,13 @@ void CRender::render_scene_particles_gbuffer()
 	//	so by this point the frame's aggregate is complete and safe to print.
 	r5_hom_census_add(part_hom_tests, part_hom_rasters, part_occluded);
 	{
-		//	Not gated on RenderDebug::Enabled(): this is the one line the operator needs to
-		//	confirm or refute the HOM fail-open seam without also needing
-		//	-dxdebug for the per-walk breakdowns above. `resolved` sums
-		//	hom_tests/dyn_hom_tests/part_hom_tests' sibling counters (calls
-		//	where Device.dwFrame >= vis.hom_frame, i.e. NOT answered by the
-		//	frame-delay cache - a genuine HOM.visible() body execution,
-		//	HOM.cpp) and `rejected` sums the three walks' occluded counts.
-		//	Device.Statistic-> RenderCALC_HOM is the SAME timer CHOM::Render()
-		//	wraps and rs_stats' own "HOM: %.2fms, %d" line reads - printed here
-		//	so one capture shows both sides: `resolved` nonzero while
-		//	render_calls/render_ms stay at/near zero pins the seam to
-		//	CHOM::Render() itself never doing real rasterization work this
-		//	session (bEnabled false, HOM.cpp, or Render_DB's frustum_query
-		//	against the .hom model coming back empty, HOM.cpp) rather than to a
+		//	Not gated on RenderDebug::Enabled(): this is the one line needed to confirm or refute the HOM fail-open seam without
+		//	-dxdebug for the per-walk breakdowns above. `resolved` sums the sibling counters of hom_tests/dyn_hom_tests/part_hom_tests
+		//	(calls where Device.dwFrame >= vis.hom_frame, i.e. NOT answered by the frame-delay cache - a genuine HOM.visible() body
+		//	execution, HOM.cpp) and `rejected` sums the three walks' occluded counts. Device.Statistic->RenderCALC_HOM is the SAME timer
+		//	CHOM::Render() wraps and rs_stats' "HOM: %.2fms, %d" line reads, printed here so one capture shows both sides: `resolved`
+		//	nonzero while render_calls/render_ms stay at/near zero pins the seam to CHOM::Render() never doing real rasterization work
+		//	(bEnabled false, or Render_DB's frustum_query against the .hom model coming back empty - HOM.cpp) rather than to a
 		//	downstream verdict being dropped.
 		static u32 s_hom_agg_next = 0;
 		if (r5_throttled(s_hom_agg_next, 5000))
@@ -3642,14 +3212,14 @@ void CRender::render_scene_particles_gbuffer()
 IRender_ObjectSpecific* CRender::ros_create(IRenderable*) { return xr_new<CROS_impl>(); }
 
 //	R4.h:CRender::apply_object, arm for arm. Two of the three reads look like
-//	the interface calls this used to make and are not: get_hemi/get_sun are the
+//	interface calls but are not: get_hemi/get_sun are the
 //	SMOOTHED values, and update_smooth(O) is the pump that runs the trace - the
 //	IRender_ObjectSpecific accessors reach get_hemi() too, but only ever with a
 //	null object (LightTrack.h), so through them the rays never fire.
 //	get_sun() is the sun-occlusion term, and it is NOT get_luminocity(): the
 //	latter is max(approximate) over ambient+hemi+sun colour, saturating in any
 //	daylight, and is what the game reads for NPC vision (visual_memory_manager)
-//	and the HUD lamp. Feeding it into o_sun was the standing divergence.
+//	and the HUD lamp. Feeding it into o_sun would diverge from R4.
 void CRender::apply_object(IRenderable* O)
 {
 	//	Shader Bus obj_ lanes: first, before every early-out, as dev-mt r4.h does -
@@ -3691,7 +3261,7 @@ void CRender::apply_object(IRenderable* O)
 	RCache.hemi.set_glowing(sil_glow_color.x, sil_glow_color.y, sil_glow_color.z, O->GetGlowing());
 }
 
-//	5A-1: the ROS half of apply_object for a shadow caster (r__vk_smap_dyn_apply 1).
+//	The ROS half of apply_object for a shadow caster (r__vk_smap_dyn_apply 1).
 //	Same guarantee as apply_object's own downcast: ros_create makes every
 //	ROS a CROS_impl.
 static inline void r5_ros_pump(IRenderable* O)
@@ -3701,25 +3271,15 @@ static inline void r5_ros_pump(IRenderable* O)
 			static_cast<CROS_impl*>(r)->update_smooth(O);
 }
 
-//	Screen-area discard for dynamics, R4's gate verbatim.
-//	R4 applies it in
-//	r__dsgraph_build.cpp:CDSGraphManager::r_dsgraph_insert_dynamic - the leaf
-//	every add_Dynamic default case falls into - as:
-//	xform->transform_tiny(Center, pVisual->vis.sphere.P); float SSA =
-//	CalcSSA(distSQ, Center, pVisual); // R*R / (dist_sq + EPS) if
-//	(!(flags.test(eIgnoreOptimization) || (sh_d && sh_d->flags.bEmissive))) if
-//	(SSA < r_ssaDISCARD) return;
-//	R5's add_Dynamic has never had it, in any phase, so R5 was drawing dynamics
-//	R4 discards as sub-pixel - the scene pass and, since the dynamic-shadow
-//	walk landed, the sun walk too.
-//	Hard cutoff, NOT the hash-weighted fade the flat static walk applies
-//	(render_scene_static): R4 has the gradient only in r_dsgraph_insert_STATIC.
-//	Its dynamic insert is the plain comparison above, and a coin-flip fade on a
-//	moving object would pop it in and out as it travels rather than as the
-//	camera does.
-//	Exemption is R4's, read off the dedicated E[4] element:
-//	eIgnoreOptimization, and emissive materials, which are a handful of pixels
-//	at range but are meant to be seen there.
+//	Screen-area discard for dynamics, R4's gate verbatim. R4 applies it in
+//	r__dsgraph_build.cpp:CDSGraphManager::r_dsgraph_insert_dynamic - the leaf every add_Dynamic default case falls into:
+//	`xform->transform_tiny(Center, pVisual->vis.sphere.P); float SSA = CalcSSA(distSQ, Center, pVisual); // R*R / (dist_sq +
+//	EPS)` and `if (!(flags.test(eIgnoreOptimization) || (sh_d && sh_d->flags.bEmissive))) if (SSA < r_ssaDISCARD) return;`. It
+//	applies in every phase (the scene pass and the sun shadow walk), or R5 would draw dynamics R4 discards as sub-pixel.
+//	Hard cutoff, NOT the hash-weighted fade the static walk applies (render_scene_static): R4 has the gradient only in
+//	r_dsgraph_insert_STATIC, and a coin-flip fade on a moving object would pop it in and out as it travels rather than as the
+//	camera does. The exemption is R4's, read off the dedicated E[4] element: eIgnoreOptimization, and emissive materials (a
+//	handful of pixels at range but meant to be seen there).
 static bool r5_ssa_discard_dynamic(dxRender_Visual* V, float distSQ)
 {
 	if (V->vis.sphere.R * V->vis.sphere.R / distSQ >= r_ssaDISCARD)
@@ -3731,7 +3291,7 @@ static bool r5_ssa_discard_dynamic(dxRender_Visual* V, float distSQ)
 
 void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 {
-	//	W5-D2: armed only inside render_scene_dynamic's renderable_Render under
+	//	Armed only inside render_scene_dynamic's renderable_Render under
 	//	-dxdebug; otherwise a single bool test here and in the destructor.
 	R5DynAddScope dyn_add_scope;
 	if (!piVisual || !xform)
@@ -3799,22 +3359,14 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 		return;
 	}
 
-	//	Recurse into every child through
-	//	add_Dynamic itself, exactly as R4's CDSGraphManager::add_Dynamic does
-	//	(r__dsgraph_build.cpp for MT_HIERRARHY) - never a single flattened pass
-	//	over H->children that reimplements the leaf draw inline. Re-entering
-	//	add_Dynamic per child is what reaches every depth, not just one level:
-	//	a grandchild hierarchy/skeleton nested inside a dynamic object's tree
-	//	gets the SAME dispatch its parent got instead of being flattened away.
-	//	It is also what preserves R4's leaf-only shader invariant: a container
-	//	visual NEVER reaches rimp_select_sh_dynamic, which dereferences
-	//	pVisual->shader unconditionally - R4's own default-case leaf insert
-	//	does the same (VERIFY(shader), r__dsgraph_build.cpp) because only a
-	//	leaf that fell through every container case reaches it. The previous
-	//	single-level loop here called rimp_select_sh_dynamic on every immediate
-	//	child without first checking child->shader, which crashed on a shader-
-	//	less nested hierarchy/skeleton/LOD child and never visited a deeper
-	//	drawable grandchild at all.
+	//	Recurse into every child through add_Dynamic itself, as R4's CDSGraphManager::add_Dynamic does (r__dsgraph_build.cpp for
+	//	MT_HIERRARHY) - never a single flattened pass over H->children that reimplements the leaf draw inline. Re-entering
+	//	add_Dynamic per child reaches every depth: a grandchild hierarchy/skeleton nested inside a dynamic object's tree gets the
+	//	SAME dispatch its parent got. It also preserves R4's leaf-only shader invariant: a container visual NEVER reaches
+	//	rimp_select_sh_dynamic, which dereferences pVisual->shader unconditionally (R4's default-case leaf insert does the same,
+	//	VERIFY(shader), r__dsgraph_build.cpp), because only a leaf that fell through every container case reaches it. A
+	//	single-level loop that called rimp_select_sh_dynamic on every immediate child without checking child->shader would crash on
+	//	a shaderless nested hierarchy/skeleton/LOD child and never visit a deeper drawable grandchild.
 	if (V->Type == MT_HIERRARHY)
 	{
 		FHierrarhyVisual* H = static_cast<FHierrarhyVisual*>(V);
@@ -3874,31 +3426,18 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 		return;
 	}
 
-	//	Leaf. Everything that is not a particle group, a hierarchy or a
-	//	skeleton root falls through to here - MT_LOD included, exactly as R4's
-	//	own switch (r__dsgraph_build.cpp) has no MT_LOD case in add_Dynamic and
-	//	lets it reach the `default:` leaf insert too. SSA-gated here, not at
-	//	the top of this function, because this is where R4 reaches its gate: a
-	//	leaf visual that owns geometry
-	//	(CDSGraphManager::r_dsgraph_insert_dynamic). R4's add_Dynamic never
-	//	tests a particle group, a hierarchy or a skeleton ROOT against SSA - it
-	//	recurses and tests what it lands on - and testing a root here would
-	//	have meant a model whose root sphere is stale or empty vanishing whole,
-	//	which is a failure R4 cannot produce. R4's CalcSSA: ONE transformed
-	//	sphere centre feeds both the selector and the ssa/LOD term, exactly as
-	//	R4's `Fvector Center; xform->transform_tiny(Center,
-	//	pVisual->vis.sphere.P); float SSA = CalcSSA(distSQ, Center, pVisual);`
-	//	computes it once and threads the same distSQ through
-	//	rimp_select_sh_dynamic and the queue record. The previous code read
-	//	`xform->c` - the raw translation column, not the transformed sphere
-	//	centre, and missing R4's `+ EPS` term - for distSQ and fed THAT to
-	//	rimp_select_sh_dynamic, while separately computing the correct
-	//	transformed centre only for ssa/LOD a few lines below: an off-centre
-	//	mesh, or one whose xform carries rotation ahead of translation, picked
-	//	its detail element off the wrong distance while its LOD curve read the
-	//	right one. r5_ssa_discard_dynamic below now takes this same distSQ as
-	//	a parameter instead of recomputing its own copy of the centre/distance
-	//	transform, so this remains the only transform in this leaf.
+	//	Leaf. Everything that is not a particle group, a hierarchy or a skeleton root falls through to here - MT_LOD included, as
+	//	R4's switch (r__dsgraph_build.cpp) has no MT_LOD case in add_Dynamic and lets it reach the `default:` leaf insert too.
+	//	SSA-gated here, not at the top of this function, because this is where R4 reaches its gate
+	//	(CDSGraphManager::r_dsgraph_insert_dynamic, a leaf visual that owns geometry). R4's add_Dynamic never tests a particle
+	//	group, a hierarchy or a skeleton ROOT against SSA - it recurses and tests what it lands on - and testing a root here would
+	//	make a model whose root sphere is stale or empty vanish whole, a failure R4 cannot produce.
+	//	R4's CalcSSA: ONE transformed sphere centre feeds both the selector and the ssa/LOD term - `Fvector Center;
+	//	xform->transform_tiny(Center, pVisual->vis.sphere.P); float SSA = CalcSSA(distSQ, Center, pVisual);` computes it once and
+	//	threads the same distSQ through rimp_select_sh_dynamic and the queue record. Using `xform->c` (the raw translation column,
+	//	not the transformed sphere centre, and without R4's `+ EPS` term) for the selector would pick an off-centre or rotated
+	//	mesh's detail element off the wrong distance while its LOD curve read the right one. r5_ssa_discard_dynamic below takes this
+	//	same distSQ as a parameter, so this remains the only transform in this leaf.
 	Fvector center;
 	xform->transform_tiny(center, V->vis.sphere.P);
 	const float distSQ = Device.vCameraPosition.distance_to_sqr(center) + EPS;
@@ -3922,25 +3461,16 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 				                       val_busTag);
 			return;
 		}
-		//	3DSS (3D Shader Scopes) routing - R4's r__dsgraph_build.cpp switch
-		//	on SH->flags.iScopeLense, reached right after R4 selects its own
-		//	`sh` and BEFORE distortion/emissive/wallmark/ priority/strict-B2F
-		//	routing - a nonzero case returns immediately in R4 and must never
-		//	reach m_forward here either. R5-local queues (r5.h's
-		//	ScopeLenseEntry, beside ForwardEntry) stand in for R4's
-		//	mapHUD/mapScopeHUD/mapScopeHUDSorted; drained by render_scope_hud()
-		//	(types 1/2, R5P_hud block) and render_ScopeSorted() (type 3,
-		//	phase_3DSSReticle's call site) respectively. Routed only while
-		//	scope_3D_fake_enabled is on. With it OFF, R5 has no zwrite/reticle
-		//	pass, so types 2 and 3 are swallowed here - R4 would draw them as
-		//	scope geometry, and they must never surface as stray HUD geometry.
-		//	Type 1 falls through to the ordinary HUD draw, as R4's mapHUD does.
-		//	Restricted to `m_in_hud` too - every deployed 3DSS lens shader
-		//	lives on a HUD weapon scope mesh (scopelense() is only ever called
-		//	from the 410-3DSS shader corpus's models_scope_*.s files), matching
-		//	the survey's own "for HUD elements" framing; add_Dynamic's smap walk
-		//	never sets m_in_hud, so this switch is already excluded from shadow
-		//	passes.
+		//	3DSS (3D Shader Scopes) routing - R4's r__dsgraph_build.cpp switch on SH->flags.iScopeLense, reached right after R4
+		//	selects its own `sh` and BEFORE distortion/emissive/wallmark/priority/strict-B2F routing; a nonzero case returns
+		//	immediately in R4 and must never reach m_forward here either. R5-local queues (r5.h's ScopeLenseEntry, beside ForwardEntry)
+		//	stand in for R4's mapHUD/mapScopeHUD/mapScopeHUDSorted, drained by render_scope_hud() (types 1/2, R5P_hud block) and
+		//	render_ScopeSorted() (type 3, phase_3DSSReticle's call site). Routed only while scope_3D_fake_enabled is on; with it OFF, R5
+		//	has no zwrite/reticle pass, so types 2 and 3 are swallowed here (R4 would draw them as scope geometry, and they must never
+		//	surface as stray HUD geometry). Type 1 falls through to the ordinary HUD draw, as R4's mapHUD does. Restricted to `m_in_hud`
+		//	too: every deployed 3DSS lens shader lives on a HUD weapon scope mesh (scopelense() is only called from the 410-3DSS shader
+		//	corpus's models_scope_*.s files); add_Dynamic's smap walk never sets m_in_hud, so this switch is already excluded from
+		//	shadow passes.
 		if (m_in_hud && E && E->flags.iScopeLense)
 		{
 			if (!scope_3D_fake_enabled)
@@ -3990,78 +3520,43 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 			m_after_upscaling.push_back({V, E, *xform, val_pObject, EPS, ssa, false});
 			return;
 		}
-		//	Self-illumination, same contract as the static walk: the selected
-		//	element's flag selects, E[4] renders, the visual keeps drawing
-		//	normally.
-		//
-		//	The gate is R4's, arm for arm (r__dsgraph_build.cpp, add_dynamic):
-		//	on the HUD path BOTH branches file emissive - the strict-B2F one
-		//	and the plain one - into mapHUDSorted.Emissive; only off the HUD
-		//	does the strict-B2F return fire before the emissive arm is
-		//	reached. Hence `m_in_hud ||` rather than a flat !bStrictB2F.
-		//
-		//	The old `!m_in_hud` here was wrong, and so was the comment that
-		//	justified it: HUD emissive is NOT bloom-only on R4.
-		//	CDSGraphManager::r_dsgraph_render_emissive draws
-		//	mapHUDSorted.Emissive unconditionally, and R4's DEFER_SELF_ILLUM
-		//	block (r4_R_render.cpp) calls it into the light accumulator every
-		//	frame; the second, bloom-only call into rt_ssfx_bloom_emissive is
-		//	an EXTRA pass gated on o.ssfx_bloom, not the only one. Dropping
-		//	HUD emissive cost the illuminated reticles and sight inserts
-		//	their glow in first person.
+		//	Self-illumination, same contract as the static walk: the selected element's flag selects, E[4] renders, the visual keeps
+		//	drawing normally. The gate is R4's, arm for arm (r__dsgraph_build.cpp, add_dynamic): on the HUD path BOTH branches file
+		//	emissive - the strict-B2F one and the plain one - into mapHUDSorted.Emissive; only off the HUD does the strict-B2F return
+		//	fire before the emissive arm is reached. Hence `m_in_hud ||` rather than a flat !bStrictB2F. HUD emissive is NOT bloom-only
+		//	on R4: CDSGraphManager::r_dsgraph_render_emissive draws mapHUDSorted.Emissive unconditionally, and R4's DEFER_SELF_ILLUM
+		//	block (r4_R_render.cpp) calls it into the light accumulator every frame; the second, bloom-only call into
+		//	rt_ssfx_bloom_emissive is an EXTRA pass gated on o.ssfx_bloom. Dropping HUD emissive would cost illuminated reticles and
+		//	sight inserts their glow in first person.
 		if (!smap && !m_particles_draining && E && E->flags.bEmissive && (m_in_hud || !E->flags.bStrictB2F))
 		{
 			ShaderElement* Ee = &*V->shader->E[4];
 			if (Ee)
 			{
-				//	R4's cam-attached emissive bucket,
-				//	mapCamAttachedSorted.Emissive, is filled at
-				//	r__dsgraph_build.cpp/ but never drawn -
-				//	r_dsgraph_render_emissive drains only static, dynamic and
-				//	mapHUDSorted.Emissive; a whole-tree grep for
-				//	`mapCamAttached` returns four fills and two renders, and
-				//	neither render is this one. Parity is therefore "R5 also
-				//	does not draw them": the entry still lands in this single
-				//	m_emissive vector (there is no separate bucket to route it
-				//	into) and still counts toward m_emissive_collected, but
-				//	render_scene_emissive excludes em.cam from both hud_pass
-				//	draws below, so it is never rendered - see the exclusion
-				//	comment there.
+				//	R4's cam-attached emissive bucket, mapCamAttachedSorted.Emissive, is filled (r__dsgraph_build.cpp) but never drawn:
+				//	r_dsgraph_render_emissive drains only static, dynamic and mapHUDSorted.Emissive. Parity is therefore "R5 also does not draw
+				//	them": the entry still lands in the single m_emissive vector (no separate bucket) and still counts toward
+				//	m_emissive_collected, but render_scene_emissive excludes em.cam from both hud_pass draws, so it is never rendered - see the
+				//	exclusion comment there.
 				m_emissive.push_back({V, Ee, *xform, m_in_hud, is_cam, val_pObject, ssa, val_fCustomFOV});
 			}
 		}
-		//	Blended geometry is held for the forward pass, which draws after
-		//	the composite into the LDR image (phase_forward_begin) where slot 0
-		//	is the colour buffer rather than rt_Position. Particles are EXEMPT,
-		//	exactly as R4 exempts them: its insert gate reads
-		//	`sh->flags.bStrictB2F && !pVisual->dcast_ParticleCustom()`
-		//	(r__dsgraph_build.cpp), so a particle whose shader asks for strict
-		//	sorting still falls through to the per-priority bucket that
-		//	render_forward draws. Without the exemption R5 loses the draw
-		//	outright: the only caller that reaches here with a particle is
-		//	render_scene_particles, which runs AFTER render_scene_forward has
-		//	drained and cleared m_forward, and render_scene_static clears the
-		//	list again at the top of the next frame - so the entry is never
-		//	drawn by anyone. That is why shell casings were absent while muzzle
-		//	flash and campfire smoke were not: the shell effects compile
-		//	against the `particles\blend` blender, one of only two particle
-		//	blenders in the shipped shaders.xr with Strict sorting set (the
-		//	other is `particles\xblend`; add, alpha_add, set, dark, xadd and
-		//	xdistort all clear it). Dropping through to the else arm draws the
-		//	particle where R5 means it to draw - inside render_scene_particles'
-		//	forward scope, R4's slot for the same set. Under a shadow capture
-		//	this bucket is R4's bForward_Shadows set, and every light class
-		//	sends it through a second translucent pass: the sun via
-		//	phase_smap_direct_tsh + r_dsgraph_render_sorted (R_sun.cpp), a
-		//	local light via transluent=TRUE + phase_smap_spot_tsh + the same
-		//	sorted drain (lights_render.cpp). m_smap_tsh is that counterpart
-		//	for both - the sun drains it inline per cascade, spot and point
-		//	through drain_smap_tsh. Still never m_forward under smap: that
-		//	list drains post-composite under the SCENE's matrices, not this
-		//	capture's, so an entry parked there would draw in the wrong place
-		//	or too late.
-		//	Computed once: reused by the strict and priority forward-vs-
-		//	deferred routing below, and by the immediate G-buffer draw's own
+		//	Blended geometry is held for the forward pass, which draws after the composite into the LDR image (phase_forward_begin),
+		//	where slot 0 is the colour buffer rather than rt_Position. Particles are EXEMPT, as in R4: its insert gate reads
+		//	`sh->flags.bStrictB2F && !pVisual->dcast_ParticleCustom()` (r__dsgraph_build.cpp), so a particle whose shader asks for
+		//	strict sorting still falls through to the per-priority bucket render_forward draws. Without the exemption R5 loses the draw
+		//	outright: the only caller that reaches here with a particle is render_scene_particles, which runs AFTER render_scene_forward
+		//	has drained and cleared m_forward, and render_scene_static clears the list again at the top of the next frame, so the entry
+		//	is never drawn. (Shell casings would vanish while muzzle flash and campfire smoke did not: the shell effects use the
+		//	`particles\blend` blender, one of only two particle blenders in the shipped shaders.xr with Strict sorting set; the other is
+		//	`particles\xblend`.) Falling through to the else arm draws the particle inside render_scene_particles' forward scope, R4's
+		//	slot for the same set.
+		//	Under a shadow capture this bucket is R4's bForward_Shadows set, and every light class sends it through a second translucent
+		//	pass: the sun via phase_smap_direct_tsh + r_dsgraph_render_sorted (R_sun.cpp), a local light via transluent=TRUE +
+		//	phase_smap_spot_tsh + the same sorted drain (lights_render.cpp). m_smap_tsh is the counterpart for both - the sun drains it
+		//	inline per cascade, spot and point through drain_smap_tsh. Never m_forward under smap: that list drains post-composite under
+		//	the SCENE's matrices, not this capture's, so an entry parked there would draw in the wrong place or too late.
+		//	Computed once: reused by the strict and priority forward-vs-deferred routing below, and by the immediate G-buffer draw's own
 		//	scope-mismatch classification further down.
 		const bool is_particle = (V->dcast_ParticleCustom() != nullptr);
 		if (E && E->flags.bStrictB2F && !is_particle)
@@ -4129,20 +3624,12 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 			{
 				m_wmarks.push_back({V, E, *xform, TRUE, distSQ});
 			}
-			//	A non- strict-B2F cam-attached visual used to draw here too,
-			//	under whatever projection was active when add_Dynamic ran -
-			//	HUD, inside g_hud->Render_Last's CHudInitializer(true) bracket
-			//	- where R4 draws the equivalent plain bucket, mapCamAttached,
-			//	under the CAM projection. Deferred into the same list the
-			//	strict-B2F cam arm above already uses - ForwardEntry's cam flag
-			//	- and drawn by render_scene_forward's own plain-cam bucket
-			//	instead of here. `!smap` guards it exactly like the strict-B2F
-			//	arm above: cam-attached is a HUD-time-only draw
-			//	(CActor::RenderCamAttached only runs there), but if it were
-			//	ever reached mid-smap, m_forward drains post-composite under
-			//	the SCENE's matrices, not this cascade's - see the forward-
-			//	bucket comment above for why that bucket must never see smap
-			//	entries.
+			//	A non-strict-B2F cam-attached visual is deferred into the same list the strict-B2F cam arm above uses (ForwardEntry's cam
+			//	flag) and drawn by render_scene_forward's plain-cam bucket, not here: drawing it here would run under whatever projection
+			//	was active when add_Dynamic ran (HUD, inside g_hud->Render_Last's CHudInitializer(true) bracket), while R4 draws the
+			//	equivalent plain bucket, mapCamAttached, under the CAM projection. `!smap` guards it like the strict-B2F arm above:
+			//	cam-attached is a HUD-time-only draw (CActor::RenderCamAttached only runs there), and if it were reached mid-smap, m_forward
+			//	drains post-composite under the SCENE's matrices, not this cascade's (see the forward-bucket comment above).
 			else if (!smap && is_cam)
 			{
 				m_forward.push_back({V, E, *xform, m_in_hud, is_cam, val_pObject, ssa, val_busTag, val_fCustomFOV});
@@ -4158,28 +3645,15 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 				//	already took it, so this only matters with the cvar off.
 				if (o.ssfx_core && m_in_hud && val_fCustomFOV == 0.f && E->flags.iScopeLense != 1)
 					m_hud_mask.push_back({V, E, *xform, val_pObject, distSQ, ssa, false});
-				//	FUNCTIONAL PARITY fix (Sol finding 6): R4's plain mapHUD.
-				//	emplace_back(distSQ,...) arm - the SAME container the
-				//	type-1 back-lens arm above shares as mapHUD's EPS-keyed
-				//	entry. Collect into m_scope_back instead of drawing
-				//	immediately here so this entry and any type-1 lens entry
-				//	this frame sort into ONE ascending sortKey order and drain
-				//	together in render_scope_hud() - R4's single
-				//	r_dsgraph_render_graph_sorted(mapHUD) call, not an
-				//	immediate draw here plus a separate later one. EPS is many
-				//	orders of magnitude below any real distSQ, so a lens entry
-				//	still sorts ahead of ordinary HUD geometry in that shared
-				//	drain, matching R4's own order: lens back plate first,
-				//	weapon body/hands over it - the deployed
-				//	models_scope_back.s zero/one blend + unconditional stencil
-				//	replace makes that order semantic, not cosmetic. Only while
-				//	m_in_hud AND armed - R4's mapHUD only ever holds HUD-
-				//	flagged entries (i_mask[fl_hud], r__dsgraph_build.cpp), and
-				//	a type-1 lens is only ever reached through this same
-				//	m_in_hud-gated switch (that switch's own comment, above).
-				//	Off-cvar or outside m_in_hud, this arm is never taken - the
-				//	pass loop below runs exactly as before, byte-identical, for
-				//	both the ordinary scene-dynamic walk and the smap walk.
+				//	R4's plain mapHUD.emplace_back(distSQ,...) arm - the SAME container the type-1 back-lens arm above shares as mapHUD's
+				//	EPS-keyed entry. Collected into m_scope_back instead of drawn immediately so this entry and any type-1 lens entry this frame
+				//	sort into ONE ascending sortKey order and drain together in render_scope_hud() - R4's single
+				//	r_dsgraph_render_graph_sorted(mapHUD) call. EPS is far below any real distSQ, so a lens entry still sorts ahead of ordinary
+				//	HUD geometry in that shared drain, matching R4's order: lens back plate first, weapon body/hands over it (the deployed
+				//	models_scope_back.s zero/one blend + unconditional stencil replace makes that order semantic, not cosmetic). Only while
+				//	m_in_hud AND armed: R4's mapHUD only holds HUD-flagged entries (i_mask[fl_hud], r__dsgraph_build.cpp), and a type-1 lens is
+				//	only reached through the same m_in_hud-gated switch (above). Off-cvar or outside m_in_hud, this arm is never taken and the
+				//	pass loop below runs unchanged for both the ordinary scene-dynamic walk and the smap walk.
 				if (scope_3D_fake_enabled && m_in_hud)
 				{
 					//	The mask redraw of this plain HUD entry (the lens entries above carry no tag)
@@ -4232,14 +3706,14 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 						CCustomFOVInitializer fov_projection(smap ? 0.f : val_fCustomFOV, !m_in_hud);
 						RCache.set_xform_world(*xform);
 						RCache.set_Element(E, iPass);
-						//	W5-D2: apply_object (the ROS pump) timed on its own while
+						//	apply_object (the ROS pump) timed on its own while
 						//	render_scene_dynamic has the probe armed.
 						const u64 dyn_apply_t0 = s_dyn_probe.on ? CPU::QPC() : 0;
-						//	5A-0b: the same two calls timed separately for the shadow-caster capture.
+						//	The same two calls timed separately for the shadow-caster capture.
 						const bool smap_probe = smap && RenderDebug::Enabled();
 						const u64 smap_t0 = smap_probe ? CPU::QPC() : 0;
-						//	5A-1 (wave5a §2.3): a shadow caster skips apply_lmaterial
-						//	(its outputs are dead for shadow element shaders). Mode 1
+						//	r__vk_smap_dyn_apply 1: a shadow caster skips apply_lmaterial
+						//	(its outputs are dead for shadow element shaders) but
 						//	keeps the ROS pump - update_smooth feeds get_luminocity()
 						//	and rain for casters outside the camera frustum.
 						const bool smap_full = !smap || r__vk_smap_dyn_apply == 0;
@@ -4300,50 +3774,32 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 		}
 	}
 
-	//	A leaf that reached add_Dynamic and drew nothing: no shader at all, or
-	//	the shader's selected element came back null. An SSA-discarded leaf is
-	//	NOT part of this population - the discard returns before the draw block
-	//	above but still selects an element here - and the census below has to
-	//	sum to the shared table's tally for the same key, so the two must not
-	//	be conflated. Containers never reach this point (both recurse-and-
-	//	return above), so there is no "or its children drew nothing" lookahead
-	//	left to do: a container with an empty children list simply recursed
-	//	zero times, exactly as R4's add_Dynamic does for the same input.
-	//	Particle emitters (MT_PARTICLE_EFFECT) are not gated out - a one-shot
-	//	effect is legitimately empty at collect time because its particles
-	//	spawn later, while one that never draws is invisible content, and only
-	//	the type histogram below separates those two populations.
+	//	A leaf that reached add_Dynamic and drew nothing: no shader at all, or the shader's selected element came back null. An
+	//	SSA-discarded leaf is NOT part of this population (the discard returns before the draw block above but still selects an
+	//	element here), and the census below has to sum to the shared table's tally for the same key, so the two must not be
+	//	conflated. Containers never reach this point (both recurse-and-return above): a container with an empty children list
+	//	recursed zero times, as in R4. Particle emitters (MT_PARTICLE_EFFECT) are not gated out - a one-shot effect is legitimately
+	//	empty at collect time because its particles spawn later, while one that never draws is invisible content, and only the type
+	//	histogram below separates those populations.
 	//
-	//	Two bounded lines, one sink: the per-leaf warning is budgeted at 8
-	//	through the shared report table (r5_report_once, keyed by the message)
-	//	so a level transition re-arms it rather than a private static that
-	//	fills during the loading screen and goes permanently silent; the census
-	//	line carries the WHOLE population - both reasons plus the type
-	//	histogram, cumulative since level load - at one line per 10s window,
-	//	and only while that population is still growing. The two reason
-	//	counters SUM to the tally r5_report_dump prints for the same key, which
-	//	is the point: every occurrence past the 8-line print budget stays
-	//	attributable by reason and by visual type instead of anonymous.
+	//	Two bounded lines, one sink: the per-leaf warning is budgeted at 8 through the shared report table (r5_report_once, keyed by
+	//	the message), so a level transition re-arms it rather than a private static that fills during the loading screen and goes
+	//	permanently silent; the census line carries the WHOLE population - both reasons plus the type histogram, cumulative since
+	//	level load - at one line per 10 s window, and only while that population is still growing. The two reason counters SUM to
+	//	the tally r5_report_dump prints for the same key, so every occurrence past the 8-line print budget stays attributable by
+	//	reason and visual type.
 	//
-	//	A leaf whose only element is a drawable distortion one (E[4], see
-	//	r5_drawable_distort_element) is not part of this population either:
-	//	it has no colour element by design, is filed into the distort pass at
-	//	classification (r5_route_particle_item, or this function's own push
-	//	above), and R4's insert drops its null colour element silently just
-	//	the same. Counting it flagged every frame of every heat-haze particle
-	//	in view as invisible content; the log's "particle" column was this
-	//	population, not missing shaders.
+	//	A leaf whose only element is a drawable distortion one (E[4], see r5_drawable_distort_element) is not part of this
+	//	population either: it has no colour element by design, is filed into the distort pass at classification
+	//	(r5_route_particle_item, or this function's own push above), and R4's insert drops its null colour element silently the same
+	//	way. Counting it would flag every heat-haze particle in view as invisible content.
 	//
-	//	`!smap` is a deliberate exclusion, not an oversight. Under a capture
-	//	rimp_select_sh_dynamic selects E[SE_R2_SHADOW], and a forward-rendered
-	//	material has none: blender_deffer_model.cpp and Blender_Model_EbB.cpp
-	//	both skip that element for any oBlend/oStrictSorting material, and
-	//	CResourceManager::_CreateElement returns 0 for an empty pass list. All
-	//	three compile unchanged into R4 and R5, and R4's own leaf insert drops
-	//	the same null silently in every phase - a null shadow element is the
-	//	routine outcome for a translucent attachment, not a gap either renderer
-	//	closes. A leaf with no element in the actual SCENE pass is invisible
-	//	content, which is what this report exists to catch.
+	//	`!smap` is a deliberate exclusion. Under a capture rimp_select_sh_dynamic selects E[SE_R2_SHADOW], and a forward-rendered
+	//	material has none: blender_deffer_model.cpp and Blender_Model_EbB.cpp both skip that element for any oBlend/oStrictSorting
+	//	material, and CResourceManager::_CreateElement returns 0 for an empty pass list. All three compile unchanged into R4 and R5,
+	//	and R4's own leaf insert drops the same null silently in every phase - a null shadow element is the routine outcome for a
+	//	translucent attachment. A leaf with no element in the actual SCENE pass is invisible content, which is what this report
+	//	exists to catch.
 	if (!smap && RenderDebug::Enabled())
 	{
 		const bool no_shader = V->shader == nullptr;
@@ -4568,7 +4024,7 @@ void CRender::set_Object(IRenderable* O)
 
 void CRender::Render()
 {
-	//	r5-only 3A-3/3A-4 console switches (lazy: Console exists by now).
+	//	r5-only walk/cull console switches (lazy: Console exists by now).
 	r5_register_walk_cvars();
 
 	//	Whole-body span, kept OUTSIDE the exclusive nesting so it cannot be
@@ -4577,34 +4033,20 @@ void CRender::Render()
 	//	line rests on that residual being printed rather than absorbed.
 	const u64 t_render0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 
-	//	The frustum every visibility test reads, built exactly where R4 builds
-	//	it (r4_R_render.cpp) - top of the render entry, ahead of the scene
-	//	phase, because HOM and the dsgraph traverse will want it here too.
-	//	render_scene_static read ViewBase without anything ever writing it. A
-	//	default-constructed CFrustum carries zero planes, so testSphere_dirty
-	//	iterates nothing and returns TRUE for every sphere: the walk rejected
-	//	nothing and offered all 14023 visible-list entries to the backend every
-	//	frame on swamps. The failure was invisible in the obvious place - the
-	//	cull counter read a healthy 0 rather than something absurd - and it
-	//	also starved the constant ring, which is what dropped 5317 draws a
-	//	frame. D1 investigation (CameraSync): verified this is NOT a camera-
-	//	frame split between scene and light rendering. Device.mView/mProject/
-	//	mFullTransform are written exactly once per frame, by
-	//	CCameraManager::ApplyDevice BEFORE device.cpp's own "Matrices" block
-	//	computes mFullTransform and calls SetCacheXform. Nothing writes
-	//	Device.mView again before CRender::Render() runs (device.cpp
-	//	seqRender.Process, same on_idle iteration) or at any point during it -
-	//	every read of Device.mView/mProject/mFullTransform anywhere in this
-	//	frame's render, cached or direct, observes the SAME bytes. R4 builds
-	//	its own ViewBase from Device.mFullTransform at this identical point in
-	//	its render entry, and R4's light passes explicitly rebind
-	//	Device.mView/mProject at their own entry - R5's phase_accumulate does
-	//	the same. The rebind is redundant in both renderers (the value never
-	//	changed since device.cpp), not a staleness fix. The confirmed cookie
-	//	one-frame lag and campfire shadow wedge are NOT this mechanism - see
-	//	CascadeAnchor (sun/cascade fit) and torch_inertion (Torch.cpp,
-	//	intentional direction smoothing, default on - disable to isolate) for
-	//	the actual causes.
+	//	The frustum every visibility test reads, built where R4 builds it (r4_R_render.cpp) - top of the render entry, ahead of the
+	//	scene phase, because HOM and the dsgraph traverse want it there. It must be written before render_scene_static reads
+	//	ViewBase: a default-constructed CFrustum carries zero planes, so testSphere_dirty iterates nothing and returns TRUE for every
+	//	sphere - the walk would reject nothing, offer every visible-list entry to the backend each frame and starve the constant
+	//	ring (the cull counter would read a healthy 0 rather than something absurd).
+	//	This is NOT a camera-frame split between scene and light rendering: Device.mView/mProject/mFullTransform are written exactly
+	//	once per frame, by CCameraManager::ApplyDevice BEFORE device.cpp's own "Matrices" block computes mFullTransform and calls
+	//	SetCacheXform. Nothing writes Device.mView again before CRender::Render() runs (device.cpp seqRender.Process, same on_idle
+	//	iteration) or during it, so every read of Device.mView/mProject/mFullTransform in this frame's render, cached or direct,
+	//	observes the SAME bytes. R4 builds its ViewBase from Device.mFullTransform at this identical point and its light passes
+	//	rebind Device.mView/mProject at their own entry - R5's phase_accumulate does the same; the rebind is redundant in both
+	//	renderers, not a staleness fix. A cookie one-frame lag or campfire shadow wedge is therefore not this mechanism: see
+	//	CascadeAnchor (sun/cascade fit) and torch_inertion (Torch.cpp, intentional direction smoothing, default on - disable to
+	//	isolate).
 	ViewBase.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB + FRUSTUM_P_FAR);
 	//	Latched HERE, not read fresh at End() time, because this is the exact
 	//	point the contract's evidence names - Device. mFullTransform above
@@ -4613,72 +4055,44 @@ void CRender::Render()
 	//	stable for the rest of this frame (it depends only on Device.dwFrame
 	//	and the weapon-driven isActive/frameDelay state, neither of which this
 	//	renderer changes), so one latch here is equivalent to re- checking it
-	//	at End() and gives CRenderDeviceRenderR5::End() (r5_stubs.cpp) a single
+	//	at End() and gives CRenderDeviceRenderR5::End() (r5_device_render.cpp) a single
 	//	source of truth instead of a second direct Device read.
 	m_svp_frame = Device.m_SecondViewport.IsSVPFrame();
 
 	//	Shader bus object masks: this Render's latch of the live bits (R4's top of Render()).
 	r5_bus_mask_frame(m_svp_frame);
 
-	//	ContractReview2 finding 1 / r4_R_render.cpp's _menu_pp branch: R4 skips
-	//	its ENTIRE scene pipeline whenever the PPUI overlay is up (pause menu
-	//	in-level, or the main menu) and draws only render_menu(). R5 had no
-	//	equivalent - it ran the full G-buffer/lighting/forward/ bloom/blur/SMAA
-	//	pass and the whole phase_pp_chain every frame regardless, only skipping
-	//	the duplicate in-level OnRenderPPUI_main call further down
-	//	(ppui_drawn). The final image was already correct either way - the
-	//	tail's menu compositor opaquely overwrites whatever the scene drew - so
-	//	the gap was cost only, paid on every paused frame. Implemented as a
-	//	FALL-THROUGH gate on the existing scene work, not a second early
-	//	return: the tail below (menu compositor, retain cadence, phase census -
-	//	all unchanged by this port) already has everything a menu-only frame
-	//	needs, and is already reached unconditionally once the scene block is
-	//	skipped (ppui_drawn stays FALSE, so the tail's own `!ppui_drawn &&
-	//	g_pGamePersistent` branch runs exactly as it does today). Duplicating
-	//	that branch at the top instead would have given OnRenderPPUI_PP a
-	//	second call site, contradicting the tail comment's (and an earlier
-	//	note's) claim that the tail is its only caller. Excludes m_svp_frame,
-	//	which the line above just latched FRESH from
-	//	Device.m_SecondViewport.IsSVPFrame() (a pure Device.dwFrame/frameDelay
-	//	test - IsSVPActive() is NOT cleared just because the pause menu opened;
-	//	Weapon.cpp's own arming guard retains whatever active state it last
-	//	had, so an SVP frame CAN coincide with a paused OnRenderPPUI_query()).
-	//	xrGame/Level.cpp independently re-checks IsSVPFrame() after this function
-	//	returns and calls RenderToTarget(rtSVP) itself - a separate call path
-	//	this file cannot see or gate, so the only safe contract is "never skip
-	//	the scene on an SVP-latched frame", guaranteeing that call always finds
-	//	a normally-rendered scene behind it. The excluded slice (paused AND
-	//	SVP-latched) still pays the full pipeline cost exactly as before this
-	//	landed - narrower than R4's unconditional early-out, but the only gate
-	//	this function can prove correct without editing shared xrGame/xrEngine
-	//	code.
+	//	R4's _menu_pp branch (r4_R_render.cpp): R4 skips its ENTIRE scene pipeline whenever the PPUI overlay is up (pause menu
+	//	in-level, or the main menu) and draws only render_menu(). The final image is correct either way - the tail's menu
+	//	compositor opaquely overwrites whatever the scene drew - so running the full pipeline on a paused frame is pure cost.
+	//	Implemented as a FALL-THROUGH gate on the existing scene work, not a second early return: the tail below (menu compositor,
+	//	retain cadence, phase census) already has everything a menu-only frame needs and is reached unconditionally once the scene
+	//	block is skipped (ppui_drawn stays FALSE, so the tail's `!ppui_drawn && g_pGamePersistent` branch runs as usual).
+	//	Duplicating that branch at the top would give OnRenderPPUI_PP a second call site, contradicting the tail comment's claim
+	//	that it is the only caller.
+	//	Excludes m_svp_frame, latched FRESH just above from Device.m_SecondViewport.IsSVPFrame() (a pure Device.dwFrame/frameDelay
+	//	test - IsSVPActive() is NOT cleared just because the pause menu opened; Weapon.cpp's arming guard retains whatever active
+	//	state it last had, so an SVP frame CAN coincide with a paused OnRenderPPUI_query()). xrGame/Level.cpp independently
+	//	re-checks IsSVPFrame() after this function returns and calls RenderToTarget(rtSVP) itself - a separate call path this file
+	//	cannot see or gate, so the only safe contract is "never skip the scene on an SVP-latched frame", guaranteeing that call
+	//	finds a normally-rendered scene behind it. The excluded slice (paused AND SVP-latched) pays the full pipeline cost: narrower
+	//	than R4's unconditional early-out, but the only gate this function can prove correct without editing shared
+	//	xrGame/xrEngine code.
 	const bool menu_only = g_pGamePersistent && g_pGamePersistent->OnRenderPPUI_query() && !m_svp_frame;
 
-	//	R4's second early-out, r4_R_render.cpp - `bMenu = pMainMenu ?
-	//	pMainMenu-> CanSkipSceneRendering(): false; if (!(g_pGameLevel && g_hud)
-	//	|| bMenu) { Target->u_setrt(...); return; }`. Structurally exclusive
-	//	with menu_only above exactly as R4's own chain is: R4 only reaches this
-	//	check once its OWN _menu_pp branch (menu_only's equivalent) has already
-	//	tested false, so it is nested under `!menu_only` here too. bMenu is
-	//	CanSkipSceneRendering() - IsActive() && !flGameSaveScreenshot - a STRICT
-	//	SUBSET of OnRenderPPUI_query's own IsActive() && !flGameSaveScreenshot &&
-	//	b_shniaganeed_pp: true whenever the main menu is up WITHOUT needing a
-	//	post-processed game background behind it (the title screen, not an in-
-	//	level ESC pause - that sets b_shniaganeed_pp and takes the menu_only
-	//	path instead). When either this or the missing-level/-hud guard fires,
-	//	R4 draws NOTHING through Render() - CMainMenu::OnRender(), the actual per-
-	//	frame entry point that calls Render->Render(), draws the menu's 2D
-	//	dialogs itself via DoRenderDialogs() right after Render() returns, gated on
-	//	the SAME !OnRenderPPUI_query() this file's own tail ppui_drawn block
-	//	already relies on (see that block's own comment, further down this
-	//	function). R5's translation is a genuine hard return, not menu_only's
-	//	fall-through: this file's Begin() (r5_stubs.cpp) has already opened and
-	//	cleared the swapchain scope by the time Render() runs
-	//	(FrameLoopVK.BeginFrame), so there is nothing left for THIS function to
-	//	bind - R4's u_setrt has no VK equivalent to reach for here, since the
-	//	frame's default scope already IS the swapchain. Ahead of the sun
-	//	gate/UpdateStaticLightFeed/HOM below: R4 never reaches any of those
-	//	either in this branch.
+	//	R4's second early-out, r4_R_render.cpp - `bMenu = pMainMenu ? pMainMenu->CanSkipSceneRendering(): false; if (!(g_pGameLevel
+	//	&& g_hud) || bMenu) { Target->u_setrt(...); return; }`. Structurally exclusive with menu_only above, as in R4's chain (R4
+	//	reaches this check only once its _menu_pp branch tested false), so it is nested under `!menu_only` here too. bMenu is
+	//	CanSkipSceneRendering() - IsActive() && !flGameSaveScreenshot - a STRICT SUBSET of OnRenderPPUI_query's IsActive() &&
+	//	!flGameSaveScreenshot && b_shniaganeed_pp: true whenever the main menu is up WITHOUT needing a post-processed game
+	//	background (the title screen, not an in-level ESC pause, which takes the menu_only path). When either this or the
+	//	missing-level/-hud guard fires, R4 draws NOTHING through Render(): CMainMenu::OnRender(), the per-frame entry point that
+	//	calls Render->Render(), draws the menu's 2D dialogs itself via DoRenderDialogs() right after Render() returns, gated on the
+	//	SAME !OnRenderPPUI_query() the tail's ppui_drawn block relies on (see that block's comment). R5's translation is a hard
+	//	return, not menu_only's fall-through: Begin() (r5_device_render.cpp) has already opened and cleared the swapchain scope by
+	//	the time Render() runs (FrameLoopVK.BeginFrame), so there is nothing left for THIS function to bind - R4's u_setrt has no VK
+	//	equivalent, since the frame's default scope already IS the swapchain. Ahead of the sun gate/UpdateStaticLightFeed/HOM
+	//	below: R4 reaches none of those in this branch either.
 	if (!menu_only)
 	{
 		IMainMenu* pMainMenu = g_pGamePersistent ? g_pGamePersistent->m_pMainMenu : nullptr;
@@ -4723,11 +4137,11 @@ void CRender::Render()
 
 	//	One sun enable decision for the whole frame, read by both the cascade
 	//	walk (render_scene_smap) and the composite's sun term
-	//	(phase_composite). IsSun() now carries R4's full three-term bSUN,
+	//	(phase_composite). IsSun() carries R4's full three-term bSUN,
 	//	-r4_dev included.
 	m_bSUN = IsSun() ? TRUE : FALSE;
 
-	//	(SCENE-05): grows/shrinks v_static_feed against r2_allow_r1_lights and
+	//	Grows/shrinks v_static_feed against r2_allow_r1_lights and
 	//	this frame's camera distance before Target->phase_accumulate() (below)
 	//	walks v_all_lights - same relative position as the sun gate just above,
 	//	the frame's one other "is this light-ish thing on" decision.
@@ -4761,42 +4175,27 @@ void CRender::Render()
 		//	Shader bus stage 'frame': before the frame's first draw (R4: top of Render()).
 		r5_bus_phase(ShaderBus::stage_frame);
 
-		//	R4's sky-velocity producer, same position in the frame - after the
-		//	frame-start plumbing, before the G-buffer bind (CRender::Render,
-		//	r4_R_render.cpp). skybox_2t's E[1] (ssfx_sky_mv, the OnlyMV arm of
-		//	dxEnvironmentRender::RenderSky) writes the dome's screen-space
-		//	velocity from m_WVP against m_wvp_prev; without it the sky
-		//	reprojects as static and smears against the geometry in front of
-		//	it. The buffer has a real R4 consumer: CBlender_ssfx_taa binds it
-		//	as s_mv. Grep for the FILE and not the class - that blender is
-		//	defined in blender_smaa.cpp, whose own CBlender_smaa binds no
-		//	motion vectors at all, and the name/file mismatch is exactly what
-		//	makes this claim look false. R5's TAA resolve binds the same
-		//	target under the same s_mv name.
+		//	R4's sky-velocity producer, same position in the frame - after the frame-start plumbing, before the G-buffer bind
+		//	(CRender::Render, r4_R_render.cpp). skybox_2t's E[1] (ssfx_sky_mv, the OnlyMV arm of dxEnvironmentRender::RenderSky) writes
+		//	the dome's screen-space velocity from m_WVP against m_wvp_prev; without it the sky reprojects as static and smears against
+		//	the geometry in front of it. The buffer has a real R4 consumer: CBlender_ssfx_taa binds it as s_mv (that blender is defined
+		//	in blender_smaa.cpp, whose own CBlender_smaa binds no motion vectors - grep for the file, not the class). R5's TAA resolve
+		//	binds the same target under the same s_mv name.
 		//
-		//	Slot 2 alone with no depth-stencil, R4's own bind (u_setrt(w, h, 0,
-		//	0, rt_ssfx_motion_vectors->pRT, 0)): ssfx_sky_mv.ps declares its one
-		//	output as SV_Target2, and VK_RenderScope::Set never compacts slot
-		//	indices, so location 2 lands in this attachment and slots 0/1/3 stay
-		//	legal holes. Do not "simplify" this to r5_set_single_RT - that binds
-		//	slot 0 and the velocity write would be discarded.
+		//	Slot 2 alone with no depth-stencil, R4's bind (u_setrt(w, h, 0, 0, rt_ssfx_motion_vectors->pRT, 0)): ssfx_sky_mv.ps declares
+		//	its one output as SV_Target2, and VK_RenderScope::Set never compacts slot indices, so location 2 lands in this attachment
+		//	and slots 0/1/3 stay legal holes. Do not "simplify" this to r5_set_single_RT - that binds slot 0 and the velocity write
+		//	would be discarded.
 		//
-		//	Mask-form clear plus a forced apply, not a bare draw: the mask so
-		//	the one bound slot clears while the null rest stay LOAD, and the
-		//	apply so the buffer is zero even on a frame this element draws
-		//	nothing - a consumer must never sample undefined content. That is
-		//	R4's explicit ClearRenderTargetView expressed as a load op.
+		//	Mask-form clear plus a forced apply, not a bare draw: the mask so the one bound slot clears while the null rest stay LOAD,
+		//	and the apply so the buffer is zero even on a frame this element draws nothing - a consumer must never sample undefined
+		//	content. That is R4's explicit ClearRenderTargetView expressed as a load op.
 		//
-		//	R4's RCache.Index/Vertex.Flush() pair is deliberately NOT ported.
-		//	Flush() parks mPosition at mSize, which is precisely the
-		//	frame-begin sentinel _VertexStream::Lock and _IndexStream::Lock
-		//	test for (R_DStreams.cpp), so the next Lock takes the wrap branch,
-		//	resets to 0 and overwrites the sky's own vertices and indices in
-		//	place - silently, because the mid-frame-wrap report only fires when
-		//	mPosition != mSize. This backend records the draw and executes it
-		//	at submit, so those bytes must survive the whole frame; R4 gets away
-		//	with it because its driver keeps the discarded pages alive for
-		//	queued draws.
+		//	R4's RCache.Index/Vertex.Flush() pair is deliberately NOT ported. Flush() parks mPosition at mSize, the frame-begin sentinel
+		//	_VertexStream::Lock and _IndexStream::Lock test for (xrRenderVK/vkDStreams.cpp), so the next Lock takes the wrap branch,
+		//	resets to 0 and overwrites the sky's own vertices and indices in place - silently, because the mid-frame-wrap report only
+		//	fires when mPosition != mSize. This backend records the draw and executes it at submit, so those bytes must survive the
+		//	whole frame; R4 gets away with it because its driver keeps the discarded pages alive for queued draws.
 		if (o.ssfx_motionvectors && Target->rt_MotionVectors)
 		{
 			RenderScopeVK.ClearColorSlotsNextOpen("sky motion vectors", 1u << 2);
@@ -4831,24 +4230,15 @@ void CRender::Render()
 			R5_PHASE(R5P_flat);
 			render_scene_static();
 		}
-		//	(fluid-gate parity): R4's dx103DFluidVolume::Render() (the fluid
-		//	visual's OWN Render() override) calls BOTH FluidManager.Update() and
-		//	FluidManager.RenderFluid() from inside itself, and that visual is a
-		//	plain hierarchy child of its sector's root - Render() is only ever
-		//	invoked when the static-hierarchy walk reaches it (r4_loader.cpp
-		//	attach; r__dsgraph_build.cpp's MT_HIERRARHY cases only descend into
-		//	reached sectors/nodes and only visit leaves whose own bounds pass
-		//	the per-object frustum test). An off-screen volume's Render() simply
-		//	never runs - no separate decay/catch-up path exists - so its sim
-		//	state freezes exactly where it was until the walk reaches it again.
-		//	r5_fluid_visible() (r5_fluid.h/r5_fluid.cpp) is the R5-native
-		//	equivalent of that same reached-by-visible-walk test (world-space
-		//	bounding sphere vs ViewBase, AND sector_id reachable via
-		//	TraverseSectors) - the identical gate r5_fluid_draw() itself applies
-		//	later this frame (r5_rendertarget.cpp's phase_volumetric_spot()),
-		//	shared/cached per Device.dwFrame so both call sites agree. Gated
-		//	exactly like R4's own FluidManager. Initialize/Update
-		//	(o.volumetricfog, r5_stubs.cpp).
+		//	(fluid-gate parity) R4's dx103DFluidVolume::Render() (the fluid visual's OWN Render() override) calls BOTH
+		//	FluidManager.Update() and FluidManager.RenderFluid() from inside itself, and that visual is a plain hierarchy child of its
+		//	sector's root - Render() only runs when the static-hierarchy walk reaches it (r4_loader.cpp attach; r__dsgraph_build.cpp's
+		//	MT_HIERRARHY cases only descend into reached sectors/nodes and only visit leaves whose own bounds pass the per-object
+		//	frustum test). An off-screen volume's Render() never runs - no separate decay/catch-up path exists - so its sim state
+		//	freezes until the walk reaches it again. r5_fluid_visible() (r5_fluid.h/r5_fluid.cpp) is the R5-native equivalent of that
+		//	reached-by-visible-walk test (world-space bounding sphere vs ViewBase, AND sector_id reachable via TraverseSectors) - the
+		//	identical gate r5_fluid_draw() applies later this frame (r5_rendertarget_accum.cpp's phase_volumetric_spot()), shared/cached per
+		//	Device.dwFrame so both call sites agree. Gated like R4's FluidManager.Initialize/Update (o.volumetricfog, r5_shader_options.cpp).
 		{
 			R5_PHASE(R5P_fluid);
 			if (RImplementation.o.volumetricfog)
@@ -4890,10 +4280,10 @@ void CRender::Render()
 			render_scene_water(true);
 		}
 
-		//	4B-HWOCC-2 (r__vk_light_occq 1/2; mode 1 additionally gates, see
-		//	light_occq_visible): the per-light occlusion queries are issued HERE -
+		//	Per-light occlusion queries (r__vk_light_occq 1/2; mode 1 additionally gates, see
+		//	light_occq_visible) are issued HERE -
 		//	after every opaque scene draw that writes the depth the hulls test
-		//	against (flat walk, dynamics, particle G-buffer draws; the verified
+		//	against (static walk, dynamics, particle G-buffer draws; the verified
 		//	order is render_scene_dynamic ->
 		//	render_scene_particles_gbuffer -> THIS -> Details ->
 		//	gbuffer_prehud_snapshot -> HUD -> lods), still inside the G-buffer
@@ -5083,24 +4473,16 @@ void CRender::Render()
 			}
 		}
 
-		//	Sun shadow maps in R4's exact slot: after the scene walks, after
-		//	rain, and after the SSS producers, immediately ahead of the
-		//	lighting work. r4_R_render.cpp's CRender::Render orders
-		//	render_rain, then the ssfx_sss arms, then render_sun_cascades;
-		//	rain and SSS neither write nor read anything the cascades produce,
-		//	so this is a submission-order match, not a data dependency.
-		//	Staying BEHIND the scene walks is load-bearing beyond parity:
-		//	renderable_Render has GAME-SIDE state effects - CActor's shadow arm
-		//	calls m_legs_controller.update(this, true), which UN-HIDES the head
-		//	bones for shadow correctness (Actor.cpp, renderable_Render), and
-		//	the first-person body render that follows re-hides them. With the
-		//	smap walk ahead of the scene, that un-hide landed BEFORE the g_legs
-		//	body draw and the player saw their own head. Only the composite and
-		//	the exposure meter sample these maps, and both run later; the xform
-		//	restore epilogue inside render_scene_smap still matters for every
-		//	draw after this point, and the explicit set_RT/set_ZB block below is
-		//	what keeps the next scope from inheriting a cascade's shadow map as
-		//	its depth buffer.
+		//	Sun shadow maps in R4's exact slot: after the scene walks, after rain, and after the SSS producers, immediately ahead of
+		//	the lighting work (r4_R_render.cpp's CRender::Render orders render_rain, then the ssfx_sss arms, then render_sun_cascades;
+		//	rain and SSS neither write nor read anything the cascades produce, so this is a submission-order match, not a data
+		//	dependency). Staying BEHIND the scene walks is load-bearing beyond parity: renderable_Render has GAME-SIDE state effects -
+		//	CActor's shadow arm calls m_legs_controller.update(this, true), which UN-HIDES the head bones for shadow correctness
+		//	(Actor.cpp, renderable_Render), and the first-person body render that follows re-hides them. With the smap walk ahead of the
+		//	scene, that un-hide would land BEFORE the g_legs body draw and the player would see their own head. Only the composite and
+		//	the exposure meter sample these maps, and both run later; the xform restore epilogue inside render_scene_smap still matters
+		//	for every draw after this point, and the explicit set_RT/set_ZB block below keeps the next scope from inheriting a cascade's
+		//	shadow map as its depth buffer.
 		render_scene_smap();
 
 		//	The near cascade (rt_smap[0]) render_scene_smap just produced is
@@ -5138,18 +4520,13 @@ void CRender::Render()
 		RCache.set_ZB(Target->rt_Depth->pZRT);
 
 
-		//	Particles and rain moved to the post-composite forward section
-		//	below, joining the reticles: R4 draws its whole sorted/forward set
-		//	AFTER phase_combine (r4_R_render.cpp), so those elements never pass
-		//	through the tonemap. Drawing them here sent an additive quad
-		//	through t(dst + src) instead of R4's t(dst) + src: against a bright
-		//	sky the curve's knee swallowed the contribution and against dark
-		//	geometry it amplified it, so every billboard's rectangle lit up
-		//	exactly where the background luminance changed - the "blocky smoke"
-		//	and the washed fire glow. Ordinary (non-SSFX) water moved too, to
-		//	R4's actual slot after the SSR/blur/waves block below - see that
-		//	call site's own comment for the R4 citation. It used to draw HERE,
-		//	before the composite even ran; R4 never does that.
+		//	Particles and rain are drawn in the post-composite forward section below, joining the reticles: R4 draws its whole
+		//	sorted/forward set AFTER phase_combine (r4_R_render.cpp), so those elements never pass through the tonemap. Drawing them
+		//	before it would send an additive quad through t(dst + src) instead of R4's t(dst) + src: against a bright sky the curve's
+		//	knee swallows the contribution and against dark geometry it amplifies it, so every billboard's rectangle lights up exactly
+		//	where the background luminance changes ("blocky smoke", washed fire glow). Ordinary (non-SSFX) water also draws at R4's
+		//	actual slot, after the SSR/blur/waves block below (see that call site's comment for the R4 citation), never before the
+		//	composite.
 
 		//	Writes rt_Distort only. R4's own mask-production slot is post-
 		//	forward, post-bloom - see the late call site, after
@@ -5167,46 +4544,31 @@ void CRender::Render()
 			render_scene_distort();
 		}
 
-		//	Dynamic light accumulation. Reads the G-buffer (rt_Position,
-		//	rt_Color) and writes every visible point and spot light into
-		//	rt_Accumulator, additive. Runs before the composite so the
-		//	accumulator is consumed by scene_lit() in the same frame.
+		//	Dynamic light accumulation. Reads the G-buffer (rt_Position, rt_Color) and writes every visible point and spot light into
+		//	rt_Accumulator, additive. Runs before the composite so the accumulator is consumed by scene_lit() in the same frame.
 		//
-		//	R4's hud_light_apply/hud_light_restore bracket (lights_render.cpp)
-		//	around its ENTIRE per-light walk. A HUD-mode light's owner authors
-		//	position/direction in the HUD projection; the accumulation
-		//	constants, volume hull, scissor sphere, volumetric march, shadow
-		//	LOD and sector seed all read them as world space.
-		//	phase_accumulate below IS R5's whole walk, so it is the whole
-		//	bracket, and restoring ahead of phase_ssfx_volumetric_blur below
-		//	is R4's own restore point too. Every other place R5 reads a light
-		//	this frame - the static-light fog gate, the fluid light gather,
-		//	phase_ssfx_sss_ext - has an R4 call site outside render_lights as
-		//	well, so those stay HUD-space on both renderers.
+		//	R4's hud_light_apply/hud_light_restore bracket (lights_render.cpp) around its ENTIRE per-light walk. A HUD-mode light's owner
+		//	authors position/direction in the HUD projection; the accumulation constants, volume hull, scissor sphere, volumetric march,
+		//	shadow LOD and sector seed all read them as world space. phase_accumulate below IS R5's whole walk, so it is the whole
+		//	bracket, and restoring ahead of phase_ssfx_volumetric_blur is R4's own restore point too. Every other place R5 reads a light
+		//	this frame (the static-light fog gate, the fluid light gather, phase_ssfx_sss_ext) has an R4 call site outside render_lights
+		//	as well, so those stay HUD-space on both renderers.
 		//
-		//	What this bracket covers on R5 and does NOT on R4 - an OPEN
-		//	divergence, not a settled port. R4 builds a light's shadow view,
-		//	projection, frustum and world matrix in light::xform_calc, which
-		//	runs while the light is being CAPTURED (export_, reached from
-		//	CLight_DB::add_light) - strictly before render_lights applies the
-		//	HUD transform - and xform_calc's once-per-frame guard then makes
-		//	the later call inside R4's spot accumulate a no-op. So on R4 only
-		//	the accumulation-time position/direction and the caster-traverse
-		//	origin see the transformed values; the smap frustum, the cookie
-		//	projection and the caster gather are built from the
-		//	UNTRANSFORMED, HUD-space basis. R5 has no separate capture pass:
-		//	build_spot_xform reads get_position()/get_direction() live, inside
-		//	this bracket, so R5's smap, hull, cookie and caster gather all use
-		//	the transformed basis. R5 is the self-consistent one; R4 is the
-		//	authority. The magnitude of the difference is unmeasured, so the
-		//	pre-bracket basis must NOT be snapshotted on this reasoning alone
-		//	- it takes a paired flashlight capture to decide.
+		//	OPEN divergence, not a settled port: R4 builds a light's shadow view, projection, frustum and world matrix in
+		//	light::xform_calc, which runs while the light is being CAPTURED (export_, reached from CLight_DB::add_light) - strictly
+		//	before render_lights applies the HUD transform - and xform_calc's once-per-frame guard makes the later call inside R4's spot
+		//	accumulate a no-op. So on R4 only the accumulation-time position/direction and the caster-traverse origin see the
+		//	transformed values; the smap frustum, the cookie projection and the caster gather are built from the UNTRANSFORMED,
+		//	HUD-space basis. R5 has no separate capture pass: build_spot_xform reads get_position()/get_direction() live, inside this
+		//	bracket, so R5's smap, hull, cookie and caster gather all use the transformed basis. R5 is the self-consistent one; R4 is
+		//	the authority. The magnitude of the difference is unmeasured, so the pre-bracket basis must NOT be snapshotted on this
+		//	reasoning alone - it takes a paired flashlight capture to decide.
 		{
 			R5_PHASE(R5P_accum);
 			for (CLight_R5* L : v_all_lights)
 				L->hud_to_world_apply();
-			//	3A-4: start the unfrozen local lights' static-caster culls on
-			//	workers now, with positions already in the walk's own (post-
+			//	Start the unfrozen local lights' static-caster culls on
+			//	workers, with positions already in the walk's own (post-
 			//	hud_to_world) space; render_smap_static_cached claims them as the
 			//	accumulate loop reaches each light. Joined right after, so no task
 			//	outlives the bracket (the restore below and any level unload see
@@ -5272,23 +4634,13 @@ void CRender::Render()
 			Target->phase_downsamp();
 			Target->phase_ssao();
 
-			//	R4's SSFX AO/IL arms, beside (not instead of) phase_ssao above
-			//	- R4 runs its vanilla/HDAO SSAO unconditionally regardless of
-			//	o.ssfx_ao (r4_rendertarget_phase_ssao.cpp has no such gate).
-			//	R4's own call-site wraps BOTH arms in a single `if
-			//	(!Device.m_SecondViewport.IsSVPFrame())` - "Disable when
-			//	rendering SecondViewport", its own comment - not the
-			//	`m_bAdvancedPP` guard a stale version of this comment used to
-			//	claim (no such condition exists anywhere in that function). R5
-			//	already applies this exact predicate to SSR below
-			//	(R5P_ssfx_ssr) and to water/rain further down; AO/IL were the
-			//	omission. Without it, a scope-camera (SVP) frame writes AO/IL's
-			//	persistent history targets, and the following main-camera frame
-			//	blends against a scope frame's occlusion/indirect-light data
-			//	instead of its own. o.ssfx_ao/o.ssfx_il are FALSE on
-			//	vanilla/stock 1.5.3 (r5_stubs.cpp, FS.exist against
-			//	r3\ssfx_ao.ps / r3\ssfx_il.ps) - this block is a no-op there,
-			//	matching R4.
+			//	R4's SSFX AO/IL arms, beside (not instead of) phase_ssao above - R4 runs its vanilla/HDAO SSAO unconditionally regardless
+			//	of o.ssfx_ao (r4_rendertarget_phase_ssao.cpp has no such gate). R4's call site wraps BOTH arms in a single
+			//	`if (!Device.m_SecondViewport.IsSVPFrame())` ("Disable when rendering SecondViewport"); there is no `m_bAdvancedPP` guard.
+			//	R5 applies this exact predicate to SSR below (R5P_ssfx_ssr) and to water/rain further down. Without it, a scope-camera (SVP)
+			//	frame writes AO/IL's persistent history targets, and the following main-camera frame blends against a scope frame's
+			//	occlusion/indirect-light data instead of its own. o.ssfx_ao/o.ssfx_il are FALSE on vanilla/stock 1.5.3 (r5_shader_options.cpp,
+			//	FS.exist against r3\ssfx_ao.ps / r3\ssfx_il.ps), so this block is a no-op there, matching R4.
 			if (!Device.m_SecondViewport.IsSVPFrame())
 			{
 				BOOL ao_drawn = FALSE, il_drawn = FALSE;
@@ -5396,26 +4748,15 @@ void CRender::Render()
 			}
 		}
 
-		//	Water ownership: R4's own forward-water slot -
-		//	r4_rendertarget_phase_combine.cpp, `u_setrt(rt_Generic_0, 0, 0,
-		//	HW.pBaseZB); RCache.set_xform_world(Fidentity);
-		//	RImplementation.GMBase.r_dsgraph_render_water();` right after the
-		//	water-SSR/blur/waves block above and before phase_ssfx_rain/
-		//	RenderLast/the Forward rendering section below. Used to draw at the
-		//	top of the scene block, before the composite even ran (see that old
-		//	call site's own comment, now rewritten) - R4 never touches ordinary
-		//	water that early; this is the ACTUAL R4 slot, not an approximation
-		//	of it. R4's slot explicitly rebinds rt_Generic_0+pBaseZB right
-		//	before the draw; this port omitted that rebind, so
-		//	render_scene_water (which itself binds nothing - it only sets
-		//	element/object state) inherited whatever the two blocks above left
-		//	bound: phase_composite's dual-MRT rt_scene+rt_bloom_src with
-		//	set_ZB(nullptr), or, with o.ssfx_water live,
-		//	phase_ssfx_water_waves's 512x512 rt_ssfx_water_waves with no depth.
-		//	phase_forward_begin() is already this file's own
-		//	rt_scene/swapchain+rt_Depth stage (used again below, before
-		//	render_scene_forward) - the exact R4 u_setrt equivalent - so call
-		//	it here too instead of duplicating it.
+		//	Water ownership: R4's forward-water slot - r4_rendertarget_phase_combine.cpp, `u_setrt(rt_Generic_0, 0, 0, HW.pBaseZB);
+		//	RCache.set_xform_world(Fidentity); RImplementation.GMBase.r_dsgraph_render_water();` right after the water-SSR/blur/waves
+		//	block above and before phase_ssfx_rain/RenderLast/the Forward rendering section below. R4 never draws ordinary water earlier
+		//	(before the composite). R4's slot explicitly rebinds rt_Generic_0+pBaseZB right before the draw, and so must this port:
+		//	render_scene_water binds nothing itself (it only sets element/object state), so without the rebind it inherits whatever the
+		//	blocks above left bound - phase_composite's dual-MRT rt_scene+rt_bloom_src with set_ZB(nullptr), or, with o.ssfx_water live,
+		//	phase_ssfx_water_waves's 512x512 rt_ssfx_water_waves with no depth. phase_forward_begin() is this file's
+		//	rt_scene/swapchain+rt_Depth stage (used again below, before render_scene_forward) - the exact R4 u_setrt equivalent - so it
+		//	is called here too.
 		{
 			R5_PHASE(R5P_water);
 			Target->phase_forward_begin(FALSE);
@@ -5428,7 +4769,7 @@ void CRender::Render()
 		//	phase_ssfx_rain(); u_setrt(...); } RenderLast();`) - right before the
 		//	Environment().RenderLast() call below, R4's own slot for it
 		//	(see that call site's own comment). No intensity/vector gate - R4's own has none. See
-		//	phase_ssfx_rain's own header comment (r5_rendertarget.cpp) for its
+		//	phase_ssfx_rain's own header comment (r5_rendertarget_ssfx.cpp) for its
 		//	disposition against this file's landed vanilla wet-surface path
 		//	(phase_rain): orthogonal, not arbitrated - R4 runs both
 		//	unconditionally-independently.
@@ -5445,32 +4786,18 @@ void CRender::Render()
 		if (!r__vkdebug_gbuffer)
 		{
 			R5_PHASE(R5P_forward);
-			//	The forward pass draws AFTER the tonemap, matching R4's
-			//	ordering: R4's "Forward rendering" block runs inside
-			//	phase_combine, once the combine has written the LDR buffer,
-			//	and binds that buffer at slot 0 with the scene depth
-			//	attached (u_setrt(rt_Generic_0, rt_Heat,
-			//	rt_ssfx_motion_vectors, HW.pBaseZB) in
-			//	r4_rendertarget_phase_combine.cpp). R5's LDR buffer is
-			//	rt_scene when the bloom set is alive (the swapchain
-			//	otherwise); phase_forward_begin binds it with rt_Depth
-			//	still attached.
-			//	Drawing these elements into rt_Color before the composite,
-			//	as R5 did, sent them through the composite's tonemap curve,
-			//	exposure and fog; R4 never touches them with any of those,
-			//	which is why the reticles came out paler and less saturated
-			//	than DX11's. The move also clears the s_position layout
-			//	VUID: the G-buffer is already shader-read when this scope
-			//	opens.
+			//	The forward pass draws AFTER the tonemap, matching R4: R4's "Forward rendering" block runs inside phase_combine, once the
+			//	combine has written the LDR buffer, and binds that buffer at slot 0 with the scene depth attached (u_setrt(rt_Generic_0,
+			//	rt_Heat, rt_ssfx_motion_vectors, HW.pBaseZB) in r4_rendertarget_phase_combine.cpp). R5's LDR buffer is rt_scene when the
+			//	bloom set is alive (the swapchain otherwise); phase_forward_begin binds it with rt_Depth still attached. Drawing these
+			//	elements into rt_Color before the composite would send them through the composite's tonemap curve, exposure and fog, which
+			//	R4 never applies to them (reticles would come out paler and less saturated than DX11's). It also avoids the s_position
+			//	layout VUID: the G-buffer is already shader-read when this scope opens.
 			//
-			//	R4 draws RenderLast exactly once per frame:
-			//	CRenderTarget::phase_combine (r4_rendertarget_phase_combine.cpp)
-			//	calls it right after binding rt_Generic_0 (no heat target:
-			//	u_setrt(rt_Generic_0, 0, rt_ssfx_motion_vectors, HW.pBaseZB)),
-			//	before its forward set runs, unguarded. The call in
-			//	CRender::render_forward (r4_R_render.cpp) is commented out. This
-			//	call is that single slot: phase_forward_begin(FALSE) is the same
-			//	heat-less binding, and the heat-bound forward set opens after it.
+			//	R4 draws RenderLast exactly once per frame: CRenderTarget::phase_combine (r4_rendertarget_phase_combine.cpp) calls it right
+			//	after binding rt_Generic_0 (no heat target: u_setrt(rt_Generic_0, 0, rt_ssfx_motion_vectors, HW.pBaseZB)), before its
+			//	forward set runs, unguarded. The call in CRender::render_forward (r4_R_render.cpp) is commented out. This call is that
+			//	single slot: phase_forward_begin(FALSE) is the same heat-less binding, and the heat-bound forward set opens after it.
 			Target->phase_forward_begin(FALSE);
 			g_pGamePersistent->Environment().RenderLast();
 
@@ -5499,46 +4826,25 @@ void CRender::Render()
 			//	already ran once above, R4's only slot for it.
 			render_scene_particles();
 
-			//	AUDIT-10: the post-process UI belongs HERE, inside the forward
-			//	block, not in the tail. R4 fires it from
-			//	r4_rendertarget_phase_combine.cpp's forward section the moment
-			//	CRender::render_forward returns, with rt_Generic_0 still bound
-			//	and combine_2's tonemap/AA still ahead of it - so on R4 the
-			//	overlay is GRADED along with the scene under it. R5 drew it on
-			//	the swapchain after phase_combine_final, i.e. an ungraded
-			//	overlay on a graded scene. Safe as a plain move: rt_scene (R5's
-			//	rt_Generic_0) and the swapchain carry the same VkFormat in SDR
-			//	(vkSH_RT.cpp:r5_d3dfmt_to_vk maps both to B8G8R8A8_UNORM; under
-			//	HDR10 they differ, which the pipeline cache absorbs because it
-			//	keys on the bound colour format), so
-			//	nothing about the UI's own drawing changes. The one difference
-			//	is that a depth attachment is bound here and was not on the
-			//	swapchain - which the format-keyed pipeline cache absorbs by
-			//	building one more permutation on first use
-			//	(vkPipeline.h:VK_PipelineKey). That is a one-time compile, not
-			//	a correctness question. OnRenderPPUI_PP is never called from
-			//	this in-level (forward) path - tail call site is the only place
-			//	it runs, and only from that site's menu-compositor branch (see
-			//	that site's own comment, and the call itself just below it).
-			//	ppui_drawn, NOT an unconditional call: this whole
-			//	block is inside `if (b_loaded && Target && Target->Valid())`, so
-			//	in the MAIN MENU - no level loaded - it never runs, and a call
-			//	placed only here left the menu undrawn on a black screen with
-			//	just the cursor and the stats overlay (which device.cpp draws
-			//	after seqRender). R4 does not hit this because it has TWO call
-			//	sites: phase_combine for the in-level graded path and
-			//	render_menu() for the menu, and R5 has no render_menu equivalent.
-			//	The tail call below is that second site. NOT while the pause
-			//	menu is up. OnRenderPPUI_query() is true exactly then, and
-			//	drawing the menu HERE composites it over a live scene inside
-			//	rt_scene, so the world bleeds through the menu art - which is
-			//	what moving this call for AUDIT-10 caused. R4 does not hit
-			//	that: its render_menu() path draws the menu against a FROZEN
-			//	buffer, and R5 has no equivalent, so the honest substitute is
-			//	to keep the menu on the tail call where it lands on the
-			//	swapchain over the finished frame. The in-game PP-UI - the part
-			//	AUDIT-10 was actually about - still draws here and still passes
-			//	through combine_final's grading.
+			//	The post-process UI belongs HERE, inside the forward block, not in the tail. R4 fires it from
+			//	r4_rendertarget_phase_combine.cpp's forward section the moment CRender::render_forward returns, with rt_Generic_0 still
+			//	bound and combine_2's tonemap/AA still ahead of it - so on R4 the overlay is GRADED along with the scene under it (drawing
+			//	it on the swapchain after phase_combine_final would give an ungraded overlay on a graded scene). Safe as a plain move:
+			//	rt_scene (R5's rt_Generic_0) and the swapchain carry the same VkFormat in SDR (vkSH_RT.cpp:r5_d3dfmt_to_vk maps both to
+			//	B8G8R8A8_UNORM; under HDR10 they differ, which the pipeline cache absorbs because it keys on the bound colour format), so
+			//	nothing about the UI's own drawing changes. The one difference is that a depth attachment is bound here and was not on the
+			//	swapchain, which the format-keyed pipeline cache absorbs by building one more permutation on first use
+			//	(vkPipeline.h:VK_PipelineKey): a one-time compile, not a correctness question.
+			//	OnRenderPPUI_PP is never called from this in-level (forward) path - the tail call site is the only place it runs, and only
+			//	from that site's menu-compositor branch (see that site's comment). ppui_drawn, NOT an unconditional call: this whole block
+			//	is inside `if (b_loaded && Target && Target->Valid())`, so in the MAIN MENU - no level loaded - it never runs, and a call
+			//	placed only here would leave the menu undrawn on a black screen with just the cursor and the stats overlay (which
+			//	device.cpp draws after seqRender). R4 has TWO call sites for this reason: phase_combine for the in-level graded path and
+			//	render_menu() for the menu; R5 has no render_menu equivalent, and the tail call below is that second site. NOT while the
+			//	pause menu is up: OnRenderPPUI_query() is true exactly then, and drawing the menu HERE composites it over a live scene
+			//	inside rt_scene, so the world bleeds through the menu art. R4's render_menu() path draws the menu against a FROZEN buffer,
+			//	and R5 has no equivalent, so the menu stays on the tail call where it lands on the swapchain over the finished frame. The
+			//	in-game PP-UI still draws here and still passes through combine_final's grading.
 			if (g_pGamePersistent && !g_pGamePersistent->OnRenderPPUI_query())
 			{
 				R5_PHASE(R5P_ppui);
@@ -5796,7 +5102,7 @@ void CRender::Render()
 			Target->phase_pp();
 		}
 
-		//	The HUD item / cam-attached 3D UI no longer draws here: it moved into the
+		//	The HUD item / cam-attached 3D UI is drawn not here but in the
 		//	forward block above (R5P_ui3d), R4's dev-mt slot before phase_pp, so the
 		//	post chain grades and, under HDR10, PQ-encodes it with the scene.
 	}
@@ -5807,49 +5113,29 @@ void CRender::Render()
 	if (Details)
 		Details->details_clear();
 
-	//	The main menu draws through the post-process UI path, not through
-	//	CMainMenu::OnRender: OnRenderPPUI_query() is true while the menu is up,
-	//	which makes OnRender skip DoRenderDialogs entirely and leaves the menu
-	//	to whoever calls OnRenderPPUI_main. The IN-LEVEL call moved to the
-	//	forward block above (AUDIT-10) - the old text here said R5 draws it on
-	//	the swapchain "which is where the composited result would have gone
-	//	anyway", and that reasoning missed the point: the swapchain is where
-	//	the composited result goes AFTER grading, so the overlay skipped every
-	//	correction the scene beneath it received. See the comment at the new
-	//	site. OnRenderPPUI_PP (the distortion mask pass) IS now called - closes
-	//	the gap this comment used to describe. rt_Distort itself was always the
-	//	wrong channel for it and still is: it carries heat-shimmer UV offsets
-	//	for phase_combine_final, not a menu lens-warp mask, and feeding the
-	//	menu's mask into that channel would have pushed garbage through the
-	//	displacement read. The contract built instead: rt_menu_color
-	//	("$user$menu_color") and rt_menu_mask ("$user$menu_mask"), own targets
-	//	(r5_rendertarget.h/.cpp), R4's exact clear value (127/127/0/127) on the
-	//	mask alone, and the corpus `distort` shader (r3\distort.ps/.s)
-	//	composited to the swapchain - R4's render_menu() in R4's slot, the same
-	//	three binds: colour, mask, composite. This call REMAINS, as the menu
-	//	path, and is not redundant with the moved one. The forward block sits
-	//	under `if (b_loaded && Target && Target->Valid())`, which is FALSE in the
-	//	main menu - so moving the call there and deleting it here rendered the
-	//	menu not at all: black screen with only the cursor and the stats
-	//	overlay, both of which device.cpp draws after seqRender. R4 has this
-	//	same two-site shape for this same reason - phase_combine in level,
-	//	render_menu() for the menu - and R5 has no render_menu. ppui_drawn keeps
-	//	exactly one of the two firing per frame. Nothing is lost by this path
-	//	being ungraded: the composite never ran. Gated on OnRenderPPUI_query() -
-	//	R4's exact _menu_pp condition. When it is false,
-	//	CMainMenu::OnRenderPPUI_main's own internal query() guard draws nothing
-	//	(no DoRenderDialogs/RenderFont call), because the menu already drew
-	//	through the ordinary CMainMenu::OnRender -> DoRenderDialogs path
-	//	earlier this frame - compositing rt_menu_color here would overwrite the
-	//	swapchain with an empty target. The plain call in the else branch is
-	//	exactly today's pre-behaviour for that case. Layered degrade: missing
-	//	TARGET - menu_color_begin() returns FALSE, Create()'s own "menu compositor
-	//	targets unavailable" case - costs the whole compositor, falling back to
-	//	the direct OnRenderPPUI_main() below, today's exact path. A missing
-	//	SHADER (the corpus distort.ps absent or failing to compile) is
-	//	menu_distort_composite()'s own problem, not this call site's: it degrades
-	//	to a raw copy of rt_menu_color, never to FALSE, because by the time it
-	//	runs the menu has already drawn successfully.
+	//	The main menu draws through the post-process UI path, not through CMainMenu::OnRender: OnRenderPPUI_query() is true while
+	//	the menu is up, which makes OnRender skip DoRenderDialogs entirely and leaves the menu to whoever calls OnRenderPPUI_main.
+	//	The IN-LEVEL call is in the forward block above, so the overlay is graded with the scene (the swapchain is where the
+	//	composited result goes AFTER grading); see the comment at that site. This call REMAINS as the menu path and is not
+	//	redundant with it: the forward block sits under `if (b_loaded && Target && Target->Valid())`, which is FALSE in the main
+	//	menu, so without this call the menu would not render at all (black screen with only the cursor and the stats overlay, both
+	//	drawn by device.cpp after seqRender). R4 has the same two-site shape - phase_combine in level, render_menu() for the menu -
+	//	and R5 has no render_menu. ppui_drawn keeps exactly one of the two firing per frame. Nothing is lost by this path being
+	//	ungraded: the composite never ran.
+	//	OnRenderPPUI_PP (the distortion mask pass) is called here. rt_Distort is the wrong channel for it: it carries heat-shimmer UV
+	//	offsets for phase_combine_final, not a menu lens-warp mask, and feeding the menu's mask into it would push garbage through
+	//	the displacement read. Instead: rt_menu_color ("$user$menu_color") and rt_menu_mask ("$user$menu_mask"), own targets
+	//	(r5_rendertarget.h/.cpp), R4's exact clear value (127/127/0/127) on the mask alone, and the corpus `distort` shader
+	//	(r3\distort.ps/.s) composited to the swapchain - R4's render_menu() in R4's slot, the same three binds: colour, mask,
+	//	composite.
+	//	Gated on OnRenderPPUI_query() - R4's exact _menu_pp condition. When it is false, CMainMenu::OnRenderPPUI_main's own internal
+	//	query() guard draws nothing (no DoRenderDialogs/RenderFont call), because the menu already drew through the ordinary
+	//	CMainMenu::OnRender -> DoRenderDialogs path earlier this frame - compositing rt_menu_color here would overwrite the
+	//	swapchain with an empty target. The plain call in the else branch handles that case. Layered degrade: a missing TARGET
+	//	(menu_color_begin() returns FALSE, Create()'s "menu compositor targets unavailable" case) costs the whole compositor and
+	//	falls back to the direct OnRenderPPUI_main() below. A missing SHADER (the corpus distort.ps absent or failing to compile) is
+	//	menu_distort_composite()'s own problem, not this call site's: it degrades to a raw copy of rt_menu_color, never to FALSE,
+	//	because by the time it runs the menu has already drawn successfully.
 	if (!ppui_drawn && g_pGamePersistent)
 	{
 		R5_PHASE(R5P_ppui);
@@ -5864,36 +5150,21 @@ void CRender::Render()
 			g_pGamePersistent->OnRenderPPUI_main();
 	}
 
-	//	See m_prev_view's declaration (r5.h) for the full gating rationale.
-	//	This runs only when THIS frame actually drew a real scene from the
-	//	main camera - the same three-part gate the scene block itself used plus
-	//	!m_svp_frame, matching R4's own !IsSVPFrame() guard on both its capture
-	//	sites. This wires the history/reprojection MATRICES live - it does NOT
-	//	by itself resolve the static/camera motion-vector arm, and this comment
-	//	should not be read as claiming it does. R4's verified consumer-side
-	//	path (r__dsgraph_render.cpp's cam_pos/ m_current/m_previous set_c
-	//	binds) reads exactly this kind of matrix; R4's G-buffer PS does NOT
-	//	ALSO write per-pixel static velocity into rt_ssfx_motion_vectors -
-	//	confirmed, not unresolved (see rt_MotionVectors' own comment,
-	//	r5_rendertarget.h, for the full contract: no BASE/STATIC-pass writer,
-	//	rain's forward pass writes velocity/mask to slot 2 separately,
-	//	dynamic/skinned production remains an open corpus prerequisite). What
-	//	this call DOES do unambiguously: turn
-	//	m_prev_view/m_prev_project/m_prev_full from declared-but-inert members
-	//	into a real, live, per-frame, correctly-gated value a future screen-
-	//	space consumer can read. The ELSE matters as much as the IF: camera
-	//	cuts must not retain old history, which is exactly what a silent skip
-	//	would violate. A menu_only frame, an SVP frame, or a not-yet-loaded/
-	//	invalid Target frame is a gap a consumer must not bridge with a multi-
-	//	frame-stale reference and reproject as if it were one frame old - TAA-
-	//	style velocity clamping assumes ~one frame of motion, and a reference
-	//	several seconds old (a paused menu) or from the wrong camera (SVP)
-	//	would either explode the computed "motion" or reproject against the
-	//	scope camera's geometry. Invalidating here forces the first REAL frame
-	//	after any such gap to see m_history_valid == false and treat itself as
-	//	frame one again, same as the literal first frame after a reset -
-	//	exactly the contract "first frame contains no garbage" criterion, re-
-	//	applied at every gap, not just at process start.
+	//	See m_prev_view's declaration (r5.h) for the full gating rationale. This runs only when THIS frame actually drew a real
+	//	scene from the main camera - the same three-part gate the scene block used plus !m_svp_frame, matching R4's
+	//	!IsSVPFrame() guard on both its capture sites. It wires the history/reprojection MATRICES live; it does NOT by itself
+	//	resolve the static/camera motion-vector arm. R4's consumer-side path (r__dsgraph_render.cpp's cam_pos/m_current/m_previous
+	//	set_c binds) reads exactly this kind of matrix, and R4's G-buffer PS does NOT write per-pixel static velocity into
+	//	rt_ssfx_motion_vectors (see rt_MotionVectors' comment, r5_rendertarget.h, for the full contract: no BASE/STATIC-pass writer,
+	//	rain's forward pass writes velocity/mask to slot 2 separately, dynamic/skinned production remains an open corpus
+	//	prerequisite). What this call does: make m_prev_view/m_prev_project/m_prev_full real, live, per-frame, correctly-gated
+	//	values a screen-space consumer can read.
+	//	The ELSE matters as much as the IF: camera cuts must not retain old history. A menu_only frame, an SVP frame, or a
+	//	not-yet-loaded/invalid Target frame is a gap a consumer must not bridge with a multi-frame-stale reference and reproject as
+	//	if it were one frame old - TAA-style velocity clamping assumes ~one frame of motion, and a reference several seconds old (a
+	//	paused menu) or from the wrong camera (SVP) would either explode the computed "motion" or reproject against the scope
+	//	camera's geometry. Invalidating here forces the first REAL frame after any such gap to see m_history_valid == false and
+	//	treat itself as frame one again, as for the first frame after a reset.
 	if (!menu_only && b_loaded && Target && Target->Valid() && !m_svp_frame)
 		CaptureFrameHistory();
 	else
@@ -5975,7 +5246,7 @@ void CRender::Render()
 			s_cam_have_prev = true;
 		}
 		//	g_r5_smap_resizes is incremented live by
-		//	ensure_spot_smap_size/ensure_point_smap_size (r5_rendertarget.cpp)
+		//	ensure_spot_smap_size/ensure_point_smap_size (r5_rendertarget_accum.cpp)
 		//	- folded into the window sum and reset here so it never double-
 		//	counts across two reports.
 		s_smap_resizes += g_r5_smap_resizes;
@@ -5989,7 +5260,7 @@ void CRender::Render()
 		{
 			//	r5.h eR5Phase declaration order, so the line reads as a frame
 			//	rather than as a leaderboard, and so every log ever captured
-			//	stays column-comparable. Two slots are now out of execution
+			//	stays column-comparable. Two slots are out of execution
 			//	order against it - 'smap' executes after 'rain' and 'ssfxSSS',
 			//	matching R4's sequence - and the declaration order is kept
 			//	anyway: reordering the columns would break line-for-line diffs
@@ -5999,17 +5270,10 @@ void CRender::Render()
 			{
 				"hom", "skyL", "sceneBg", "flat*", "walk", "admit", "sort", "draw", "fluid", "dyn",
 				"partG", "hud", "lods", "details", "wmark", "ssfxData", "smap", "rain",
-				//	The ssfx slots follow their enum positions exactly: sss
-				//	right after rain, ssr/water right after comp, fog right
-				//	after bloom (r5.h eR5Phase is the order contract). ssfxRain
-				//	right after ssfxWat (R5P_ssfx_rain sits between
-				//	R5P_ssfx_water and R5P_forward), ssfxM blur right after
-				//	ssfxFog (R5P_ssfx_mblur sits between R5P_ssfx_fog and
-				//	R5P_ppchain) - same "follow the enum" contract as the Wave
-				//	3b slots above. ssfxTaa sits right after smaa (R5P_ssfx_taa
-				//	is between R5P_smaa and R5P_combine2) - LAST of the three
-				//	The late slots, matching this file's own TAA-last ordering
-				//	clause.
+				//	The ssfx slots follow their enum positions exactly: sss right after rain, ssr/water right after comp, fog right after
+				//	bloom (r5.h eR5Phase is the order contract). ssfxRain right after ssfxWat (R5P_ssfx_rain sits between R5P_ssfx_water and
+				//	R5P_forward), ssfxM blur right after ssfxFog (R5P_ssfx_mblur sits between R5P_ssfx_fog and R5P_ppchain), ssfxTaa right after
+				//	smap (R5P_ssfx_taa is between R5P_smaa and R5P_combine2) - the LAST of the three late slots, matching TAA-last ordering.
 				"ssfxSSS",
 				//	SmapS/smapP sit right after accum because they are NESTED
 				//	in it - the per-light depth passes run inside
@@ -6111,28 +5375,23 @@ void CRender::Render()
 				    u32(g_r5_scenebegin_visuals / s_census_frames), u32(g_r5_scenebegin_admitted / s_census_frames),
 				    s_sky_mv_frames, s_census_frames);
 			}
-			//	W5-D2: 'VK dyn split:' (nothing printed for a window with no
+			//	'VK dyn split:' (nothing printed for a window with no
 			//	dynamic frame), then reset.
 			r5_dyn_probe_flush();
-			//	5A-0b: 'VK smap dyn apply:' (nothing printed for a window with no
+			//	'VK smap dyn apply:' (nothing printed for a window with no
 			//	timed shadow-caster call), then reset.
 			r5_smap_dyn_apply_flush(s_census_frames);
-			//	W5-D4: 'VK mdi probe:' (nothing printed for a window with no key
+			//	'VK mdi probe:' (nothing printed for a window with no key
 			//	frame), then reset.
 			r5_mdi_probe_flush(s_census_frames);
-			//	5B: 'VK mdi:' (nothing printed for a window with no queued
+			//	'VK mdi:' (nothing printed for a window with no queued
 			//	draw and no cross-check), then reset.
 			r5_mdi_stats_flush(s_census_frames);
-			//	Of the ~1.3 us/admitted the cross-capture regression found in
-			//	'draw', how much is descriptor/state churn (bind+lmat+cull,
-			//	charged once PER RUN) versus real submission (lod+submit,
-			//	charged PER DRAW)? SUM is compared to THIS report's own ms_draw
-			//	above, not vk_stats, because ms_draw already IS the vk_stats-
-			//	comparable figure ('VK scene begin:' prints it against
-			//	'vk_stats scene begin cpu' one line up); remainder is loop
-			//	iteration/budget-check housekeeping this split's buckets do not
-			//	cover, same shape as walk/admit's own residual - printed, never
-			//	absorbed into a bucket.
+			//	How much of the 'draw' cost is descriptor/state churn (bind+lmat+cull, charged once PER RUN) versus real submission
+			//	(lod+submit, charged PER DRAW)? SUM is compared to THIS report's own ms_draw above, not vk_stats, because ms_draw already IS
+			//	the vk_stats-comparable figure ('VK scene begin:' prints it against 'vk_stats scene begin cpu' one line up); the remainder
+			//	is loop iteration/budget-check housekeeping this split's buckets do not cover, same shape as walk/admit's own residual -
+			//	printed, never absorbed into a bucket.
 			{
 				//	Recomputed rather than shared with the 'VK scene begin:'
 				//	block above: that block's own ms_draw is a LOCAL closed
@@ -6179,38 +5438,22 @@ void CRender::Render()
 				g_draw_split_runs = 0;
 				g_draw_split_ring_bytes = 0;
 			}
-			//	Must read 0 once every bucket size a scene actually uses has
-			//	been touched once (warm-up) - see ensure_spot_smap_size's own
-			//	comment (r5_rendertarget.cpp) for what counts as a resize here
-			//	(an actual GPU allocation, never a bucket-to-bucket repoint).
-			//	THREE counter groups follow, kept visibly separate because
-			//	their denominators differ: the walk-site group counts
-			//	light-slot walks, the basis-gate group counts HUD-light apply
-			//	brackets, and the camera lane counts frames that had a
-			//	previous basis to diff against. Never divide one group's
-			//	numerator by another group's denominator.
-			//	The first two answer different questions - the gate says how
-			//	often the >EPS basis-move test fired, the walk-site says what
-			//	the walk then did - and a DISAGREEMENT between them is itself
-			//	the finding: hud resets/frame well above hud gate resets/frame
-			//	means something other than the basis move is driving the HUD
-			//	walk, and gate resets with no matching walk reset means the
-			//	gate fired on a slot that had nothing cached to drop. The
-			//	camera lane is what makes the reset/apply ratio attributable:
-			//	a window with resets == applies and a still camera means
-			//	something other than movement is dropping the frozen list.
-			//	`n/a`, never a zero rate, when a kind's walk population was
-			//	EMPTY for the whole window. A 0.00 reads as "walks ran and
-			//	none of them were fresh", a different and much stronger claim
-			//	than "this kind never reached the walk". An empty HUD
-			//	population is a NORMAL state rather than a defect:
-			//	render_smap_static_cached is reached only from
-			//	render_spot_smap and render_point_smap, both gated on
-			//	CLight_R5::is_shadowing(), so a non-shadowing HUD light can
-			//	never appear here at all, while a shadowing hud_mode light
-			//	does appear whenever it is active and admitted. Both kinds
-			//	keep identical field names and order either way, so the two
-			//	stay diffable against each other line-for-line.
+			//	Must read 0 once every bucket size a scene actually uses has been touched once (warm-up) - see ensure_spot_smap_size's
+			//	comment (r5_rendertarget_accum.cpp) for what counts as a resize here (an actual GPU allocation, never a bucket-to-bucket
+			//	repoint). THREE counter groups follow, kept visibly separate because their denominators differ: the walk-site group counts
+			//	light-slot walks, the basis-gate group counts HUD-light apply brackets, and the camera lane counts frames that had a
+			//	previous basis to diff against. Never divide one group's numerator by another group's denominator.
+			//	The first two answer different questions - the gate says how often the >EPS basis-move test fired, the walk-site says what
+			//	the walk then did - and a DISAGREEMENT between them is itself the finding: hud resets/frame well above hud gate
+			//	resets/frame means something other than the basis move is driving the HUD walk, and gate resets with no matching walk reset
+			//	means the gate fired on a slot that had nothing cached to drop. The camera lane makes the reset/apply ratio attributable: a
+			//	window with resets == applies and a still camera means something other than movement is dropping the frozen list.
+			//	`n/a`, never a zero rate, when a kind's walk population was EMPTY for the whole window: 0.00 reads as "walks ran and none
+			//	of them were fresh", a stronger claim than "this kind never reached the walk". An empty HUD population is NORMAL:
+			//	render_smap_static_cached is reached only from render_spot_smap and render_point_smap, both gated on
+			//	CLight_R5::is_shadowing(), so a non-shadowing HUD light never appears here, while a shadowing hud_mode light does whenever it
+			//	is active and admitted. Both kinds keep identical field names and order either way, so the two stay diffable
+			//	line-for-line.
 			string128 cache_row[2];
 			for (u32 kind = 0; kind < 2; ++kind)
 			{
@@ -6345,7 +5588,7 @@ void CRender::Render()
 				g_sun_split_drawn = 0;
 				s_sun_strict_multipass = 0;
 				s_sun_forward_multipass = 0;
-				//	4A-0b: where the sun remainder above goes - see the
+				//	Where the sun remainder above goes - see the
 				//	s_sun_dyn_* declaration comment for what each bucket spans.
 				//	Printed as a separate line so the line above keeps its
 				//	exact format. `unattributed` is what is still left of the
@@ -6377,7 +5620,7 @@ void CRender::Render()
 					s_sun_tsh_entries = 0;
 					s_sun_details_drawn = 0;
 					ZeroMemory(s_sun_dyn_mult, sizeof(s_sun_dyn_mult));
-					//	W5-D1: 'VK sun casc[0..2]:' / 'VK sun texel:' / 'VK sun c2 stab:'
+					//	'VK sun casc[0..2]:' / 'VK sun texel:' / 'VK sun c2 stab:'
 					//	(nothing printed for a window with no sun frame), then reset.
 					r5_sun_probe_flush(k, s_census_frames);
 				}
@@ -6402,7 +5645,7 @@ void CRender::Render()
 				    u32(g_smap_split_drawn[SMAP_SPLIT_SPOT] / s_census_frames),
 				    u32(s_smap_strict_multipass[SMAP_SPLIT_SPOT] / s_census_frames),
 				    u32(s_smap_forward_multipass[SMAP_SPLIT_SPOT] / s_census_frames), s_census_frames);
-				//	4A-0b: the per-spot fixed cost vs draw cost the line above
+				//	The per-spot fixed cost vs draw cost the line above
 				//	cannot separate (see the s_spot_* declaration comment).
 				//	scope = the existing setup bucket read above; other = total
 				//	minus every timed piece (epilogue + untimed gap); caller-side
@@ -6458,26 +5701,15 @@ void CRender::Render()
 				    u32(s_smap_forward_multipass[SMAP_SPLIT_POINT] / s_census_frames), s_census_frames);
 			}
 			{
-				//	RainSmapAttrib finding (this capture): 'rain smap begin'
-				//	(vk_stats) is expected to read a few tenths of a ms above
-				//	this SUM even when everything below is correct, NOT just
-				//	when it is broken. CRenderTarget::phase_rain()
-				//	(r5_rendertarget.cpp, called right after render_rain_smap()
-				//	under the SAME R5_PHASE(R5P_rain) scope) draws its E1/E2/
-				//	E3 wet-surface compositing quads via r5_set_single_RT with
-				//	NO ClearNextOpen/SetPassName call of its own - so
-				//	VK_RenderScope::Set()/End()'s name fallback (m_pass_name ?
-				//	m_pass_name: m_clear_armed_by) attributes that GPU/CPU cost
-				//	to whichever name was LAST armed, which is still "rain smap
-				//	begin" (render_rain_smap's own ClearNextOpen/
-				//	ClearDepthNextOpen call, just above it in the same scope).
-				//	This is vkRenderTarget.cpp's own documented "Leak path 1 of
-				//	3" (counted via m_stale_clear_latches, not yet fixed - T10)
-				//	- a vkRenderTarget.cpp/r5_rendertarget.cpp fix, out of this
-				//	port's two files, so named here rather than silently
-				//	absorbed: a POSITIVE remainder on this line is expected
-				//	until that leak is closed; a NEGATIVE one is still the real
-				//	invariant violation to chase.
+				//	'rain smap begin' (vk_stats) is expected to read a few tenths of a ms above this SUM even when everything below is
+				//	correct, NOT just when it is broken. CRenderTarget::phase_rain() (r5_rendertarget_accum.cpp, called right after
+				//	render_rain_smap() under the SAME R5_PHASE(R5P_rain) scope) draws its E1/E2/E3 wet-surface compositing quads via
+				//	r5_set_single_RT with NO ClearNextOpen/SetPassName call of its own, so VK_RenderScope::Set()/End()'s name fallback
+				//	(m_pass_name ? m_pass_name : m_clear_armed_by) attributes that GPU/CPU cost to whichever name was LAST armed, which is still
+				//	"rain smap begin" (render_rain_smap's own ClearNextOpen/ClearDepthNextOpen call just above it in the same scope). This is
+				//	vkRenderTarget.cpp's documented "Leak path 1 of 3" (counted via m_stale_clear_latches), a
+				//	vkRenderTarget.cpp/r5_rendertarget_accum.cpp matter outside this file: a POSITIVE remainder on this line is expected until that
+				//	leak is closed; a NEGATIVE one is still the real invariant violation to chase.
 				const float ms_rain = float(double(g_r5_phase_ticks[R5P_rain]) * k);
 				const float ms_gather = float(double(g_smap_split_gather_ticks[SMAP_SPLIT_RAIN]) * k);
 				const float ms_cull = float(double(g_smap_split_cull_ticks[SMAP_SPLIT_RAIN]) * k);
@@ -6561,7 +5793,7 @@ void CRender::Render()
 			g_smap_face_detail_ticks = 0;
 			g_smap_face_passes = 0;
 
-			//	4A-3: window census of the per-face camera cull (see the g_point_face_cull_*
+			//	Window census of the per-face camera cull (see the g_point_face_cull_*
 			//	declaration comment). Distinct from the per-light 'VK point smap: %u/6 faces
 			//	camera-culled |' line, which keeps its own format; this one is window totals.
 			if (g_point_face_cull_tested || g_point_light_cull_exempt || g_point_face_failed)
@@ -6578,7 +5810,7 @@ void CRender::Render()
 			g_point_face_failed = 0;
 			g_point_light_cull_exempt = 0;
 
-			//	4B-HWOCC-2 census (see the g_occq_* declaration comment above for
+			//	Census (see the g_occq_* declaration comment above for
 			//	every definition). W and R are printed per frame of the window
 			//	(window total / frames) and the ratio W/R is unaffected by that
 			//	division. The 'exempt faces' tail is an addition to the specified

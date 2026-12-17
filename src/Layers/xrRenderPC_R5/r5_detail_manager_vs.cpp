@@ -4,40 +4,24 @@
 // geometry half (hw_Load_Geom / hw_Unload) is shared and stays in
 // xrRender/DetailManager_VS.cpp; only what talks to the backend lives here.
 //
-// Differences from the dx10 file, all of them things R5 does not have rather
-// than choices:
-//   - apply_lmaterial IS called after the element bind, matching the dx10
-//     twin: details pack the G-buffer material word from L_material.w.
-//   - the GENERAL (non-shadow-pass) is_sector_visible reject that dx10
-//     applies unconditionally to every instance has a counterpart here:
-//     GMBase itself is never populated on R5 (no DSGraphManager walk), so
-//     the port reads the camera's own TraverseSectors result,
-//     m_camera_sector_frustums - the same reject r5.cpp's render_scene_static
-//     admission test applies to statics - seeded at pLastSector exactly as
-//     GMBase.traverse is on dx10. See the instance loop below
-//     (hw_Render_dump) for the actual check. The PHASE_SMAP-scoped
-//     light_sector_visible reject a few hundred lines down has one too - see
-//     that field's own comment (DetailManager.h) for how R5 answers it
-//     without a GMLight to dereference. The per-slot HOM test in the shared
-//     visibility walk is separately live on R5.
-//   - no PHASE_SMAP arm of its own: r5.cpp's r5_render_spot_smap_detail sets
-//     fade_distance/light_position/light_range and calls hw_Render(nullptr)
-//     from inside render_spot_smap's PHASE_SMAP scope, so this file draws the
-//     grass/detail caster for shadowed spot lights. `L` itself is always
-//     null - no light instance is ever built for R5, so there is nothing to
-//     pass. The `fade_distance <= -1` branch a few hundred lines down is NOT
-//     that reject, and must not be read as one: it fades by a hardcoded
-//     0.005 coefficient against XZ distance only, regardless of the light's
-//     actual range, and `break`s rather than `continue`s - it serves the
-//     normal (non-shadow) scene pass and is left alone. The real
-//     DX11-equivalent reject - 3D distance_to_sqr against the light's actual
-//     range, `continue` per instance, matching the dx10
-//     CDetailManager::hw_Render_dump range/sector reject (which is itself
-//     not `#if RENDER==R_R2`-gated; that ifdef guards only the *other*,
-//     non-DX10/DX11/VK copy in DetailManager_VS.cpp, which never compiles
-//     for R4 at all) - is the separate PHASE_SMAP-gated block next to the
-//     fade branch below, driven off light_position/light_range since there
-//     is no `light*` to dereference here.
+// Differences from the dx10 file, all of them things R5 does not have rather than choices:
+//   - apply_lmaterial IS called after the element bind, matching the dx10 twin: details pack the G-buffer material word
+//     from L_material.w.
+//   - the GENERAL (non-shadow-pass) is_sector_visible reject that dx10 applies to every instance has a counterpart here:
+//     GMBase is never populated on R5 (no DSGraphManager walk), so the port reads the camera's own TraverseSectors result,
+//     m_camera_sector_frustums (the same reject render_scene_static's admission test applies to statics), seeded at
+//     pLastSector as GMBase.traverse is on dx10. See hw_Render_dump for the check. The PHASE_SMAP-scoped light_sector_visible
+//     reject has one too (see that field's comment in DetailManager.h). The per-slot HOM test in the shared visibility walk
+//     is separately live on R5.
+//   - no PHASE_SMAP arm of its own: r5_smap.cpp's r5_render_spot_smap_detail sets fade_distance/light_position/light_range
+//     and calls hw_Render(nullptr) from inside render_spot_smap's PHASE_SMAP scope, so this file draws the grass/detail
+//     caster for shadowed spot lights. `L` is always null: no light instance is built for R5. The `fade_distance <= -1`
+//     branch further down is NOT that reject: it fades by a hardcoded 0.005 coefficient against XZ distance only,
+//     regardless of the light's range, and `break`s rather than `continue`s; it serves the normal (non-shadow) scene pass
+//     and is left alone. The DX11-equivalent reject (3D distance_to_sqr against the light's range, `continue` per instance,
+//     matching dx10 hw_Render_dump's range/sector reject, which is not `#if RENDER==R_R2`-gated - that ifdef guards only the
+//     other, non-DX10/DX11/VK copy in DetailManager_VS.cpp) is the separate PHASE_SMAP-gated block next to the fade branch,
+//     driven off light_position/light_range.
 
 #include "stdafx.h"
 #include "../xrRender/RenderDebug.h"
@@ -167,32 +151,18 @@ void CDetailManager::hw_Load_Shaders()
 		    hwc_s_array ? "ok" : "MISSING");
 }
 
-//	Detail census. Device.Statistic->RenderDUMP_DT_Count (see hw_Render's own
-//	comment a few lines down for where it resets, and hw_Render_dump's
-//	PHASE_SMAP early-return further below) is NOT a per-frame total on
-//	either backend: it is whatever the LAST hw_Render() episode of the frame
-//	left behind, and that episode is - on both backends, by construction
-//	(r4_R_render.cpp's render_lights(LP_pending) call runs last; r5.cpp's
-//	phase_accumulate per-light loop runs after render_scene_smap, last) -
-//	almost always a per-light PHASE_SMAP shadow pass, not the scene pass.
-//	Under PHASE_SMAP the Still dump (var_id 0) always early-returns before
-//	touching the counter on both backends (each file's own copy of
-//	`if (phase == PHASE_SMAP && var_id == 0) return;`), so what survives is
-//	only the two wave variants' contribution - and the two backends disagree
-//	on HOW MUCH of that survives: dx10DetailManager_VS.cpp resets `= 0`
-//	INSIDE hw_Render_dump itself, once PER dump call, so its second wave dump
-//	wipes whatever the first wave dump counted there - only the second
-//	survives. This file resets once per hw_Render episode, before all three
-//	dumps (see that reset's own comment below), so both wave variants
-//	survive, summed. Same shadow pass, same admitted set, ~2x the displayed
-//	count, for a reason that has nothing to do with how much grass is
-//	actually drawn. This census makes that visible directly rather than by
-//	code reading: it tracks the TRUE per-frame total (every episode, every
-//	variant, never reset mid-frame) alongside the SAME phase/variant split
-//	the two resets differ on, so one log line settles whether a given
-//	frame's gap is this artifact or a genuinely larger admitted list. Fed
-//	from hw_Render_dump's two `Device.Statistic->RenderDUMP_DT_Count +=`
-//	sites.
+//	Detail census. Device.Statistic->RenderDUMP_DT_Count (see hw_Render's comment for where it resets, and hw_Render_dump's
+//	PHASE_SMAP early-return) is NOT a per-frame total on either backend: it is whatever the LAST hw_Render() episode of the
+//	frame left behind, and that is almost always a per-light PHASE_SMAP shadow pass, not the scene pass (r4_R_render.cpp's
+//	render_lights(LP_pending) runs last; R5's phase_accumulate per-light loop runs after render_scene_smap). Under PHASE_SMAP
+//	the Still dump (var_id 0) early-returns before touching the counter on both backends (`if (phase == PHASE_SMAP && var_id ==
+//	0) return;`), so only the two wave variants contribute, and the backends differ in how much of that survives:
+//	dx10DetailManager_VS.cpp resets `= 0` INSIDE hw_Render_dump, once PER dump call, so only the second wave dump survives;
+//	this file resets once per hw_Render episode, before all three dumps, so both wave variants survive, summed. Same shadow
+//	pass, same admitted set, ~2x the displayed count, unrelated to how much grass is drawn. This census tracks the TRUE
+//	per-frame total (every episode, every variant, never reset mid-frame) alongside the same phase/variant split the two
+//	resets differ on, so one log line shows whether a frame's gap is this artifact or a larger admitted list. Fed from
+//	hw_Render_dump's two `Device.Statistic->RenderDUMP_DT_Count +=` sites.
 struct SDetailCensusFrame
 {
 	u32 frame = 0xffffffff;
@@ -204,12 +174,12 @@ struct SDetailCensusFrame
 static SDetailCensusFrame s_detail_census; // accumulating: the frame in progress
 static SDetailCensusFrame s_detail_census_closed; // snapshot: the last fully-closed frame
 
-//	W5-D3 window counters (see SVkDetailsD3 in DetailManager.h for the fields and
+//	Window counters (see SVkDetailsD3 in DetailManager.h for the fields and
 //	who writes them). Flushed + reset together with the census line below, under
 //	the same ~1 s throttle; nothing is printed when the window saw no
 //	CDetailManager::Render() frame.
 SVkDetailsD3 g_vk_details_d3;
-//	Cross-agent contract with r5.cpp: it times r5_vk_demand_touch_details()
+//	Contract with r5_scene.cpp: it times r5_vk_demand_touch_details()
 //	inside the R5P_details bracket (once per frame, under dxdebug) into these.
 //	Plain globals, reset by the D3 flush below.
 u64 g_vk_details_touch_ticks = 0;
@@ -259,7 +229,7 @@ void CDetailManager::hw_Render(light* L)
 				    s_detail_census_closed.instances[1][2],
 				    Device.Statistic->RenderDUMP_DT_Count);
 
-				//	W5-D3: sub-phase split of the details frame. Per-frame figures use
+				//	Sub-phase split of the details frame. Per-frame figures use
 				//	d3.frames (Render() calls) as the denominator, except cell_stay,
 				//	which is over the frames whose compute actually ran (stay+move;
 				//	equal to d3.frames unless a frame was skipped, d3.mt_skip).
@@ -319,8 +289,8 @@ void CDetailManager::hw_Render(light* L)
 	//	three times a frame (wave0, wave1, still), so a per-dump reset would
 	//	discard what the previous two counted and the DT_Vis/Cnt overlay would
 	//	only ever show the still-LOD's instances - a third of the grass, which
-	//	reads as the detail load being small. This is the number the user is
-	//	asked to compare against D3D11, so it has to mean "instances drawn
+	//	reads as the detail load being small. This is the number compared
+	//	against D3D11, so it has to mean "instances drawn
 	//	this frame". dx10DetailManager_VS.cpp resets per dump instead; that
 	//	file owns its own counter.
 	Device.Statistic->RenderDUMP_DT_Count = 0;
@@ -359,7 +329,7 @@ void CDetailManager::hw_Render(light* L)
 	RCache.set_CullMode(CULL_CCW);
 }
 
-//	W7-P4 dedupe stamp: a (table, dump call) pair per table whose invariant set
+//	Dedupe stamp: a (table, dump call) pair per table whose invariant set
 //	(dump parameters, xform, grass_align, benders) hw_Render_dump has already
 //	written during that call. Eight slots, round-robin; an evicted table only
 //	costs a rewrite, never a wrong value.
@@ -379,21 +349,14 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 	if (RImplementation.phase == CRender::PHASE_SMAP && var_id == 0)
 		return;
 
-	//	Where the detail frame actually goes. DT_RENDER measures the whole of
-	//	CDetailManager::Render (shared DetailManager.cpp); this narrows it to the
-	//	dump and divides by batches, which is the number that matters because the
-	//	batch count is fixed by the shader (`array` is 61 instances wide, see
-	//	hw_Load_Geom) and cannot be traded against per-batch cost without touching
-	//	the shader.
+	//	Where the detail frame actually goes. DT_RENDER measures the whole of CDetailManager::Render (shared DetailManager.cpp);
+	//	this narrows it to the dump and divides by batches, the number that matters because the batch count is fixed by the shader
+	//	(`array` is 61 instances wide, see hw_Load_Geom) and cannot be traded against per-batch cost without touching the shader.
 	//
-	//	No per-batch CTimer pair anywhere in this function, deliberately:
-	//	CTimer::GetElapsed_sec brackets its arithmetic with FPU::m64r()/m24r() -
-	//	two control-word writes, each a pipeline-serialising instruction - on top
-	//	of two QueryPerformanceCounter calls. A grass-heavy view issues thousands
-	//	of batches a frame, so a per-batch pair costs on the order of a
-	//	millisecond of the frame it is measuring, and charges that cost to
-	//	whichever half it was meant to exonerate. Wall-clock throttled, no
-	//	switch, because a number nobody can see is a number nobody checks.
+	//	No per-batch CTimer pair anywhere in this function, deliberately: CTimer::GetElapsed_sec brackets its arithmetic with
+	//	FPU::m64r()/m24r() - two pipeline-serialising control-word writes - on top of two QueryPerformanceCounter calls. A
+	//	grass-heavy view issues thousands of batches a frame, so a per-batch pair costs on the order of a millisecond of the frame
+	//	it measures. Wall-clock throttled, no switch.
 	static float s_t_dump = 0.f;
 	static u32 s_batches = 0, s_last_dump_ms = 0;
 
@@ -414,7 +377,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 	if (RenderDebug::Enabled())
 		t_total.Start();
 
-	//	W5-D3 ring-bytes bracket: ONE read pair per dump call, no per-write work.
+	//	Ring-bytes bracket: ONE read pair per dump call, no per-write work.
 	//	ConstantRingVK.cursor only resets in OnFrameBegin (never inside a frame),
 	//	so within this call it cannot wrap; when the primary slice fills,
 	//	VK_ConstantRing::Alloc spills to a separate buffer tracked by spill_cursor,
@@ -470,20 +433,13 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 
 	vis_list& list = m_visibles[var_id];
 
-	//	Once per dump: neither operand of the sector-visibility test below,
-	//	nor light_sector_visible, is written anywhere reachable from this
-	//	function for the length of one hw_Render_dump call - pOutdoorSector/
-	//	pLastSector only change in LoadSectors/UnloadSectors (level load) and
-	//	once per frame in CRender::Calculate; m_camera_sector_frustums is
-	//	only cleared+refilled by render_scene_static (R5P_flat, a sibling
-	//	top-level phase never called from here); light_sector_visible is a
-	//	caller-set member, written only by r5.cpp immediately around its own
-	//	hw_Render(...) call sites (saved/restored there), never inside this
-	//	file. Every instance in this dump would recompute the identical
-	//	value the old per-instance reads used, so both are hoisted once per
-	//	dump/light instead of once per instance. The per-instance
-	//	light-RANGE test, cleanup and offset-advancement below are
-	//	untouched.
+	//	Once per dump: neither operand of the sector-visibility test below, nor light_sector_visible, is written anywhere
+	//	reachable from this function during one hw_Render_dump call - pOutdoorSector/pLastSector only change in
+	//	LoadSectors/UnloadSectors and once per frame in CRender::Calculate; m_camera_sector_frustums is only cleared+refilled by
+	//	render_scene_static (a sibling top-level phase never called from here); light_sector_visible is a caller-set member,
+	//	written only around the caller's own hw_Render(...) call sites (saved/restored there), never in this file. Both are
+	//	hoisted once per dump/light instead of once per instance; the per-instance light-RANGE test, cleanup and offset-advancement
+	//	below are unchanged.
 	const bool sector_reject = RImplementation.pOutdoorSector != RImplementation.pLastSector &&
 	    !RImplementation.m_camera_sector_frustums.is_reached(RImplementation.pOutdoorSector);
 	const bool smap_light_visible = light_sector_visible;
@@ -568,7 +524,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 					report_constant(strGrassAlign);
 				}
 
-				//	W7-P4: the dump parameters, xform, grass_align and the benders are
+				//	The dump parameters, xform, grass_align and the benders are
 				//	identical for every object and pass of this call, so they are written
 				//	once per bound table per call instead of once per pass.
 				bool write_invariants = true;
@@ -595,7 +551,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 					RCache.set_c(strDir2DPrev, prev_wind);
 				}
 
-				//	W5-D3 pack bracket: ONE QPC pair per (object, pass) from the first
+				//	Pack bracket: ONE QPC pair per (object, pass) from the first
 				//	by-name get_ConstantDirect through the last batch flush, minus the
 				//	RCache.Render() ticks (submit_ticks) that ran inside it. The two
 				//	closes are the `!c_storage` continue and the end of the pass body.
@@ -695,61 +651,29 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 					SlotItemVecIt _iE = items->end();
 					for (; _iI != _iE; _iI++)
 					{
-						//	The list holds POINTERS into the SlotItem pool, so the
-						//	hardware prefetcher sees a linear walk of the pointer
-						//	array and nothing about the ~180-byte objects it names.
-						//	Each iteration reads mRotY_calculated and writes alpha,
-						//	which is two to three lines at an address the CPU could
-						//	not have guessed. This is the loop's dominant cost -
-						//	roughly 37 ns per instance measured, against a handful
-						//	of arithmetic ops and 64 bytes written.
+						//	The list holds POINTERS into the SlotItem pool, so the hardware prefetcher sees a linear walk of the pointer array and
+						//	nothing about the ~180-byte objects it names. Each iteration reads mRotY_calculated and writes alpha, two to three cache
+						//	lines at an address the CPU cannot guess: this is the loop's dominant cost (~37 ns per instance measured).
 						//
-						//	Four ahead: at ~180 bytes an item that is ~11 lines of
-						//	lookahead, enough to cover a DRAM hit at this loop's
-						//	issue rate without evicting what the current iteration
-						//	still needs. Reading one past the end is why the bound
-						//	is checked - _mm_prefetch on a wild address is defined
-						//	(it never faults), but the pointer load that feeds it
-						//	is not. Written as a distance rather than `_iI + 4 <
-						//	_iE` so a debug-iterator build does not trip forming
-						//	the past-the-end iterator it would then reject.
+						//	Prefetch four ahead: at ~180 bytes an item that is ~11 lines of lookahead, enough to cover a DRAM hit at this loop's issue
+						//	rate without evicting what the current iteration needs. The bound is checked because _mm_prefetch on a wild address is
+						//	defined (it never faults) but the pointer load that feeds it is not. Written as a distance rather than `_iI + 4 < _iE` so a
+						//	debug-iterator build does not trip forming the past-the-end iterator.
 						if ((_iE - _iI) > 4)
 							_mm_prefetch((const char*)_iI[4], _MM_HINT_T0);
 
 						SlotItem& Instance = **_iI;
 
-						//	The GENERAL (every phase, not just PHASE_SMAP)
-						//	is_sector_visible reject the dx10 twin applies
-						//	unconditionally to every instance -
-						//	`!RImplementation.GMBase.is_sector_visible(
-						//	pOutdoorSector)` -> continue, where is_sector_
-						//	visible itself is `sector == i_start || (found
-						//	in m_sector_frustums)`. GMBase is never
-						//	populated on R5 (no DSGraphManager walk), so
-						//	this reads the camera's own TraverseSectors
-						//	result instead - m_camera_sector_frustums,
-						//	filled ONCE a frame by render_scene_static seeded
-						//	at pLastSector, the exact camera walk
-						//	GMBase.traverse(pLastSector, ...) feeds on dx10
-						//	- with pLastSector standing in for i_start (it
-						//	IS the seed) and map membership standing in for
-						//	m_sector_frustums, matching the established R5
-						//	answer to this same question for statics
-						//	(render_scene_static's admission test) and for
-						//	dynamics/particles. Those sites skip the
-						//	`sector == i_start` fast path because they never
-						//	test the seed sector against itself; this one
-						//	can (pOutdoorSector legitimately IS pLastSector
-						//	on a single-sector level), so it is kept
-						//	explicit rather than relying on the walk's own
-						//	first-frustum push to make the map membership
-						//	test alone agree with it. A null pOutdoorSector
-						//	(no level loaded) equals a null pLastSector the
-						//	same way dx10's both-null `sector == i_start`
-						//	does, so this never rejects before a level owns
-						//	sectors either.
-						//	sector_reject and the shadow pass's light-sector
-						//	test are handled once per dump via skip_batches.
+						//	The GENERAL (every phase, not just PHASE_SMAP) is_sector_visible reject the dx10 twin applies to every instance:
+						//	`!RImplementation.GMBase.is_sector_visible(pOutdoorSector)` -> continue, where is_sector_visible is `sector == i_start ||
+						//	(found in m_sector_frustums)`. GMBase is never populated on R5 (no DSGraphManager walk), so this reads the camera's own
+						//	TraverseSectors result, m_camera_sector_frustums, filled ONCE a frame by render_scene_static seeded at pLastSector (the walk
+						//	GMBase.traverse(pLastSector, ...) feeds on dx10), with pLastSector standing in for i_start and map membership for
+						//	m_sector_frustums - the same answer R5 gives for statics (render_scene_static's admission test) and dynamics/particles.
+						//	Those sites skip the `sector == i_start` fast path because they never test the seed sector against itself; this one can
+						//	(pOutdoorSector legitimately IS pLastSector on a single-sector level), so it is kept explicit. A null pOutdoorSector (no
+						//	level loaded) equals a null pLastSector as dx10's both-null `sector == i_start` does, so this never rejects before a level
+						//	owns sectors. sector_reject and the shadow pass's light-sector test are handled once per dump via skip_batches.
 
 						//	The real per-instance range reject, mirroring the
 						//	dx10 twin's `L->position.distance_to_sqr(
