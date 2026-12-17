@@ -101,10 +101,17 @@ void xrDebug::RemoveCrashHandler(crashhandler* _handler)
 
 void xrDebug::invoke_crashhandlers()
 {
+	InterlockedIncrement(&handler_depth);
+
 	for (u32 i = 0; i < kMaxCrashHandlers; ++i)
 	{
 		crashhandler* h = handlers[i];
 		if (h == nullptr)
+			continue;
+
+		// Already started in this chain (an outer frame of a re-entered chain
+		// reaching a slot the nested chain ran): never run a slot twice.
+		if (InterlockedCompareExchange(&handler_ran[i], 1, 0) != 0)
 			continue;
 
 		// If a handler itself faults, the unhandled-exception filter re-enters
@@ -115,6 +122,14 @@ void xrDebug::invoke_crashhandlers()
 
 		h();
 		InterlockedExchange(&handler_busy[i], 0);
+	}
+
+	// Outermost call done: re-arm the latches so a later, separate fatal
+	// path (e.g. an assert the user chose to continue past) runs them again.
+	if (InterlockedDecrement(&handler_depth) == 0)
+	{
+		for (u32 i = 0; i < kMaxCrashHandlers; ++i)
+			InterlockedExchange(&handler_ran[i], 0);
 	}
 }
 
