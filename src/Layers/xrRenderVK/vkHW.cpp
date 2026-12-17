@@ -1016,6 +1016,12 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 	//	feature the device does not report fails vkCreateDevice outright
 	//	regardless.
 	f12.scalarBlockLayout = VK_TRUE;
+	//	f11 is the tail of the core-feature chain (f2 -> f12 -> f13 -> f11); the
+	//	extension feature structs below are prepended to f2.pNext, so they sit in
+	//	front of f12. It carries only the FidelityFX upscaler's optional bits,
+	//	each copied from the support probe further down.
+	VkPhysicalDeviceVulkan11Features f11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+	f13.pNext = &f11;
 	VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
 	f2.pNext = &f12;
 	//	Core features the shader corpus uses. A SPIR-V module declaring the
@@ -1171,6 +1177,9 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 	//	supported_12 rides the same probe for samplerMirrorClampToEdge (see below).
 	VkPhysicalDeviceVulkan12Features supported_12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
 	supported_12.pNext = &supported_13;
+	//	supported_11 rides the same probe for the FidelityFX feature set (below).
+	VkPhysicalDeviceVulkan11Features supported_11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+	supported_13.pNext = &supported_11;
 	VkPhysicalDeviceFeatures2 probe_13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
 	probe_13.pNext = &supported_12;
 	vkGetPhysicalDeviceFeatures2(physical_device, &probe_13);
@@ -1257,6 +1266,33 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 		VkLog(ELogCategory::Device, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
 			"VK: samplerMirrorClampToEdge not supported - MIRRORONCE samplers fall back to CLAMP_TO_EDGE");
 	f13.robustImageAccess = supported_13.robustImageAccess;
+
+	//	Features the FidelityFX upscaler's compute kernels and backend declare
+	//	(shader capabilities for 16/8-bit and subgroup arithmetic, the memory
+	//	model, bindless-style descriptor arrays, and depth-only image barriers
+	//	on a combined depth/stencil image - VUID-VkImageMemoryBarrier-image-
+	//	03320 needs separateDepthStencilLayouts). Each is copied from what the
+	//	device reports, so an unreported bit stays off and device creation
+	//	cannot be refused for it; none changes how an existing pipeline,
+	//	descriptor layout or allocation is built. Nothing in this backend
+	//	reads the resulting bits, so they are not kept as members.
+	f2.features.shaderInt16 = supported.shaderInt16;
+	f11.storageBuffer16BitAccess = supported_11.storageBuffer16BitAccess;
+	f11.uniformAndStorageBuffer16BitAccess = supported_11.uniformAndStorageBuffer16BitAccess;
+	f12.separateDepthStencilLayouts = supported_12.separateDepthStencilLayouts;
+	f12.shaderFloat16 = supported_12.shaderFloat16;
+	f12.shaderInt8 = supported_12.shaderInt8;
+	f12.storageBuffer8BitAccess = supported_12.storageBuffer8BitAccess;
+	f12.uniformAndStorageBuffer8BitAccess = supported_12.uniformAndStorageBuffer8BitAccess;
+	f12.shaderSubgroupExtendedTypes = supported_12.shaderSubgroupExtendedTypes;
+	f12.vulkanMemoryModel = supported_12.vulkanMemoryModel;
+	f12.vulkanMemoryModelDeviceScope = supported_12.vulkanMemoryModel ? supported_12.vulkanMemoryModelDeviceScope : VK_FALSE;
+	f12.bufferDeviceAddress = supported_12.bufferDeviceAddress;
+	f12.descriptorBindingPartiallyBound = supported_12.descriptorBindingPartiallyBound;
+	f12.shaderStorageBufferArrayNonUniformIndexing = supported_12.shaderStorageBufferArrayNonUniformIndexing;
+	f13.subgroupSizeControl = supported_13.subgroupSizeControl;
+	f13.computeFullSubgroups = supported_13.subgroupSizeControl ? supported_13.computeFullSubgroups : VK_FALSE;
+	f13.shaderIntegerDotProduct = supported_13.shaderIntegerDotProduct;
 	const BOOL want_robust_buffer = Core.ParamsData.test(ECoreParams::vkrobust) ? TRUE : FALSE;
 	f2.features.robustBufferAccess = (want_robust_buffer && supported.robustBufferAccess) ? VK_TRUE : VK_FALSE;
 	if (want_robust_buffer && !supported.robustBufferAccess)
@@ -1312,6 +1348,10 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 	VkPhysicalDeviceCustomBorderColorFeaturesEXT cbc_feat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
 	VkPhysicalDeviceVertexAttributeRobustnessFeaturesEXT var_feat{
 		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_ROBUSTNESS_FEATURES_EXT};
+	VkPhysicalDeviceCooperativeMatrixFeaturesKHR coop_feat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+	VkPhysicalDeviceShaderFloat8FeaturesEXT float8_feat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT};
+	BOOL ffx_coop_matrix = FALSE;
+	BOOL ffx_float8 = FALSE;
 	has_custom_border_color = FALSE;
 	has_custom_border_color_without_format = FALSE;
 	max_custom_border_color_samplers = 0;
@@ -1452,6 +1492,44 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 				has_vertex_attribute_robustness ? "reported, enabled" : "not enabled (unfed inputs use a stream-0 placeholder)");
 		}
 
+		//	FidelityFX upscaler extensions, same advertise-then-query pattern as
+		//	above: a feature struct is chained into the query only for an
+		//	advertised extension (an unknown sType there is undefined) and the
+		//	extension is requested only when its feature reads TRUE. float8 needs
+		//	the float16 feature enabled above; its cooperative-matrix half is only
+		//	requested together with the cooperative-matrix extension.
+		{
+			VkPhysicalDeviceCooperativeMatrixFeaturesKHR coop_q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+			const bool adv_coop = advertised(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+			VkPhysicalDeviceShaderFloat8FeaturesEXT float8_q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT};
+			const bool adv_f8 = advertised(VK_EXT_SHADER_FLOAT8_EXTENSION_NAME);
+			if (adv_coop || adv_f8)
+			{
+				VkPhysicalDeviceFeatures2 q2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+				void** tail = &q2.pNext;
+				if (adv_coop) { *tail = &coop_q; tail = &coop_q.pNext; }
+				if (adv_f8) { *tail = &float8_q; tail = &float8_q.pNext; }
+				vkGetPhysicalDeviceFeatures2(physical_device, &q2);
+			}
+			if (adv_coop && coop_q.cooperativeMatrix)
+			{
+				coop_feat.cooperativeMatrix = VK_TRUE;
+				coop_feat.pNext = f2.pNext;
+				f2.pNext = &coop_feat;
+				extensions.push_back(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+				ffx_coop_matrix = TRUE;
+			}
+			if (adv_f8 && float8_q.shaderFloat8 && f12.shaderFloat16)
+			{
+				float8_feat.shaderFloat8 = VK_TRUE;
+				float8_feat.shaderFloat8CooperativeMatrix = (ffx_coop_matrix && float8_q.shaderFloat8CooperativeMatrix) ? VK_TRUE : VK_FALSE;
+				float8_feat.pNext = f2.pNext;
+				f2.pNext = &float8_feat;
+				extensions.push_back(VK_EXT_SHADER_FLOAT8_EXTENSION_NAME);
+				ffx_float8 = TRUE;
+			}
+		}
+
 		//	GPU crash breadcrumbs: strictly opt-in (-gpu_breadcrumbs), never implied
 		//	by -dxdebug or validation. NV checkpoints first (no buffer, no feature
 		//	struct), AMD buffer markers second; neither advertised leaves the mode
@@ -1508,6 +1586,19 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 		int(f2.features.fragmentStoresAndAtomics), int(f2.features.tessellationShader), int(f2.features.geometryShader),
 		int(f2.features.samplerAnisotropy), int(f2.features.fillModeNonSolid), int(f2.features.imageCubeArray),
 		int(f2.features.shaderClipDistance), int(f13.maintenance4), int(f2.features.occlusionQueryPrecise));
+
+	VkLog(ELogCategory::Device, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
+		"VK: upscaler feature set - shaderInt16 %d, 16bit storage %d/%d, 8bit storage %d/%d, shaderFloat16 %d, "
+		"shaderInt8 %d, separateDepthStencilLayouts %d, subgroupExtendedTypes %d, memoryModel %d/%d, "
+		"bufferDeviceAddress %d, partiallyBound %d, ssboArrayNonUniform %d, subgroupSizeControl %d, "
+		"computeFullSubgroups %d, integerDotProduct %d, cooperativeMatrix %d, shaderFloat8 %d (coopmat %d)",
+		int(f2.features.shaderInt16), int(f11.storageBuffer16BitAccess), int(f11.uniformAndStorageBuffer16BitAccess),
+		int(f12.storageBuffer8BitAccess), int(f12.uniformAndStorageBuffer8BitAccess), int(f12.shaderFloat16),
+		int(f12.shaderInt8), int(f12.separateDepthStencilLayouts), int(f12.shaderSubgroupExtendedTypes),
+		int(f12.vulkanMemoryModel), int(f12.vulkanMemoryModelDeviceScope), int(f12.bufferDeviceAddress),
+		int(f12.descriptorBindingPartiallyBound), int(f12.shaderStorageBufferArrayNonUniformIndexing),
+		int(f13.subgroupSizeControl), int(f13.computeFullSubgroups), int(f13.shaderIntegerDotProduct),
+		int(ffx_coop_matrix), int(ffx_float8), int(float8_feat.shaderFloat8CooperativeMatrix));
 
 	ext_memory_priority = want_memory_priority;
 	ext_pageable_device_local_memory = want_pageable;
