@@ -12915,8 +12915,8 @@ void CRender::Render()
 			set_Object();
 		}
 
-		//	The impostor pass, R4's slot exactly (r4_R_render.cpp: after
-		//	the HUD walk, before Details). Deferred output: the LMODELS
+		//	The impostor pass, R4's slot exactly (r4_R_render.cpp: Details,
+		//	then the HUD walk, then the impostors). Deferred output: the LMODELS
 		//	element writes the same G-buffer the full-detail children write,
 		//	so distant trees pick up the whole lighting chain.
 		{

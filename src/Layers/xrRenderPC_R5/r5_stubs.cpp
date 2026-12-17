@@ -4552,6 +4552,9 @@ public:
 
 	virtual void DestroyHW()
 	{
+		//	A retry backoff armed for the swapchain about to die must not gate the
+		//	next device's first recreate.
+		RecreateGateClear();
 		//	Full device shutdown. CResourceManager::~CResourceManager does NOT
 		//	walk-delete every CTexture; texture death is refcount-driven
 		//	(last ref_texture release -> CTexture::~CTexture -> Unload +
@@ -4731,6 +4734,8 @@ public:
 	virtual void Create(HWND hWnd, u32& dwWidth, u32& dwHeight, float& fWidth_2, float& fHeight_2, bool)
 	{
 		m_hwnd = hWnd;
+		//	New device and swapchain: start with no recreate backoff.
+		RecreateGateClear();
 		r5_fill_vid_mode_list();
 		SelectResolution(hWnd, dwWidth, dwHeight);
 		//	Window BEFORE the device, for the same reason Reset resizes the
