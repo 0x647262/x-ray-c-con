@@ -54,9 +54,9 @@ struct R5FsrFrame
 //	                         The upscaler reads them from COMPUTE shaders, so the barrier that moves
 //	                         them out of COLOR/DEPTH_ATTACHMENT_OPTIMAL must make the attachment writes
 //	                         visible to dstStage COMPUTE_SHADER_BIT / dstAccess SHADER_READ_BIT (a
-//	                         FRAGMENT_SHADER-only dst stage is not enough). depth is registered as a
-//	                         depth-ONLY view (the stencil aspect is deliberately not declared) so the
-//	                         sampled view is legal on a D32_SFLOAT_S8_UINT image.
+//	                         FRAGMENT_SHADER-only dst stage is not enough). depth is registered with the
+//	                         SDK's own description (DEPTHTARGET|STENCILTARGET for D32_SFLOAT_S8_UINT);
+//	                         the backend derives the image format and the depth-only aspect from it.
 //	  output               : VK_IMAGE_LAYOUT_GENERAL (FFX state UNORDERED_ACCESS), created with
 //	                         VK_IMAGE_USAGE_STORAGE_BIT. FFX writes it from a compute shader.
 //	  cmd                  : recording, outside vkCmdBeginRendering/EndRendering. FFX records only

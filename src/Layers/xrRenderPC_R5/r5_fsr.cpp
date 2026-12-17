@@ -353,7 +353,10 @@ bool ensure_context(unsigned w, unsigned h)
 	return false;
 }
 
-FfxApiResource make_image(VkImage image, VkFormat format, unsigned w, unsigned h, bool storage, bool depth_only, uint32_t state)
+//	The description comes from the SDK helper unmodified: for a depth-stencil image it carries DEPTHTARGET and
+//	STENCILTARGET, which is what the backend reconstructs the image format from (and it picks the depth aspect
+//	for the sampled view itself).
+FfxApiResource make_image(VkImage image, VkFormat format, unsigned w, unsigned h, bool storage, uint32_t state)
 {
 	VkImageCreateInfo ci{};
 	ci.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -364,10 +367,7 @@ FfxApiResource make_image(VkImage image, VkFormat format, unsigned w, unsigned h
 	ci.arrayLayers = 1;
 	ci.samples = VK_SAMPLE_COUNT_1_BIT;
 	ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | (storage ? VK_IMAGE_USAGE_STORAGE_BIT : 0u);
-	FfxApiResourceDescription d = ffxApiGetImageResourceDescriptionVK(image, ci, 0);
-	if (depth_only)
-		d.usage &= ~uint32_t(FFX_API_RESOURCE_USAGE_STENCILTARGET); //	a sampled view must be one aspect
-	return ffxApiGetResourceVK((void*)image, d, state);
+	return ffxApiGetResourceVK((void*)image, ffxApiGetImageResourceDescriptionVK(image, ci, 0), state);
 }
 
 bool bad_format(VkFormat f)
@@ -416,10 +416,10 @@ bool r5_fsr_dispatch(const R5FsrFrame& f)
 	ffxDispatchDescUpscale d{};
 	d.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
 	d.commandList = f.cmd;
-	d.color = make_image(f.color, f.color_fmt, f.width, f.height, false, false, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-	d.depth = make_image(f.depth, f.depth_fmt, f.width, f.height, false, true, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-	d.motionVectors = make_image(f.motion, f.motion_fmt, f.width, f.height, false, false, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-	d.output = make_image(f.output, f.output_fmt, f.width, f.height, true, false, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+	d.color = make_image(f.color, f.color_fmt, f.width, f.height, false, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+	d.depth = make_image(f.depth, f.depth_fmt, f.width, f.height, false, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+	d.motionVectors = make_image(f.motion, f.motion_fmt, f.width, f.height, false, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+	d.output = make_image(f.output, f.output_fmt, f.width, f.height, true, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
 	d.jitterOffset = {f.jitter_x, kJitterYSign * f.jitter_y};
 	d.motionVectorScale = {f.motion_scale_x, f.motion_scale_y};
 	d.renderSize = {f.width, f.height};
