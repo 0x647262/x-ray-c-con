@@ -11991,8 +11991,11 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 				//	R4's HUDMask (r__dsgraph_build.cpp, `#if RENDER==R_R4`, filed with
 				//	mapHUD for non-cam-attached HUD geometry; custom-FOV attachments
 				//	leave through mapCustomFOV before this arm): the same entry is
-				//	redrawn without jitter by the full-resolution HUD pass.
-				if (o.ssfx_core && m_in_hud && val_fCustomFOV == 0.f)
+				//	redrawn without jitter by the full-resolution HUD pass. R4 never
+				//	files the back lens (iScopeLense 1) there: its switch returns first,
+				//	and the drain skips it too. With the 3DSS cvar on the switch above
+				//	already took it, so this only matters with the cvar off.
+				if (o.ssfx_core && m_in_hud && val_fCustomFOV == 0.f && E->flags.iScopeLense != 1)
 					m_hud_mask.push_back({V, E, *xform, val_pObject, distSQ, ssa, false});
 				//	FUNCTIONAL PARITY fix (Sol finding 6): R4's plain mapHUD.
 				//	emplace_back(distSQ,...) arm - the SAME container the
