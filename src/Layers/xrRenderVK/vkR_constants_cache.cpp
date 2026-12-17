@@ -39,18 +39,23 @@ static u32 r5_cb_index(const R_constant* C, R_constants::BufferType BType)
 
 VK_ConstantBufferShadow& R_constants::GetCBuffer(R_constant* C, BufferType BType)
 {
-	u32 index = r5_cb_index(C, BType);
+	const u32 index = r5_cb_index(C, BType);
+
+	//	Zero-capacity sink for writes that have no block to land in: Access()
+	//	below refuses any write past capacity, so they are dropped.
+	static VK_ConstantBufferShadow s_orphan;
 
 	if (index >= CBackend::MaxCBuffers)
 	{
 		// parse_vk already refuses to record a block whose index does not fit
 		// the destination field, so reaching here means the constant was built
-		// somewhere else. Clamp rather than index off the array.
+		// somewhere else. Never index off the array, and never redirect to
+		// block 0: that is $Globals, and the write would corrupt its constants.
 		if (RenderDebug::Enabled())
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 				"VK constants: '%s' names block %u, only %u are addressable",
 			    C->name.c_str(), index, u32(CBackend::MaxCBuffers));
-		index = 0;
+		return s_orphan;
 	}
 
 	VK_ConstantBufferShadow* shadow = RCache.m_aStageConstants[BType][index];
@@ -64,7 +69,6 @@ VK_ConstantBufferShadow& R_constants::GetCBuffer(R_constant* C, BufferType BType
 	//	a reflection/table mismatch. Zero-capacity fallback: Access() below
 	//	already refuses any write past capacity and logs once, so the write
 	//	is dropped safely instead of landing in whatever table WAS bound.
-	static VK_ConstantBufferShadow s_orphan;
 	if (RenderDebug::Enabled())
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			"VK constants: '%s' names stage %u block %u, which the bound table never reserved",
