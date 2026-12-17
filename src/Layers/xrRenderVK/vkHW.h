@@ -385,23 +385,11 @@ public:
 	BOOL has_occlusion_query_precise = FALSE;
 
 	// Optional extension capabilities, probed at device creation and enabled only
-	// when the device both advertises the extension and reports the feature. This
-	// round publishes flags + a capability log line only; no consumer is wired
+	// when the device both advertises the extension and reports the feature
 	// (consumers must read the flag, never the extension name).
-	//  - has_maintenance5: VK_KHR_maintenance5.
-	//  - has_host_image_copy: VK_EXT_host_image_copy (vkCopyMemoryToImageEXT /
-	//    vkTransitionImageLayoutEXT: zero-staging small uploads). Its entry points
-	//    are not loaded yet.
-	//  - has_eds3_polygon_mode / has_eds3_color_write_mask:
-	//    VK_EXT_extended_dynamic_state3 with extendedDynamicState3PolygonMode /
-	//    extendedDynamicState3ColorWriteMask enabled (and only those two).
 	//  - has_custom_border_color(_without_format) + max_custom_border_color_samplers:
 	//    VK_EXT_custom_border_color (customBorderColors /
 	//    customBorderColorWithoutFormat, maxCustomBorderColorSamplers).
-	BOOL has_maintenance5 = FALSE;
-	BOOL has_host_image_copy = FALSE;
-	BOOL has_eds3_polygon_mode = FALSE;
-	BOOL has_eds3_color_write_mask = FALSE;
 	BOOL has_custom_border_color = FALSE;
 	BOOL has_custom_border_color_without_format = FALSE;
 	u32 max_custom_border_color_samplers = 0;
