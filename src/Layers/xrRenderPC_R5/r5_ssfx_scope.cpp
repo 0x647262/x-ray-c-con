@@ -227,12 +227,18 @@ bool shader_mentions(LPCSTR name, LPCSTR ext, LPCSTR needle)
 
 // The SSS24 scope shaders bind `$user$scene_final`; SSS23 and older installs share o.ssfx_core
 // but bind `$user$generic_temp`, so the file content (not only its presence) is the probe.
+// Probed once per create and cached: the reticle phase asks every frame a reticle is queued.
+int g_scene_final_probe = -1;
+
 bool scope_shaders_installed()
 {
-	if (!RImplementation.o.ssfx_core)
-		return false;
-	return shader_mentions("r3\\models_scope_reticle", ".s", r2_RT_sceneFinal) ||
-	       shader_mentions("r3\\models_scope_reticle_precise", ".s", r2_RT_sceneFinal);
+	if (g_scene_final_probe < 0)
+	{
+		g_scene_final_probe = RImplementation.o.ssfx_core &&
+		    (shader_mentions("r3\\models_scope_reticle", ".s", r2_RT_sceneFinal) ||
+		     shader_mentions("r3\\models_scope_reticle_precise", ".s", r2_RT_sceneFinal));
+	}
+	return g_scene_final_probe != 0;
 }
 
 void copy_target(VkCommandBuffer cmd, scope_target_id id, const ref_rt& src)
@@ -290,9 +296,15 @@ void refresh_pos_heat(CRenderTarget* T, VkCommandBuffer cmd, bool hudfull_valid)
 }
 } // namespace
 
+bool r5_ssfx_scope_has_scene_final()
+{
+	return scope_shaders_installed();
+}
+
 bool r5_ssfx_scope_create(u32 w, u32 h, D3DFORMAT scene_fmt)
 {
 	r5_ssfx_scope_destroy();
+	g_scene_final_probe = -1;
 
 	// scene_final only exists for the SSS24 reticle shaders; the position/heat pair also serves
 	// night vision, heat vision and fake scope, so the upscale shader pair alone brings it up.

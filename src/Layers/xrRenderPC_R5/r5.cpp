@@ -7983,6 +7983,11 @@ void CRender::render_scene_water(bool ice)
 		if (Target->s_ssfx_water._get())
 			ssfx_e = &*Target->s_ssfx_water->E[0];
 	}
+	//	R4 sorts mapWater ascending by its distSQ key before the drain; the ice draw
+	//	here is that drain (and clears the list). The ordinary water path stays unsorted.
+	if (ice)
+		std::sort(m_water.begin(), m_water.end(),
+		    [](const WaterEntry& a, const WaterEntry& b) { return a.distSQ < b.distSQ; });
 	for (const WaterEntry& w : m_water)
 	{
 		//	Fallback is the per-visual element - never a placeholder shader,
@@ -11991,8 +11996,11 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 				//	R4's HUDMask (r__dsgraph_build.cpp, `#if RENDER==R_R4`, filed with
 				//	mapHUD for non-cam-attached HUD geometry; custom-FOV attachments
 				//	leave through mapCustomFOV before this arm): the same entry is
-				//	redrawn without jitter by the full-resolution HUD pass.
-				if (o.ssfx_core && m_in_hud && val_fCustomFOV == 0.f)
+				//	redrawn without jitter by the full-resolution HUD pass. R4 never
+				//	files the back lens (iScopeLense 1) there: its switch returns first,
+				//	and the drain skips it too. With the 3DSS cvar on the switch above
+				//	already took it, so this only matters with the cvar off.
+				if (o.ssfx_core && m_in_hud && val_fCustomFOV == 0.f && E->flags.iScopeLense != 1)
 					m_hud_mask.push_back({V, E, *xform, val_pObject, distSQ, ssa, false});
 				//	FUNCTIONAL PARITY fix (Sol finding 6): R4's plain mapHUD.
 				//	emplace_back(distSQ,...) arm - the SAME container the
@@ -12907,8 +12915,8 @@ void CRender::Render()
 			set_Object();
 		}
 
-		//	The impostor pass, R4's slot exactly (r4_R_render.cpp: after
-		//	the HUD walk, before Details). Deferred output: the LMODELS
+		//	The impostor pass, R4's slot exactly (r4_R_render.cpp: Details,
+		//	then the HUD walk, then the impostors). Deferred output: the LMODELS
 		//	element writes the same G-buffer the full-detail children write,
 		//	so distant trees pick up the whole lighting chain.
 		{
@@ -13391,26 +13399,30 @@ void CRender::Render()
 			//	VUID: the G-buffer is already shader-read when this scope
 			//	opens.
 			//
+			//	R4 draws RenderLast exactly once per frame:
+			//	CRenderTarget::phase_combine (r4_rendertarget_phase_combine.cpp)
+			//	calls it right after binding rt_Generic_0 (no heat target:
+			//	u_setrt(rt_Generic_0, 0, rt_ssfx_motion_vectors, HW.pBaseZB)),
+			//	before its forward set runs, unguarded. The call in
+			//	CRender::render_forward (r4_R_render.cpp) is commented out. This
+			//	call is that single slot: phase_forward_begin(FALSE) is the same
+			//	heat-less binding, and the heat-bound forward set opens after it.
+			Target->phase_forward_begin(FALSE);
+			g_pGamePersistent->Environment().RenderLast();
+
 			//	R4's "Update rt_Generic_temp (rain and water)" refresh
 			//	(r4_rendertarget_phase_combine.cpp, `if (o.ssfx_glass)
-			//	CopyResource(rt_Generic_temp, rt_Generic_0)`), immediately before
-			//	its forward block: the glass shader reads the scene INCLUDING the
-			//	water and rain drawn above, not the pre-water composite copy.
-			//	Only meaningful while rt_scene is the image the water/rain draws
-			//	landed on (BloomActive); without the bloom set they drew onto
-			//	the swapchain / final-frame target and rt_scene still holds the
+			//	CopyResource(rt_Generic_temp, rt_Generic_0)`), right after
+			//	RenderLast and before its forward block: the glass shader reads
+			//	the scene INCLUDING the water, rain streaks, splashes and
+			//	lightning drawn above, not the pre-water composite copy.
+			//	Only meaningful while rt_scene is the image those draws landed
+			//	on (BloomActive); without the bloom set they drew onto the
+			//	swapchain / final-frame target and rt_scene still holds the
 			//	pre-water composite that the first copy already captured.
 			if (RImplementation.o.ssfx_glass && Target->BloomActive())
 				Target->ssfx_generic_temp_update();
 			Target->phase_forward_begin(TRUE);
-
-			//	R4 draws RenderLast exactly once per frame:
-			//	CRenderTarget::phase_combine (r4_rendertarget_phase_combine.cpp)
-			//	calls it right after binding rt_Generic_0, before its forward
-			//	set runs, unguarded. The call in CRender::render_forward
-			//	(r4_R_render.cpp) is commented out. This call is that single
-			//	slot: same position relative to the forward set.
-			g_pGamePersistent->Environment().RenderLast();
 
 			//	The HUD item / cam-attached 3D UI is drawn inside this call, at its
 			//	R4 slot before the sorted HUD glass (see r5_render_hud_ui3d).
