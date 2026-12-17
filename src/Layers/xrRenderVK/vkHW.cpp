@@ -482,10 +482,35 @@ void r5_note_hard_failure(LPCSTR what)
 	HWVK.hard_failure_first.compare_exchange_strong(expected, what, std::memory_order_release, std::memory_order_relaxed);
 }
 
+//	vulkan-1.dll is delay-loaded by the executable (xrEngine.vcxproj), so a
+//	machine without a Vulkan loader would otherwise raise an unhandled
+//	delay-load exception at the first vk* call instead of reaching any
+//	message. Probed with the plain search order the delay-load helper itself
+//	uses; the module handle is deliberately never released, so the helper's
+//	own LoadLibrary resolves to this same already-mapped module. The
+//	verdict is latched: the first caller (VK_HW::test_hw) logs, later ones
+//	just read it.
+static bool r5_vulkan_loader_available()
+{
+	static const bool available = []() {
+		if (LoadLibraryA("vulkan-1.dll"))
+			return true;
+		const DWORD err = GetLastError();
+		VkLog(ELogCategory::Device, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+			"VK: vulkan-1.dll could not be loaded (Win32 error %lu). The Vulkan loader ships with the "
+			"graphics driver - install or update the GPU driver (or the Vulkan Runtime), or start a "
+			"DirectX build of the game.", err);
+		return false;
+	}();
+	return available;
+}
+
 BOOL VK_HW::CreateInstance(BOOL enable_validation)
 {
 	//	Earliest point in the renderer's life, and ahead of every consumer:
 	//	nothing logs a census before a Vulkan instance exists.
+	if (!r5_vulkan_loader_available())
+		return FALSE;
 
 	VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
 	app.pApplicationName = "S.T.A.L.K.E.R. Anomaly";
@@ -716,6 +741,11 @@ BOOL VK_HW::CreateInstance(BOOL enable_validation)
 	return TRUE;
 }
 
+namespace
+{
+	u32 r5_vk_largest_device_local_heap(VkPhysicalDevice physical_device, u64* out_size = nullptr);
+}
+
 // returns TRUE when the device carries every feature R5 requires; on
 // FALSE, *out_reason (when non-null) names the first requirement this
 // candidate failed, so a per-candidate rejection can be logged instead of
@@ -804,6 +834,168 @@ static BOOL r5_device_suitable(VkPhysicalDevice pd, LPCSTR* out_reason = nullptr
 	return TRUE;
 }
 
+//	First graphics+compute queue family of `pd` that can present to `surface`;
+//	u32(-1) when there is none. The graphics family also carries every compute
+//	dispatch (HDAO-ultra, fluid, SSFX): all of it is recorded into the
+//	graphics command buffer and submitted on queue_graphics, so COMPUTE_BIT is
+//	required here, not just graphics + present. `families` receives the
+//	family table for the caller's own use.
+static u32 r5_find_graphics_present_family(VkPhysicalDevice pd, VkSurfaceKHR surface,
+	xr_vector<VkQueueFamilyProperties>& families)
+{
+	u32 count = 0;
+	vkGetPhysicalDeviceQueueFamilyProperties(pd, &count, nullptr);
+	families.resize(count);
+	vkGetPhysicalDeviceQueueFamilyProperties(pd, &count, families.data());
+	for (u32 i = 0; i < count; ++i)
+	{
+		const VkQueueFlags flags = families[i].queueFlags;
+		if (!((flags & VK_QUEUE_GRAPHICS_BIT) && (flags & VK_QUEUE_COMPUTE_BIT)))
+			continue;
+		VkBool32 present = VK_FALSE;
+		if (VK_SUCCESS == vkGetPhysicalDeviceSurfaceSupportKHR(pd, i, surface, &present) && present)
+			return i;
+	}
+	return u32(-1);
+}
+
+//	-vkdevice <index|substring>: pick the GPU explicitly on a multi-GPU rig.
+//	A number selects by vkEnumeratePhysicalDevices order (the "VK: device [n]"
+//	lines the selection logs); anything else is a case-insensitive substring
+//	of the device name, optionally double-quoted when it holds spaces. The
+//	command line is lower-cased at startup, hence the case-insensitive match.
+struct R5DeviceOverride
+{
+	bool active = false;
+	bool by_index = false;
+	u32 index = 0;
+	char text[128] = {};
+};
+
+static R5DeviceOverride r5_parse_vkdevice_override()
+{
+	R5DeviceOverride o;
+	constexpr size_t k_flag_len = 9; // strlen("-vkdevice")
+	for (const char* p = Core.Params; p && (p = strstr(p, "-vkdevice")); p += k_flag_len)
+	{
+		const char* v = p + k_flag_len;
+		if (*v != ' ' && *v != '=')
+			continue; // a longer flag that merely starts with -vkdevice
+		while (*v == ' ' || *v == '=')
+			++v;
+		if (!*v || '-' == *v)
+			break; // flag given without a value
+		const char* end;
+		if ('"' == *v)
+		{
+			++v;
+			end = strchr(v, '"');
+			if (!end)
+				end = v + strlen(v);
+		}
+		else
+		{
+			end = v;
+			while (*end && ' ' != *end)
+				++end;
+		}
+		const size_t n = _min(size_t(end - v), sizeof(o.text) - 1);
+		if (!n)
+			break;
+		memcpy(o.text, v, n);
+		o.text[n] = 0;
+		o.active = true;
+		o.by_index = true;
+		for (size_t i = 0; i < n; ++i)
+			if (o.text[i] < '0' || o.text[i] > '9')
+			{
+				o.by_index = false;
+				break;
+			}
+		if (o.by_index)
+			o.index = u32(atoi(o.text));
+		break;
+	}
+	return o;
+}
+
+static bool r5_override_matches(const R5DeviceOverride& o, u32 index, const char* device_name)
+{
+	if (!o.active)
+		return false;
+	if (o.by_index)
+		return o.index == index;
+	string256 name;
+	xr_strcpy(name, device_name);
+	xr_strlwr(name);
+	string128 want;
+	xr_strcpy(want, o.text);
+	xr_strlwr(want);
+	return nullptr != strstr(name, want);
+}
+
+//	Automatic ranking: a real display GPU beats a slower one, and a CPU
+//	implementation ranks below everything (it only gets here when forced).
+static int r5_device_type_score(VkPhysicalDeviceType t)
+{
+	switch (t)
+	{
+	case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return 3;
+	case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return 2;
+	case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: return 1;
+	case VK_PHYSICAL_DEVICE_TYPE_OTHER: return 0;
+	default: return -1;
+	}
+}
+
+static const char* r5_device_type_name(VkPhysicalDeviceType t)
+{
+	switch (t)
+	{
+	case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return "discrete";
+	case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return "integrated";
+	case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: return "virtual";
+	case VK_PHYSICAL_DEVICE_TYPE_CPU: return "cpu";
+	default: return "other";
+	}
+}
+
+//	One candidate's verdict: TRUE when R5 can run on it, otherwise `why`
+//	receives the exact reason. A CPU implementation is refused unless
+//	`allow_cpu` (an explicit -vkdevice pick). `surface` may be null (the
+//	pre-window probe), in which case presentation support is not asked.
+static bool r5_candidate_usable(VkPhysicalDevice pd, bool allow_cpu, VkSurfaceKHR surface, char* why, size_t why_size)
+{
+	VkPhysicalDeviceProperties props;
+	vkGetPhysicalDeviceProperties(pd, &props);
+	if (VK_PHYSICAL_DEVICE_TYPE_CPU == props.deviceType && !allow_cpu)
+	{
+		xr_sprintf(why, why_size, "software (CPU) renderer - pick it explicitly with -vkdevice to use it");
+		return false;
+	}
+	LPCSTR reason = nullptr;
+	if (!r5_device_suitable(pd, &reason))
+	{
+		if (props.apiVersion < VK_API_VERSION_1_3)
+			xr_sprintf(why, why_size, "requires Vulkan 1.3+, driver reports %u.%u.%u",
+				VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion), VK_VERSION_PATCH(props.apiVersion));
+		else
+			xr_sprintf(why, why_size, "missing %s", reason ? reason : "unknown requirement");
+		return false;
+	}
+	if (VK_NULL_HANDLE != surface)
+	{
+		xr_vector<VkQueueFamilyProperties> families;
+		if (u32(-1) == r5_find_graphics_present_family(pd, surface, families))
+		{
+			xr_sprintf(why, why_size,
+				"no graphics+compute queue family can present to the game window (headless or compute-only GPU)");
+			return false;
+		}
+	}
+	return true;
+}
+
 BOOL VK_HW::SelectPhysicalDevice()
 {
 	u32 count = 0;
@@ -817,31 +1009,68 @@ BOOL VK_HW::SelectPhysicalDevice()
 	xr_vector<VkPhysicalDevice> devices(count);
 	vkEnumeratePhysicalDevices(instance, &count, devices.data());
 
-	VkPhysicalDevice best = VK_NULL_HANDLE;
-	for (VkPhysicalDevice pd : devices)
+	const R5DeviceOverride override_request = r5_parse_vkdevice_override();
+	if (override_request.active)
+		VkLog(ELogCategory::Device, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
+			"VK: -vkdevice override requested: %s \"%s\"",
+			override_request.by_index ? "index" : "name containing", override_request.text);
+
+	//	Every candidate is logged once, with the same index -vkdevice takes, so
+	//	a multi-GPU user can see what was offered and why a device lost.
+	VkPhysicalDevice best = VK_NULL_HANDLE, forced = VK_NULL_HANDLE;
+	int best_score = -2;
+	u64 best_vram = 0;
+	for (u32 i = 0; i < count; ++i)
 	{
-		LPCSTR reject_reason = nullptr;
-		if (!r5_device_suitable(pd, &reject_reason))
-		{
-			VkPhysicalDeviceProperties rejected;
-			vkGetPhysicalDeviceProperties(pd, &rejected);
-			VkLog(ELogCategory::Device, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
-				"VK: candidate device [vendor:%04X] %s rejected - missing %s",
-				rejected.vendorID, rejected.deviceName, reject_reason ? reject_reason : "unknown requirement");
-			continue;
-		}
+		const VkPhysicalDevice pd = devices[i];
 		VkPhysicalDeviceProperties props;
 		vkGetPhysicalDeviceProperties(pd, &props);
-		if (VK_NULL_HANDLE == best || VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU == props.deviceType)
+		const bool is_forced_pick = r5_override_matches(override_request, i, props.deviceName);
+
+		string256 why{};
+		const bool usable = r5_candidate_usable(pd, is_forced_pick, surface, why, sizeof(why));
+		if (usable)
+			VkLog(ELogCategory::Device, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
+				"VK: device [%u] [vendor:%04X] %s (%s, Vulkan %u.%u.%u) usable",
+				i, props.vendorID, props.deviceName, r5_device_type_name(props.deviceType),
+				VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion), VK_VERSION_PATCH(props.apiVersion));
+		else
+			VkLog(ELogCategory::Device, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
+				"VK: device [%u] [vendor:%04X] %s (%s, Vulkan %u.%u.%u) rejected - %s",
+				i, props.vendorID, props.deviceName, r5_device_type_name(props.deviceType),
+				VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion), VK_VERSION_PATCH(props.apiVersion), why);
+		if (!usable)
+			continue;
+
+		if (is_forced_pick && VK_NULL_HANDLE == forced)
+			forced = pd;
+		//	Type first; between two devices of the same type the larger
+		//	DEVICE_LOCAL heap wins, and enumeration order breaks a full tie.
+		const int score = r5_device_type_score(props.deviceType);
+		u64 vram = 0;
+		r5_vk_largest_device_local_heap(pd, &vram);
+		if (score > best_score || (score == best_score && vram > best_vram))
+		{
 			best = pd;
-		if (VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU == props.deviceType)
-			break;
+			best_score = score;
+			best_vram = vram;
+		}
+	}
+	if (override_request.active)
+	{
+		if (VK_NULL_HANDLE != forced)
+			best = forced;
+		else
+			VkLog(ELogCategory::Device, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+				"VK: -vkdevice \"%s\" matched no usable device - falling back to automatic selection",
+				override_request.text);
 	}
 	if (VK_NULL_HANDLE == best)
 	{
 		VkLog(ELogCategory::Device, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
-			"VK: no device meets R5 requirements (Vulkan 1.3, dynamic rendering, sync2, timeline "
-			"semaphores, scalarBlockLayout, push descriptors, geometryShader, samplerAnisotropy)");
+			"VK: no device meets R5 requirements (see the per-device lines above; needs Vulkan 1.3, "
+			"dynamic rendering, sync2, timeline semaphores, scalarBlockLayout, push descriptors, "
+			"geometryShader, samplerAnisotropy, and a graphics+compute queue that can present to the window)");
 		return FALSE;
 	}
 
@@ -867,39 +1096,29 @@ BOOL VK_HW::SelectPhysicalDevice()
 			VkLogWriteDeviceContext();
 		}
 	}
-	VkLog(ELogCategory::Device, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-	    "VK: GPU [vendor:%04X] %s, driver %u.%u.%u",
+	//	The driver's own name/info strings and the raw packed driverVersion:
+	//	VK_VERSION_* decoding is only right for vendors that follow the Vulkan
+	//	packing (NVIDIA and Intel pack it their own way), so the hex value is
+	//	logged undecoded next to what the driver says about itself. Device API
+	//	1.3 was required by r5_device_suitable, so the 1.2 properties exist.
+	VkPhysicalDeviceVulkan12Properties p12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
+	VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+	p2.pNext = &p12;
+	vkGetPhysicalDeviceProperties2(physical_device, &p2);
+	VkLog(ELogCategory::Device, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
+	    "VK: GPU [vendor:%04X] %s, driver \"%s\" \"%s\" (driverID %d, raw version 0x%08X), device API %u.%u.%u",
 	    physical_device_props.vendorID, physical_device_props.deviceName,
-	    VK_VERSION_MAJOR(physical_device_props.driverVersion),
-	    VK_VERSION_MINOR(physical_device_props.driverVersion),
-	    VK_VERSION_PATCH(physical_device_props.driverVersion));
+	    p12.driverName, p12.driverInfo, int(p12.driverID), physical_device_props.driverVersion,
+	    VK_VERSION_MAJOR(physical_device_props.apiVersion),
+	    VK_VERSION_MINOR(physical_device_props.apiVersion),
+	    VK_VERSION_PATCH(physical_device_props.apiVersion));
 	return TRUE;
 }
 
 BOOL VK_HW::SelectQueueFamilies()
 {
-	u32 count = 0;
-	vkGetPhysicalDeviceQueueFamilyProperties(physical_device, &count, nullptr);
-	xr_vector<VkQueueFamilyProperties> families(count);
-	vkGetPhysicalDeviceQueueFamilyProperties(physical_device, &count, families.data());
-
-	queue_family_graphics = u32(-1);
-	for (u32 i = 0; i < count; ++i)
-	{
-		const VkQueueFlags flags = families[i].queueFlags;
-		//	The graphics family also carries every compute dispatch (HDAO-ultra,
-		//	fluid, SSFX): all of it is recorded into the graphics command
-		//	buffer and submitted on queue_graphics, so COMPUTE_BIT is required
-		//	here, not just graphics + present.
-		if (u32(-1) == queue_family_graphics &&
-			(flags & VK_QUEUE_GRAPHICS_BIT) && (flags & VK_QUEUE_COMPUTE_BIT))
-		{
-			VkBool32 present = VK_FALSE;
-			vkGetPhysicalDeviceSurfaceSupportKHR(physical_device, i, surface, &present);
-			if (present)
-				queue_family_graphics = i;
-		}
-	}
+	xr_vector<VkQueueFamilyProperties> families;
+	queue_family_graphics = r5_find_graphics_present_family(physical_device, surface, families);
 
 	if (u32(-1) == queue_family_graphics)
 	{
@@ -957,13 +1176,13 @@ static BOOL r5_query_present_allow_tearing()
 	return supported;
 }
 
-namespace
-{
-	u32 r5_vk_largest_device_local_heap(VkPhysicalDevice physical_device, u64* out_size = nullptr);
-}
+//	Swapchain recreate backoff/streak state (defined with the suboptimal
+//	throttle below): a new device starts with none of its predecessor's.
+static void r5_swapchain_backoff_reset();
 
 BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 {
+	r5_swapchain_backoff_reset();
 	VkWin32SurfaceCreateInfoKHR sci{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
 	sci.hinstance = GetModuleHandle(nullptr);
 	sci.hwnd = hwnd;
@@ -2513,6 +2732,16 @@ static void r5_suboptimal_clean_present()
 	s_suboptimal_backoff_ms = 1000;
 }
 
+//	Device bring-up/teardown: the throttle's streak, window and doubled backoff
+//	belong to the swapchain that is going away, and statics outlive the device.
+//	Without this a vid_restart or device re-create starts already suppressed
+//	(or with a stale 16 s window) and can never rebuild on SUBOPTIMAL again.
+static void r5_swapchain_backoff_reset()
+{
+	r5_suboptimal_clean_present();
+	s_acquire_suboptimal = false;
+}
+
 //	Wall-clock throttle shared by every periodic diagnostic (r5.h). Declared
 //	rather than included: r5.h is the renderer layer above this one, and the
 //	two link into the same binary.
@@ -2529,14 +2758,23 @@ static void r5_wsi_fatal(LPCSTR call, VkResult res)
 	//	and not left in the async queue of a process about to terminate
 	//	(do_exit's own FlushLog is only a request).
 	xrLogger::SetImmediateMode(true);
+	//	A lost device is a GPU hang/TDR/driver reset, not a window-system
+	//	fault: name it as such, because "WSI failure" sends a reader after the
+	//	wrong component.
+	const bool device_lost = VK_ERROR_DEVICE_LOST == res;
 	VkLog(ELogCategory::Presentation, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
-		"VK: %s reported %d - no recovery path for this result, terminating", call, int(res));
+		"VK: %s reported %d%s - no recovery path for this result, terminating", call, int(res),
+		device_lost ? " (VK_ERROR_DEVICE_LOST: Vulkan GPU device lost / TDR)" : "");
 	//	The process is still healthy here, so the driver may be asked: completed
 	//	timeline value, NV checkpoint readback, then the validation census.
 	r5_log_gpu_state(call, true);
 	HWVK.ReportBreadcrumbs(true);
 	r5_report_validation(TRUE);
 	xrLogger::FlushLogSync();
+	if (device_lost)
+		Debug.do_exit(make_string("Vulkan GPU device lost / TDR (%s, VkResult %d).\n"
+			"The graphics driver reset or the GPU hung; no recovery is possible.\n"
+			"Check your log file for additional information.", call, int(res)));
 	Debug.do_exit(make_string("Vulkan WSI failure with no recovery path (%s, VkResult %d).\n"
 		"Check your log file for additional information.", call, int(res)));
 }
@@ -2876,17 +3114,17 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 		//	below never look past the real data.
 		modes.resize(mode_count);
 
-		//	Vsync off means IMMEDIATE when the surface offers it. In a
-		//	windowed/borderless swapchain (g_screenmode != 2) R4 additionally
-		//	demands the DXGI factory's DXGI_FEATURE_PRESENT_ALLOW_TEARING
-		//	answer - IMMEDIATE being offered only means the ICD CAN present
-		//	without waiting for vblank, a necessary but not sufficient
-		//	condition there (the DWM composes the window). True fullscreen
-		//	(g_screenmode == 2) bypasses the compositor, tears natively and
-		//	needs no such capability, so IMMEDIATE alone is enough.
+		//	Vsync off means IMMEDIATE only when the surface offers it AND the
+		//	DXGI factory reports DXGI_FEATURE_PRESENT_ALLOW_TEARING, in every
+		//	window mode - R4's own gate. IMMEDIATE being offered only means the
+		//	ICD CAN present without waiting for vblank, a necessary but not
+		//	sufficient condition: this swapchain is a window the compositor
+		//	may still compose, and the fullscreen mode here is a display-mode
+		//	switch on that same window, not an exclusive flip chain that tears
+		//	natively.
 		const bool tearing_eligible =
 			(modes.end() != std::find(modes.begin(), modes.end(), VK_PRESENT_MODE_IMMEDIATE_KHR)) &&
-			(g_screenmode == 2 || supports_present_allow_tearing);
+			supports_present_allow_tearing;
 		if (tearing_eligible)
 			ci.presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
 		else if (modes.end() != std::find(modes.begin(), modes.end(), VK_PRESENT_MODE_MAILBOX_KHR))
@@ -2899,9 +3137,9 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 			ci.presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
 		if (VK_PRESENT_MODE_FIFO_KHR == ci.presentMode)
 			VkLog(ELogCategory::Presentation, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
-				"VK: vsync off requested but resolved to FIFO (present_allow_tearing %s, windowed %s, "
+				"VK: vsync off requested but resolved to FIFO (present_allow_tearing %s, "
 				"immediate offered %s, mailbox offered %s)",
-				supports_present_allow_tearing ? "yes" : "no", (g_screenmode != 2) ? "yes" : "no",
+				supports_present_allow_tearing ? "yes" : "no",
 				(modes.end() != std::find(modes.begin(), modes.end(), VK_PRESENT_MODE_IMMEDIATE_KHR)) ? "yes" : "no",
 				(modes.end() != std::find(modes.begin(), modes.end(), VK_PRESENT_MODE_MAILBOX_KHR)) ? "yes" : "no");
 	}
@@ -2928,6 +3166,30 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 			vkDestroyImageView(device, v, nullptr);
 		swapchain_views.clear();
 		vkDestroySwapchainKHR(device, old, nullptr);
+	}
+	//	One reclaim-and-retry on device-memory exhaustion before it becomes
+	//	fatal. Every caller reaches here with workers stopped and the frame
+	//	loop torn down or idle, so no demotion can run (those are worker-built
+	//	and published by the render tick); what can be freed is VRAM held by
+	//	retired textures/targets/buffers whose release the idle wait just made
+	//	legal - the same three force-collects the full reset bracket runs. The
+	//	failed call already retired `old` (destroyed above), so the retry names
+	//	no old swapchain.
+	if (VK_ERROR_OUT_OF_DEVICE_MEMORY == res)
+	{
+		swapchain = VK_NULL_HANDLE;
+		ci.oldSwapchain = VK_NULL_HANDLE;
+		VkLog(ELogCategory::Presentation, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+			"VK: vkCreateSwapchainKHR ran out of device memory - reclaiming retired resources and retrying once");
+		if (VK_SUCCESS == vkDeviceWaitIdle(device))
+		{
+			CollectStaticBuffers(TRUE);
+			TexturesVK.CollectGarbage(TRUE);
+			RenderTargetsVK.CollectGarbage(TRUE);
+			res = vkCreateSwapchainKHR(device, &ci, nullptr, &swapchain);
+			VkLog(ELogCategory::Presentation, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
+				"VK: swapchain retry after reclaim %s (%d)", VK_SUCCESS == res ? "succeeded" : "failed", int(res));
+		}
 	}
 	if (VK_SUCCESS != res)
 	{
@@ -4393,6 +4655,7 @@ void VK_HW::DestroyAllStaticBuffers()
 
 void VK_HW::DestroyDevice()
 {
+	r5_swapchain_backoff_reset();
 	//	One idle wait up front: everything below is destroyed against an idle
 	//	device.
 	if (VK_NULL_HANDLE != device)
@@ -5614,28 +5877,53 @@ VkImage VK_FrameLoop::ActiveColorImage()
 
 BOOL VK_HW::test_hw()
 {
+	//	First Vulkan call of the process (CEngineAPI::CreateRendererList): the
+	//	loader must be probed here, before any delay-loaded vk* thunk runs.
+	if (!r5_vulkan_loader_available())
+		return FALSE;
+
 	VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
 	app.apiVersion = VK_API_VERSION_1_3;
 	VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
 	ci.pApplicationInfo = &app;
 
 	VkInstance probe = VK_NULL_HANDLE;
-	if (VK_SUCCESS != vkCreateInstance(&ci, nullptr, &probe))
+	const VkResult create_res = vkCreateInstance(&ci, nullptr, &probe);
+	if (VK_SUCCESS != create_res)
+	{
+		VkLog(ELogCategory::Device, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+			"VK: probe vkCreateInstance failed (%d) - no usable Vulkan driver/loader, R5 unavailable", int(create_res));
 		return FALSE;
+	}
 
 	u32 count = 0;
 	vkEnumeratePhysicalDevices(probe, &count, nullptr);
 	xr_vector<VkPhysicalDevice> devices(count);
 	if (count)
 		vkEnumeratePhysicalDevices(probe, &count, devices.data());
+	if (0 == count)
+		VkLog(ELogCategory::Device, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+			"VK: probe found no Vulkan physical devices - R5 unavailable");
 
+	//	Same verdict the real selection applies, minus the window-surface
+	//	check (there is no window yet): a software renderer only counts when
+	//	-vkdevice names a device, so this cannot green-light a machine the
+	//	device selection would then reject.
+	const bool allow_cpu = r5_parse_vkdevice_override().active;
 	BOOL suitable = FALSE;
-	for (VkPhysicalDevice pd : devices)
-		if (r5_device_suitable(pd))
-		{
+	for (u32 i = 0; i < count; ++i)
+	{
+		VkPhysicalDeviceProperties props;
+		vkGetPhysicalDeviceProperties(devices[i], &props);
+		string256 why{};
+		if (r5_candidate_usable(devices[i], allow_cpu, VK_NULL_HANDLE, why, sizeof(why)))
 			suitable = TRUE;
-			break;
-		}
+		else
+			VkLog(ELogCategory::Device, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+				"VK: probe: GPU [%u] [vendor:%04X] %s (Vulkan %u.%u.%u) rejected - %s",
+				i, props.vendorID, props.deviceName,
+				VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion), VK_VERSION_PATCH(props.apiVersion), why);
+	}
 
 	vkDestroyInstance(probe, nullptr);
 	return suitable;
