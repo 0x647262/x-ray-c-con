@@ -121,6 +121,7 @@
     <ClInclude Include="..\xrRenderVK\vkRenderTarget.h" />
     <ClInclude Include="..\xrRenderVK\vkDevTools.h" />
     <ClInclude Include="..\xrRenderVK\vkDraw.h" />
+    <ClInclude Include="..\xrRenderVK\vkStats.h" />
     <ClInclude Include="..\xrRenderVK\vkDStreams.h" />
     <ClInclude Include="..\xrRenderVK\vkLog2Hist.h" />
     <ClInclude Include="..\xrRenderVK\vkSkinBones.h" />
@@ -151,6 +152,7 @@
     <ClCompile Include="..\xrRenderVK\vkConstantBuffer.cpp" />
     <ClCompile Include="..\xrRenderVK\vkR_constants_cache.cpp" />
     <ClCompile Include="..\xrRenderVK\vkDraw.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkStats.cpp" />
     <ClCompile Include="..\xrRenderVK\vkDStreams.cpp" />
     <ClCompile Include="..\xrRenderVK\vkState.cpp" />
     <ClCompile Include="..\xrRenderVK\vkPipeline.cpp" />
@@ -211,7 +213,7 @@
     <ClCompile Include="..\xrRender\DetailManager_Decompress.cpp" />
     <ClCompile Include="..\xrRender\DetailManager_soft.cpp" />
     <ClCompile Include="..\xrRender\DetailManager_VS.cpp" />
-    <ClCompile Include="..\xrRenderVK\vkDetailManager_VS.cpp" />
+    <ClCompile Include="r5_detail_manager_vs.cpp" />
     <ClCompile Include="..\xrRender\DetailModel.cpp" />
     <ClCompile Include="..\xrRender\xrStripify.cpp" />
     <ClCompile Include="..\xrRender\NvTriStrip.cpp" />

@@ -494,6 +494,7 @@ public:
 	//	FALSE means the draw must be skipped - no rendering scope is open, or no
 	//	pipeline could be built. Defined in xrRenderVK/vkDraw.cpp.
 	BOOL PrepareDrawVK(BOOL indexed);
+	friend struct R5_DrawPrep; // PrepareDrawVK's steps (xrRenderVK/vkDraw.cpp)
 #endif
 
 	IC void set_RT(ID3DRenderTargetView* RT, u32 ID = 0);

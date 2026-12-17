@@ -1,4 +1,4 @@
-// vkDetailManager_VS.cpp : the detail-object draw path under USE_VK.
+// r5_detail_manager_vs.cpp : the detail-object draw path under USE_VK.
 // Counterpart of xrRenderDX10/dx10DetailManager_VS.cpp, the same way
 // vkResourceManager_Resources.cpp is the counterpart of its dx10 file. The
 // geometry half (hw_Load_Geom / hw_Unload) is shared and stays in

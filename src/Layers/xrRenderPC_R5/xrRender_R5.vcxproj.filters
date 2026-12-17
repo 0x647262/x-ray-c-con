@@ -306,6 +306,9 @@
     <ClInclude Include="..\xrRenderVK\vkDraw.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
+    <ClInclude Include="..\xrRenderVK\vkStats.h">
+      <Filter>Vulkan</Filter>
+    </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkDStreams.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
@@ -384,6 +387,9 @@
       <Filter>Vulkan</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkDraw.cpp">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\xrRenderVK\vkStats.cpp">
       <Filter>Vulkan</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkDStreams.cpp">
@@ -566,8 +572,8 @@
     <ClCompile Include="..\xrRender\DetailManager_VS.cpp">
       <Filter>Details</Filter>
     </ClCompile>
-    <ClCompile Include="..\xrRenderVK\vkDetailManager_VS.cpp">
-      <Filter>Vulkan</Filter>
+    <ClCompile Include="r5_detail_manager_vs.cpp">
+      <Filter>R5</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRender\DetailModel.cpp">
       <Filter>Details</Filter>
