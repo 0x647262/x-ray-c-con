@@ -948,10 +948,9 @@ static void r5_skip_census_note(u32 content_skip, u32 pressure_skip, u32 effecti
 	for (long i = 0; i < 5; ++i) p[i] = _InterlockedExchange(&s_skip_pressure_hist[i], 0);
 	for (long i = 0; i < 7; ++i) t[i] = _InterlockedExchange(&s_skip_total_hist[i], 0);
 
-	//	MainAndDedicated, not DedicatedOnly: the *-r5-*.log sink only opens
-	//	under -dxdebug (vkLog.h), and this line's whole purpose is staying
-	//	readable in *-xray-*.log on a plain run. Info severity: a periodic figure, not a fault.
-	RendererLog(ELogCategory::Memory, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
+	//	DedicatedOnly: a periodic figure, not a fault, so it stays out of the
+	//	main log and is only recorded while the dedicated sink is open.
+	RendererLog(ELogCategory::Memory, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 		"VK vram skip: window=1s | loads=%ld | psTextureLOD=%d | "
 		"content_skip[0]=%ld [1]=%ld [2]=%ld | "
 		"pressure_skip[0]=%ld [1]=%ld [2]=%ld [3]=%ld [4]=%ld | "
@@ -1336,10 +1335,18 @@ void CTexture::Load()
 	//	stand-in until the upload lands. Setting bLoaded at the exits instead -
 	//	on the failure paths too - keeps the "never retry a broken texture on
 	//	every apply" property.
-	if (flags.bLoaded || flags.bLoading)
+	//	The check and the claim are one exchange: two threads reaching Load()
+	//	(a loader worker and a synchronous caller) must not both see bLoading
+	//	false and both run the load.
+	if (flags.bLoaded || flags.bLoading.exchange(true, std::memory_order_acq_rel))
 		return;
-
-	flags.bLoading = true;
+	//	A winner that published bLoaded and dropped bLoading between the check
+	//	above and the claim leaves the claim ours on an already-loaded texture.
+	if (flags.bLoaded)
+	{
+		flags.bLoading.store(false, std::memory_order_release);
+		return;
+	}
 
 	// $user$ textures are engine-generated surfaces (render targets, video
 	// frames); there is nothing on disk to open.
