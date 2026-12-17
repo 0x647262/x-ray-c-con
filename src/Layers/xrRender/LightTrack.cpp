@@ -24,6 +24,25 @@ CROS_impl::~CROS_impl()
 {
 }
 
+//	Seeds this object's smoothed lighting from `src` (script_attachment hands
+//	a freshly detached attachment the actor's current light). Deliberately
+//	copies only the scalar/cube state: `track` and `lights` own per-frame
+//	lists, and sharing them between two objects double-frees on level unload.
+void CROS_impl::copy_lighting_from(const IRender_ObjectSpecific* src)
+{
+	const CROS_impl* from = smart_cast<CROS_impl*>(const_cast<IRender_ObjectSpecific*>(src));
+	if (!from) return;
+
+	dwFrameSmooth = from->dwFrameSmooth;
+	hemi_value = from->hemi_value;
+	hemi_smooth = from->hemi_smooth;
+	sun_value = from->sun_value;
+	sun_smooth = from->sun_smooth;
+	approximate = from->approximate;
+	CopyMemory(hemi_cube, from->hemi_cube, sizeof(hemi_cube));
+	CopyMemory(hemi_cube_smooth, from->hemi_cube_smooth, sizeof(hemi_cube_smooth));
+}
+
 CROS_impl::CROS_impl()
 {
 	approximate.set(0, 0, 0);

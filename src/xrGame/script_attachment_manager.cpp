@@ -11,7 +11,6 @@
 #include "physics_shell_scripted.h"
 #include "../xrEngine/shader_bus.h"
 #include "debug_renderer.h"
-#include "../Layers/xrRender/LightTrack.h"
 
 static void update_visbox_attachment(IKinematics* k)
 {
@@ -1022,20 +1021,12 @@ void script_attachment::SetParentLevel()
 	spatial_move();
 	CreatePhysicsShell();
 
-    CROS_impl* impl = smart_cast<CROS_impl*>(renderable_ROS());
-    CROS_impl* ac_impl = smart_cast<CROS_impl*>(g_actor ? g_actor->renderable_ROS() : nullptr);
-    if (!impl || !ac_impl) return;
-
     // Initialize the attachment with the actor's current lighting.
-    // Only copy lighting sources (without track and lights) to avoid double memory free when level is destroyed
-    impl->dwFrameSmooth = ac_impl->dwFrameSmooth;
-    impl->hemi_value = ac_impl->hemi_value;
-    impl->hemi_smooth = ac_impl->hemi_smooth;
-    impl->sun_value = ac_impl->sun_value;
-    impl->sun_smooth = ac_impl->sun_smooth;
-    impl->approximate = ac_impl->approximate;
-    CopyMemory(impl->hemi_cube, ac_impl->hemi_cube, sizeof(impl->hemi_cube));
-    CopyMemory(impl->hemi_cube_smooth, ac_impl->hemi_cube_smooth, sizeof(impl->hemi_cube_smooth));
+    // Only lighting state is copied (not track/lights) to avoid double memory free when level is destroyed
+    IRender_ObjectSpecific* ros = renderable_ROS();
+    IRender_ObjectSpecific* actor_ros = g_actor ? g_actor->renderable_ROS() : nullptr;
+    if (!ros || !actor_ros) return;
+    ros->copy_lighting_from(actor_ros);
 }
 
 void script_attachment::SetTopLevelParent(CGameObject* obj)
