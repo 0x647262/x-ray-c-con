@@ -2607,13 +2607,11 @@ public:
 	//	fresh-vs-frozen split). render_smap_static stays the shared cull/resolve/draw loop over a candidate list and additionally
 	//	feeds out_cache while walking fresh so the resolved draw list can be replayed without re-walking.
 	//	Fresh walks complete against the caller's local-light unbounded boundary, then advance the settle counter. Frozen replay
-	//	skips the candidate walk and reuses the resolved cache list; the generic render_smap_static budget contract remains live
-	//	for rain.
+	//	skips the candidate walk and reuses the resolved cache list. The rain shelter map does not use this walk: it culls with the
+	//	same r5_smap_static_cull and replays grouped.
 	//	`apply_ssa_discard` ports R4's static-insert leaf gate (hard SSA<r_ssaDISCARD reject plus the gradient/hash fade band every
-	//	R4 static-shadow capture applies) onto this shared walk. All three caller kinds enable it (render_rain_smap directly;
-	//	spot/point through render_smap_static_cached); the default false is a fallback no call site relies on.
-	//	`kind` routes this walk's cull/resolve/draw ticks into the per-kind shadow-map split buckets; SMAP_SPLIT_COUNT (the
-	//	default) means "do not attribute".
+	//	R4 static-shadow capture applies) onto this shared walk. The local-light callers enable it through render_smap_static_cached;
+	//	the default false is a fallback no call site relies on.
 	//	`out_forward_seen`, when non-null, is set TRUE (never cleared) the moment a DRAWN caster's resolved element carries R4's
 	//	forward-shadow markers - (E->flags.iPriority/2)!=0 or E->flags.bStrictB2F, the two tests r_dsgraph_insert_static
 	//	(r__dsgraph_build.cpp) uses to route a static leaf into mapStaticPasses[1][0]/mapStaticSorted.Sorted, half of R4's
@@ -2621,18 +2619,17 @@ public:
 	bool render_smap_static(const xr_vector<dxRender_Visual*>& casters, const CFrustum& F, u64 budget,
 	                         u32& considered, u32& draws, LPCSTR budget_pass,
 	                         xr_vector<CachedStaticCasterDraw>* out_cache, bool apply_ssa_discard = false,
-	                         u32* out_ssa_rejected = nullptr, ESmapSplitKind kind = SMAP_SPLIT_COUNT,
-	                         bool* out_forward_seen = nullptr);
+	                         u32* out_ssa_rejected = nullptr, bool* out_forward_seen = nullptr);
 	//	Static-caster cache entry point, porting R4's m_moving_frames
 	//	fresh-walk-then-freeze behaviour. `slot` is 0 for a spot light and
 	//	0..5 for a point-light face. A fresh walk gathers and resolves the
 	//	caster list into the slot; after 32 completed walks, frozen replay
 	//	uses that resolved list without another sector traversal.
 	//	`considered` is untouched by frozen replay, matching R4's absence of
-	//	a candidate walk there. The local-light callers run uncapped, while
-	//	the generic render_smap_static entry point remains budgeted for rain.
-	//	`apply_ssa_discard`, `out_ssa_rejected`, `kind`, and
-	//	`out_forward_seen` forward to the shared walk and replay observation.
+	//	a candidate walk there. The local-light callers run uncapped.
+	//	`apply_ssa_discard`, `out_ssa_rejected`, and
+	//	`out_forward_seen` forward to the shared walk and replay observation;
+	//	`kind` selects the prefetch job this walk may claim.
 	void render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed, const CFrustum& F,
 	                               const Fvector& vBase, const Fmatrix& mFullXFORM,
 	                               u32& considered, u32& draws,
