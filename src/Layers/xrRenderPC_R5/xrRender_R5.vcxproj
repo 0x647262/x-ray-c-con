@@ -39,7 +39,7 @@
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
-      <AdditionalIncludeDirectories>.;$(SolutionDir)3rd party\CxImage;$(SolutionDir)3rd party\vulkan-headers\include;$(VULKAN_SDK)\Include;$(VULKAN_SDK)\Include\dxc;$(SolutionDir)3rdParty\SPIRV-Reflect;$(SolutionDir)3rdParty\SPIRV-Reflect\include;$(SolutionDir)3rdParty\VulkanMemoryAllocator\include;$(SolutionDir)3rd party\imgui\;$(SolutionDir)3rd party\luajit-2\src\;$(SolutionDir)3rd party\luabind\;$(SolutionDir)xrCore;$(xrSdkDir)include;$(XRAY_16X_LIBS)OpenAutomate\inc;$(XRAY_16X_LIBS)nvapi;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>.;$(SolutionDir)3rd party\CxImage;$(SolutionDir)3rd party\vulkan-headers\include;$(SolutionDir)3rd party\FidelityFX-SDK-v2.4;$(VULKAN_SDK)\Include;$(VULKAN_SDK)\Include\dxc;$(SolutionDir)3rdParty\SPIRV-Reflect;$(SolutionDir)3rdParty\SPIRV-Reflect\include;$(SolutionDir)3rdParty\VulkanMemoryAllocator\include;$(SolutionDir)3rd party\imgui\;$(SolutionDir)3rd party\luajit-2\src\;$(SolutionDir)3rd party\luabind\;$(SolutionDir)xrCore;$(xrSdkDir)include;$(XRAY_16X_LIBS)OpenAutomate\inc;$(XRAY_16X_LIBS)nvapi;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>USE_VK;WIN32;NDEBUG;_WINDOWS;_SECURE_SCL=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <EnableEnhancedInstructionSet Condition="'$(Configuration)|$(Platform)'=='ReleaseR5-AVX2|x64'">AdvancedVectorExtensions2</EnableEnhancedInstructionSet>
       <EnableEnhancedInstructionSet Condition="'$(Configuration)|$(Platform)'!='ReleaseR5-AVX2|x64'">NotSet</EnableEnhancedInstructionSet>
@@ -67,6 +67,7 @@
     <ClInclude Include="r5_internal.h" />
     <ClInclude Include="r5_sectors.h" />
     <ClInclude Include="r5_fluid.h" />
+    <ClInclude Include="r5_fsr.h" />
     <ClInclude Include="r5_rendertarget.h" />
     <ClInclude Include="r5_rendertarget_internal.h" />
     <ClInclude Include="..\xrRenderVK\vkVertexDecl.h" />
@@ -244,6 +245,7 @@
     <ClCompile Include="r5_sectors.cpp" />
     <ClCompile Include="r5_fluid.cpp" />
     <ClCompile Include="r5_fluid_sim.cpp" />
+    <ClCompile Include="r5_fsr.cpp" />
     <ClCompile Include="r5_rendertarget.cpp" />
     <ClCompile Include="r5_rendertarget_accum.cpp" />
     <ClCompile Include="r5_rendertarget_pp.cpp" />
