@@ -938,13 +938,11 @@ BOOL CRenderTarget::phase_ssfx_ao()
 //	AO arm's does, so it is live at the shipped default here rather than merely
 //	reachable by console tuning.
 //
-//	NOT bound: the body's own distance/HUD/flora setup vector, despite the
-//	deployed body declaring and reading it. R4's own phase never sets a
-//	constant of that name and nothing in the R4 tree wires it, so R4 parity
-//	means reproducing that rather than independently fixing it: it is
-//	explicitly zeroed below when reflected, so the body's distance gate reads
-//	a DEFINED zero instead of whatever a uniform buffer's unspecified memory
-//	held.
+//	The body's distance/HUD/flora setup vector (ssfx_il_setup2) is supplied by
+//	the standard constant binder (ps_ssfx_il_setup1) that the table's reflection
+//	attaches, exactly as in R4. It must NOT be overwritten here: zeroing it
+//	turns the body's distance gate into "nothing is in range" and the bounce
+//	output goes black.
 //////////////////////////////////////////////////////////////////////////
 
 static VkShaderModule g_ssfxil_build_ps = VK_NULL_HANDLE;
@@ -1056,8 +1054,7 @@ BOOL CRenderTarget::phase_ssfx_il()
 
 	//	Same reduced-viewport build as the AO arm above: the scale factor shrinks
 	//	both the rasterized viewport and the quad's coordinate range, and the
-	//	mounted body multiplies the range back out. ssfx_il_setup2 zeroed if
-	//	reflected - see this section's own header comment for that half.
+	//	mounted body multiplies the range back out.
 	const float ScaleFactor = r5_clamp_finite(ps_ssfx_il.x, 1.0f, 8.0f);
 	const float scale_X = float(Device.dwWidth) / ScaleFactor;
 	const float scale_Y = float(Device.dwHeight) / ScaleFactor;
@@ -1068,8 +1065,6 @@ BOOL CRenderTarget::phase_ssfx_il()
 	            g_ssfxil_build_tex);
 	RCache.set_ViewportSizeOverride(scale_X, scale_Y);
 	RCache.set_c("ao_setup", ps_ssfx_il.x, ps_ssfx_il.y, ps_ssfx_il.z, ps_ssfx_il.w);
-	if (g_ssfxil_build_table.get("ssfx_il_setup2"))
-		RCache.set_c("ssfx_il_setup2", 0.f, 0.f, 0.f, 0.f);
 	RCache.set_c("m_current", Device.mProject);
 	{
 		Fmatrix m_previous_il;
