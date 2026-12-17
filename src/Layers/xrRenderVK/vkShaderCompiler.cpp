@@ -434,13 +434,23 @@ static BOOL r5_dxc_probe_compiles(IDxcCompiler3* compiler, IDxcUtils* utils,
 // paired probe is what makes it deterministic: the two compiles differ by that
 // one argument and nothing else, so a with-flag failure that a without-flag
 // success follows is the argument being rejected, with no error text parsed.
-static BOOL r5_dxc_accepts_unknown_image_format(IDxcCompiler3* compiler, IDxcUtils* utils)
+//
+// Returns FALSE when neither probe compiles: this DXC cannot build a five-line
+// kernel with the canonical argument set (-spirv among it), so no shader will
+// ever compile and the module is unusable. outAccepted is the flag answer
+// otherwise; outFailure receives the user-facing explanation on FALSE.
+static BOOL r5_dxc_probe_capabilities(IDxcCompiler3* compiler, IDxcUtils* utils, LPCSTR dxcDir,
+    BOOL& outAccepted, xr_string& outFailure)
 {
+    outAccepted = FALSE;
+    outFailure.clear();
+
     xr_string diagnostic;
     if (r5_dxc_probe_compiles(compiler, utils, TRUE, diagnostic))
     {
         RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
             "VK DXC: -fspv-use-unknown-image-format accepted, storage images with no format attribute declare Unknown");
+        outAccepted = TRUE;
         return TRUE;
     }
 
@@ -450,17 +460,18 @@ static BOOL r5_dxc_accepts_unknown_image_format(IDxcCompiler3* compiler, IDxcUti
             "VK DXC: this dxcompiler.dll rejects -fspv-use-unknown-image-format (DXC 1.9 and newer only) - "
             "ordinary shaders compile without it, and a shader declaring RWTexture/RWBuffer with no "
             "[[vk::image_format]] is refused rather than built against a format DXC invents");
-        return FALSE;
+        return TRUE;
     }
 
-    // Neither probe compiled: this DXC cannot build a five-line kernel with the
-    // canonical argument set, so the flag question has no honest answer. Every
-    // real compile reports its own failure through Compile, so the module stays
-    // loaded rather than taking the whole renderer down from a probe.
-    RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-        "VK DXC: probe kernel compiles neither with nor without -fspv-use-unknown-image-format, "
-        "treating unformatted storage images as unsupported. DXC said: %s",
-        diagnostic.empty() ? "(nothing)" : diagnostic.c_str());
+    // Built as a string: the DXC diagnostic has no bounded length.
+    outFailure = "VK DXC: the dxcompiler.dll loaded from ";
+    outFailure += dxcDir[0] ? dxcDir : "an unknown location";
+    outFailure += " cannot generate SPIR-V (a five-line probe kernel compiles neither with nor without "
+                  "-fspv-use-unknown-image-format). This is typically a DXC build without SPIR-V code generation, "
+                  "such as the one in the Windows SDK, answering ahead of the Vulkan SDK's copy - place the Vulkan "
+                  "SDK's dxcompiler.dll beside the executable. DXC said: ";
+    outFailure += diagnostic.empty() ? "(nothing)" : diagnostic.c_str();
+    RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "%s", outFailure.c_str());
     return FALSE;
 }
 
@@ -786,6 +797,10 @@ BOOL CShaderCompilerVK::Initialize()
     xrCriticalSectionGuard guard(m_instanceGuard);
     if (IsLoaded()) return TRUE;
     string_path dxcDir;
+    // A module already found unable to generate SPIR-V stays that way for the
+    // life of the process, and every shader would otherwise reload and re-probe
+    // it: answer at once without repeating the log.
+    if (m_unusableDxc.load(std::memory_order_acquire)) return FALSE;
     HMODULE dxc = r5_load_dxcompiler(dxcDir);
     if (!dxc) { RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: dxcompiler.dll not found - neither beside the executable nor on the process DLL search path"); return FALSE; }
     auto DxcCreateInstance = (DxcCreateInstanceProc)GetProcAddress(dxc, "DxcCreateInstance");
@@ -806,8 +821,18 @@ BOOL CShaderCompilerVK::Initialize()
     // Settled before the compiler is published, so the first Compile already
     // has the answer and no shader is built on a different argument set than
     // its neighbours.
-    ::InterlockedExchange(&m_unknownImageFormat,
-        r5_dxc_accepts_unknown_image_format(compiler, utils) ? 1 : 0);
+    BOOL unknownImageFormat = FALSE;
+    xr_string probeFailure;
+    if (!r5_dxc_probe_capabilities(compiler, utils, dxcDir, unknownImageFormat, probeFailure))
+    {
+        m_initFailure = probeFailure;
+        m_unusableDxc.store(true, std::memory_order_release);
+        utils->Release();
+        compiler->Release();
+        FreeLibrary(dxc);
+        return FALSE;
+    }
+    ::InterlockedExchange(&m_unknownImageFormat, unknownImageFormat ? 1 : 0);
 
     // Cache-key identity, settled the same way and for the same reason: no
     // Compile/ComputeKey pair may observe a half-decided answer. See
@@ -873,6 +898,14 @@ void CShaderCompilerVK::Destroy()
     ::InterlockedExchange(&m_unknownImageFormat, 0);
     ::InterlockedExchange(&m_compilerIdentity, 0);
     ::InterlockedExchange(&m_optionFingerprint, 0);
+    m_unusableDxc.store(false, std::memory_order_release);
+    m_initFailure.clear();
+}
+
+xr_string CShaderCompilerVK::InitFailureMessage()
+{
+    xrCriticalSectionGuard guard(m_instanceGuard);
+    return m_initFailure;
 }
 
 // ---------------------------------------------------------------------------
