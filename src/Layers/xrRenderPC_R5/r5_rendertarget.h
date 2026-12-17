@@ -1736,8 +1736,9 @@ public: //	called from CRender::Render (r5.cpp) - cross-class, same
 	void native_aa_frame_begin(bool svp_frame);
 	BOOL native_aa_frame() const { return m_naa_frame; }
 	//	The TAA slot when native_aa_frame(): FSR dispatch from rt_scene/rt_Depth/rt_MotionVectors into rt_sceneAA,
-	//	copied back into rt_scene, rt_prev_color refreshed. FALSE with nothing changed (rt_scene as the combine left
-	//	it) when anything was unavailable; the caller then runs phase_ssfx_taa this frame.
+	//	copied back into rt_scene (rt_prev_color is refreshed at the end of the frame by CaptureFrameHistory, not
+	//	here). FALSE with nothing changed (rt_scene as the combine left it) when anything was unavailable; the
+	//	caller then runs phase_ssfx_taa this frame.
 	BOOL phase_ssfx_native_aa();
 	//	Start of the o.ssfx_core post-combine path (r5.cpp): TAA is its first
 	//	stage and reads/sharpens rt_scene in place, so both "which image is

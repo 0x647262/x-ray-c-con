@@ -4526,7 +4526,7 @@ BOOL CRenderTarget::phase_ssfx_native_aa()
 		return fail("storage target has no image");
 
 	//	Frame description. Jitter: ssfx_jitter pushes NDC (Halton * 2 / size), +y up; FSR's jitterOffset is
-	//	the pixel shift with +y DOWN (its own sample turns it into NDC as (2x/w, -2y/h)), hence the sign flip on y.
+	//	the pixel shift with +y DOWN; the one flip between the two conventions is kJitterYSign in r5_fsr.cpp.
 	//	Motion vectors: ssfx_mv_calc stores (cur - prev) in UV space, y flipped and halved, which times
 	//	(-width, -height) is FSR's pixel-space prev - cur (R4's FSR3 wrapper uses the same scale).
 	//	Projection terms come from the live projection matrix (D3D form: _33 = f/(f-n), _43 = -n*f/(f-n),
@@ -4544,7 +4544,7 @@ BOOL CRenderTarget::phase_ssfx_native_aa()
 	f.width = rt_scene->dwWidth;
 	f.height = rt_scene->dwHeight;
 	const Fvector2& halton = Device.HaltonJittering[Device.dwFrame % 72];
-	//	Raw Halton value: the engine-to-FSR Y flip lives in r5_fsr.cpp (kJitterYSign) only.
+	//	Raw Halton value: nothing is flipped here.
 	f.jitter_x = halton.x;
 	f.jitter_y = halton.y;
 	f.motion_scale_x = -float(f.width);

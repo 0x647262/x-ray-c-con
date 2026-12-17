@@ -48,6 +48,7 @@ struct FsrState
 	int dispatch_failures = 0;
 	bool disabled = false;
 	bool bad_input_logged = false;
+	bool bad_depth_logged = false;
 };
 
 FsrState g;
@@ -384,6 +385,12 @@ bool ensure_context(unsigned w, unsigned h, bool hdr)
 	return false;
 }
 
+//	FFX consumes depth as floating point; D24 maps to an integer surface format that bad_format() accepts.
+bool depth_format_ok(VkFormat f)
+{
+	return VK_FORMAT_D32_SFLOAT_S8_UINT == f || VK_FORMAT_D32_SFLOAT == f || VK_FORMAT_D16_UNORM == f;
+}
+
 //	The description comes from the SDK helper unmodified: for a depth-stencil image it carries DEPTHTARGET and
 //	STENCILTARGET, which is what the backend reconstructs the image format from (and it picks the depth aspect
 //	for the sampled view itself).
@@ -437,6 +444,19 @@ bool r5_fsr_dispatch(const R5FsrFrame& f)
 			    "falling back to SSFX TAA for the frame",
 			    (void*)f.cmd, (void*)f.color, int(f.color_fmt), (void*)f.depth, int(f.depth_fmt), (void*)f.motion,
 			    int(f.motion_fmt), (void*)f.output, int(f.output_fmt), f.width, f.height);
+		}
+		count_failure();
+		return false;
+	}
+	if (!depth_format_ok(f.depth_fmt))
+	{
+		if (!g.bad_depth_logged)
+		{
+			g.bad_depth_logged = true;
+			VkLog(ELogCategory::Pipeline, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+			    "FSR native AA: dispatch refused, depth format %d is not floating point (need D32_SFLOAT[_S8_UINT] or D16_UNORM); "
+			    "falling back to SSFX TAA",
+			    int(f.depth_fmt));
 		}
 		count_failure();
 		return false;

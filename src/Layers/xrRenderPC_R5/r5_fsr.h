@@ -58,6 +58,8 @@ struct R5FsrFrame
 //	                         FRAGMENT_SHADER-only dst stage is not enough). depth is registered with the
 //	                         SDK's own description (DEPTHTARGET|STENCILTARGET for D32_SFLOAT_S8_UINT);
 //	                         the backend derives the image format and the depth-only aspect from it.
+//	                         Depth must be a floating-point format (D32_SFLOAT[_S8_UINT] or D16_UNORM);
+//	                         anything else is refused.
 //	  output               : VK_IMAGE_LAYOUT_GENERAL (FFX state UNORDERED_ACCESS), created with
 //	                         VK_IMAGE_USAGE_STORAGE_BIT. FFX writes it from a compute shader.
 //	  cmd                  : recording, outside vkCmdBeginRendering/EndRendering. FFX records only
