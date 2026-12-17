@@ -1232,8 +1232,7 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 	const float priority = 1.f;
 	//	One queue on the graphics+compute+present family: every upload, copy and
 	//	compute dispatch is recorded for and submitted on it (see upload_pool in
-	//	vkHW.h). A dedicated transfer queue was created here once but nothing
-	//	ever submitted to it, so it is no longer requested.
+	//	vkHW.h). There is no dedicated transfer queue.
 	VkDeviceQueueCreateInfo queues[1]{};
 	u32 queue_count = 0;
 	queues[queue_count] = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};

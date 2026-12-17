@@ -184,83 +184,8 @@ Shader* CResourceManager::_cpp_Create(IBlender* B, LPCSTR s_shader, LPCSTR s_tex
 	C.bEditor = FALSE;
 	C.bDetail = FALSE;
 
-//	REG-WeaponGarbage (2026-08-23): reverted 48564ef8's `|| defined(USE_VK)`
-//	extension. Mechanism traced, not assumed - two findings:
-//	1. The r_Constant/R_constant_setup handler dispatch this branch depends
-//	   on (ssfx_hud_drops_1/2, Blender_Recorder_StandartBinding.cpp:895-909,
-//	   registered :1485-1486) DOES fire correctly on R5: vkR_Backend_Runtime
-//	   .h:411-413 runs the identical `if (Cs->handler) Cs->handler->setup(Cs)`
-//	   loop dx10R_Backend_Runtime.h:751-753 runs. Not the break.
-//	2. This gate is provably INERT on stock vanilla regardless of USE_VK:
-//	   RImplementation.o.ssfx_core (r5_stubs.cpp:345, shared condition with
-//	   r4.cpp:477) is FS.exist("$game_shaders$","r3\\screenspace_common",
-//	   ".h") - verified absent from the deployed 1.5.3 corpus (shaders.db0
-//	   and db/mods/00_modded_exes_gamedata.db0 both grep clean for
-//	   screenspace_common/model_hud/base_hud/hud_rain). o.ssfx_core reads 0
-//	   on vanilla on EITHER renderer, so the second gate's `if` below never
-//	   either way, and CBlender_Compile::HudElement already default-inits to
-//	   false (blenders/Blender_Recorder.h:29) with or without this reset -
-//	   so 48564ef8 changed nothing observable for vanilla. The weapon
-//	   compiles through the exact same `uber_deffer(C,true,"model","base",
-//	   false,0,true)` R4 takes, byte-identical technique names, same shared
-//	   TU. The reported vanilla weapon-garbage artifact is NOT this gate;
-//	   its source is outside CResourceManager's shader-selection path.
-//	Reverted to USE_DX11-only as the mandated conservative fallback since no
-//	VK-side completion is justified (nothing is missing - see finding 1) and
-//	restoring the pre-48564ef8 gate can only matter on a profile where
-//	o.ssfx_core=1 (e.g. a corpus that ships r3\screenspace_common.h), where
-//	this path has never actually been exercised on R5. RE-TICKET: this gate
-//	may return `|| defined(USE_VK)` only alongside runtime verification (a
-//	-dxdebug capture with hud_loading forced and a real screenspace_common.h
-//	present). Stock 1.5.3 ships neither model_hud nor base_hud - the only
-//	corpus that HAS the pair is the GAMMA VFS winner, SSFX-23's
-//	deffer_model_hud_bump.vs + deffer_base_hud_bump.ps, diffed line-for-line
-//	against that same pack's deffer_model_bump.vs + deffer_base_bump.ps (the
-//	plain "model"/"base" pair every ordinary weapon/world material already
-//	renders correctly through, both renderers) to isolate the true HUD-only
-//	delta rather than list every #include's reflected input:
-//	  - VS: byte-identical besides the RDrops passthrough (no HLSL uniform);
-//	    same m_WVP/m_WV/m_wvp_prev/m_W/hemi_cube_pos_faces/neg_faces/
-//	    L_material/m_invW/skin.h path as the plain VS. No new VS constant.
-//	  - PS: both share common.h/sload.h/screenspace_mvectors.h verbatim, so
-//	    m_wvp_prev, m_vp_prev, ssfx_jitter (screenspace_mvectors.h) and
-//	    ssfx_pom (sload.h) are baseline, already proven by the plain "base"
-//	    draw - not this branch's risk. The HUD PS's actual net-new reads,
-//	    absent from deffer_base_bump.ps entirely, are FOUR names:
-//	    ssfx_hud_drops_1 (handler-bound, Blender_Recorder_StandartBinding
-//	    .cpp:791/895-901, registered :1485), ssfx_hud_drops_2 (:792/
-//	    903-909, registered :1486), L_hemi_color (deffer_base_hud_bump.ps:34
-//	    only - the plain base.ps never reads it; handler-bound at
-//	    Blender_Recorder_StandartBinding.cpp:1420, R4 binder binder_hemi_
-//	    color), and s_hud_rain (a named SAMPLED_IMAGE, Blender_Model_EbB
-//	    .cpp:254 binds it to "fx\\hud_rain" directly in C++ - NOT a handler
-//	    constant, so finding 1's handler-dispatch proof does not cover it).
-//	Verification owed before re-enabling: (a) ssfx_hud_drops_1/2 and
-//	L_hemi_color upload a live, non-stale value through the R5 handler
-//	dispatch path traced in finding 1 - expected sound by construction, but
-//	never actually observed driving HUD geometry on R5 since the branch has
-//	been dead code there until now; (b) s_hud_rain resolves through
-//	CResourceManager::FindTexture to a real VkImage rather than R5's
-//	unbound-slot stand-in (vkDraw.cpp's dependency-8 name-fallback path) -
-//	the one input finding 1 does not cover and the more likely site for a
-//	real R5 gap if one exists here.
-//	2026-08-24 re-verification closing REG-WeaponGarbage's RE-TICKET: gate (b)
-//	the note above required before re-enabling s_hud_rain resolves through
-//	the SAME compile-time path as every other blender texture already live
-//	on R5/VK - r_dx10Texture (Blender_Recorder_R3.cpp:43-60, compiled into
-//	xrRender_R5 per its vcxproj) pushes DEV->_CreateTexture(name) into
-//	passTextures, and DEV resolves to r5_resources() under USE_VK
-//	(dxRenderDeviceRender.h:12-13); CResourceManager::_CreateTexture
-//	(vkResourceManager_Resources.cpp:777) and _CreateTextureList (:904) are
-//	the same generic, already-proven texture-list machinery s_base/s_env/
-//	s_waves use unconditionally today. It never reaches vkDraw.cpp's
-//	unbound-slot name-fallback (:2280-2304) - that path is only for shader-
-//	declared textures the blender never explicitly bound; s_hud_rain is.
-//	Finding 1 (handler dispatch) reconfirmed line-for-line identical:
-//	vkR_Backend_Runtime.h:404-414 vs dx10R_Backend_Runtime.h:745-754.
-//	Both gates restored to `|| defined(USE_VK)`. Static/compile-path
-//	verification only - operator smoke (a -dxdebug capture with hud_loading
-//	forced) still owed per the original ticket before calling this closed.
+//	Fresh compile: the HUD-element flag starts cleared and is only set below when
+//	the SSFX core shaders are present and the HUD is loading.
 #if defined(USE_DX11) || defined(USE_VK)
 	C.HudElement = false;
 #endif
@@ -636,6 +561,7 @@ void CResourceManager::Evict()
 #endif	//	USE_DX10
 }
 
+#if defined(USE_VK)
 //	RES-01 automatic controller prerequisite - see the declaration
 //	(ResourceManager.h) for the full contract. Same cursor/lower_bound/
 //	batch_size shape as EvictStalledTextures' own walk just below, but
@@ -656,6 +582,7 @@ void CResourceManager::SnapshotTextures(shared_str& cursor, u32 batch_size, xr_v
 
 	cursor = (I != m_textures.end()) ? shared_str(I->first) : shared_str();
 }
+#endif	//	USE_VK
 
 void CResourceManager::EvictStalledTextures(TexEvictCensus* out) {
 //	Shared body - the cvars (ps_r__tex_evict_*, xrRender_console.cpp), the

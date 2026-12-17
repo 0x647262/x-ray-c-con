@@ -151,6 +151,14 @@ public:
 	virtual ~IRender_ObjectSpecific()
 	{
 	};
+
+	//	Seeds this object's smoothed lighting (hemi/sun/ambient state) from
+	//	another object's, e.g. a script attachment inheriting the actor's light.
+	//	Declared after the destructor so the upstream vtable slots keep their
+	//	order. Default no-op for implementations that track no such state.
+	virtual void copy_lighting_from(const IRender_ObjectSpecific*)
+	{
+	};
 };
 
 //////////////////////////////////////////////////////////////////////////

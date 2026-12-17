@@ -23,7 +23,7 @@ const int lt_hemisamples = 26;
 //	it. See CROS_impl::prepare_lights for what that costs.
 class light;
 
-//	LIGHT-07 (docs/r5/light07-hemi-contract.md, option (b)): R5's read-only
+//	LIGHT-07 (option (b)): R5's read-only
 //	static-hemi record. Defined in xrRenderPC_R5/r5.h, forward-declared here
 //	for the same reason `class light;` above is - this header must not pull
 //	in a renderer-specific type just to hold a pointer to it. Only ever held
@@ -35,7 +35,6 @@ struct SHemiLight;
 
 class CROS_impl : public IRender_ObjectSpecific
 {
-    friend class script_attachment;
 public:
 	enum CubeFaces
 	{
@@ -66,7 +65,7 @@ public:
 
 	//	LIGHT-07's own tracking state, typed to SHemiLight* rather than
 	//	light* - R5 has no `light` instances, and the option-(b) ownership
-	//	model (docs/r5/light07-hemi-contract.md §4) rejected templating or
+	//	model rejected templating or
 	//	duplicating Item/Light above just to hold a second pointer type when
 	//	R5's hemi set is the only user. Same field shapes as Item/Light,
 	//	same per-light state (frame_touched, the ray-test cache, the
@@ -131,9 +130,7 @@ private:
 
 #if defined(USE_VK)
 	//	LIGHT-07: track/lights' SHemiLight-typed twins. Kept behind every member
-	//	above because xrGame (script_attachment, built without USE_VK) reaches
-	//	into the hemi/sun fields by offset; anything renderer-specific placed
-	//	before them would shift those fields for that translation unit.
+	//	above so the layout of the common prefix does not depend on USE_VK.
 	xr_vector<HemiItem> hemi_track;
 	xr_vector<HemiLight> hemi_lights;
 #endif
@@ -182,18 +179,12 @@ public:
 
 	CROS_impl();
 
-	//	Out of line: xrGame includes this header without USE_VK, so its view of
-	//	the class lacks the hemi_track/hemi_lights tail. An inline destructor
-	//	would be a second, conflicting definition in one LTCG binary.
-	//
-	//	KNOWN LIMITATION: sizeof(CROS_impl) still differs between xrGame and the
-	//	USE_VK renderer (the USE_VK-only tail). That is safe only while xrGame
-	//	touches fields that precede the tail and never constructs, copies or
-	//	destroys a CROS_impl; keep every new member before the USE_VK block
-	//	unless it is also visible to xrGame. The structural fix is a narrow
-	//	virtual on IRender_ObjectSpecific (e.g. copy_lighting_from) so xrGame
-	//	stops including this header and script_attachment is no longer a friend.
+	//	Out of line, as is copy_lighting_from: only renderer TUs see this class
+	//	(xrGame reaches it through IRender_ObjectSpecific), so its USE_VK-only
+	//	members never differ between translation units of one binary.
 	virtual ~CROS_impl();
+
+	virtual void copy_lighting_from(const IRender_ObjectSpecific* src);
 
 private:
 	//static inline CubeFaces get_cube_face(Fvector3& dir);

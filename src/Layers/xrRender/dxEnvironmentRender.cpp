@@ -298,15 +298,9 @@ void dxEnvironmentRender::OnLoad()
 	//	the exposure the sky needs - it is stencilled out of combine_1, so that
 	//	vertex sample is the ONLY exposure the sky gets. Without a surface every
 	//	sample returns transparent black and the sky multiplies to zero, so this
-	//	1x1 white is a frame-0 stand-in only.
-	//
-	//	CORRECTED 2026-08-10: this used to warn that pointing it at the real
-	//	luminance pool 'would double the exposure'. That held only while R5's
-	//	composite ALSO scaled sky pixels. It no longer does - the composite now
-	//	bypasses them (is_sky ? geo : ...) to match r3's combine_1 stencil - so
-	//	the white left the sky with NO exposure at all. CRenderTarget::t_LUM_dest
-	//	now re-points this at the completed pool each frame in phase_sky_begin,
-	//	which is R4's arrangement exactly.
+	//	1x1 white is a frame-0 stand-in only: CRenderTarget::phase_frame_begin
+	//	re-points t_LUM_dest at the completed luminance pool every frame (R4's
+	//	arrangement), and the composite does not scale sky pixels a second time.
 	tonemap = DEV->_CreateTexture("$user$tonemap"); //. hack
 	{
 		const u32 white = 0xFFFFFFFF;
