@@ -469,7 +469,9 @@ CTexture* r5_bus_alias_texture(LPCSTR hlsl_name)
 		return nullptr;
 	string256 alias;
 	xr_sprintf(alias, "$user$%s", hlsl_name); // the name CBlender_Compile::SetMapping binds
-	return DEV->FindTexture(alias);
+	//	DEV is null once device teardown has released the resource manager.
+	CResourceManager* rm = DEV;
+	return rm ? rm->FindTexture(alias) : nullptr;
 }
 
 void CTexture::vk_wait_for_load_to_settle()

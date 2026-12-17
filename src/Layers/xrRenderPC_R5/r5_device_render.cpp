@@ -839,6 +839,9 @@ public:
 
 		r5_texture_prefetch_release_all();
 
+		//	Final validation census, while the layer's counters are still live.
+		r5_report_validation(TRUE);
+
 		FrameLoopVK.Destroy();
 
 		// Shader objects pinned by refs that outlive the device (the static
