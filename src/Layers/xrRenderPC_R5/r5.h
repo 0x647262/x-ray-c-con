@@ -2229,6 +2229,8 @@ public:
 	//	hom_dynamic_visible: cached counterpart of HOM.visible(Fsphere&) for
 	//	render_scene_dynamic/render_scene_particles_gbuffer; see
 	//	m_hom_dyn_cache's comment above for the algorithm and rationale.
+	//	Always probes: R4's per-spatial HOM test in its normal-phase dynamic walk is unconditional. RFLAG_HOM_DYNAMIC gates only
+	//	R4's separate world-box probe inside r_dsgraph_insert_dynamic, which this renderer does not have.
 	//	`tests`/`rasters` are the caller's per-frame census counters - `tests`
 	//	counts every call, `rasters` only the calls that actually reach
 	//	CHOM::visible instead of returning the cached verdict, so a caller can
@@ -2368,7 +2370,14 @@ public:
 	//	vCameraPosition, so next frame's "previous" is what this frame actually used. MUST be skipped on an SVP frame (m_svp_frame,
 	//	latched above; R4 guards its capture with the same test) and whenever the scene block did not run (menu_only, or
 	//	!b_loaded/!Target/!Target->Valid()): such a frame has nothing valid to remember.
-	Fmatrix m_prev_view, m_prev_project, m_prev_full;
+	Fmatrix m_prev_view = Fidentity, m_prev_project = Fidentity, m_prev_full = Fidentity;
+	//	R4's Matrix_Prev_to_Cur: this frame's view * inverse(the last main-camera frame's view), i.e. the transform taking a
+	//	view-space point of the previous main frame into this frame's view space. Recomputed once per non-SVP frame, ahead of the
+	//	SSFX AO/SSS/SSS-ext passes that upload it; identity while m_history_valid is false, so an unvalidated m_prev_view is never
+	//	inverted. Because every non-SVP frame rewrites it from m_history_valid, no separate reset site is needed beside
+	//	m_history_valid's own. On an SVP frame it is left alone (those passes do not run), so it keeps pairing with the last
+	//	main-camera m_prev_view, as R4's static pair does.
+	Fmatrix m_prev_to_curr = Fidentity;
 	//	R4's Position_previous - CAMERA position, not object position -
 	//	captured at the same site and frame as the matrices above. R4's
 	//	consumers are the "cam_pos" shader constant and the blur/ssao passes'
@@ -2380,6 +2389,9 @@ public:
 	//	reset_begin() (vid_restart) plus CRender::level_Load and
 	//	CRender::level_Unload. A missed loader reset shows up as a one-frame
 	//	stale cross-level reprojection artifact.
+	//	Also cleared by every Render() that returns before drawing a scene (main menu, no level/HUD, first frame after a reset)
+	//	and by a frame that drew none (pause menu overlay, unloaded Target). An SVP (scope camera) frame leaves it alone: that
+	//	frame captures no history, so the last main-camera capture stays the valid reference for the next main frame.
 	bool m_history_valid = false;
 	//	Set TRUE by CRenderTarget::phase_ssfx_taa when it has already
 	//	refreshed rt_prev_color itself this frame from the PRE-sharpen
