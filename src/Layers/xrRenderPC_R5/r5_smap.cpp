@@ -1,16 +1,15 @@
 // r5_smap.cpp : CRender shadow maps for the Vulkan renderer: the sun cascades
 // (build_sun_xform, render_scene_smap, render_smap_dynamic), the rain map and the
 // local-light maps (spot and point xforms and sizes, occlusion-query gating, the
-// static caster gather and replay, the dynamic casters), plus the -dxdebug probes
-// and window counters of those passes. Declarations and the member lists live in
-// r5.h; what these files share is in r5_internal.h.
+// static caster gather and replay, the dynamic casters). Declarations and the
+// member lists live in r5.h; what these files share is in r5_internal.h.
 
 #include "stdafx.h"
 #include "r5.h"
 #include "r5_stubs.h"
 #include "r5_vk_demand.h"
 #include "../xrRender/FBasicVisual.h"
-#include "../xrRender/FVisual.h" // Fvisual::m_fast/rm_geom (MDI legal-key probe)
+#include "../xrRender/FVisual.h" // Fvisual::m_fast/rm_geom
 #include "../xrRender/FProgressive.h" // FProgressive::vk_resolve_draw (R5MdiReplay)
 #include "../xrRender/DetailManager.h"
 #include "../xrRender/DetailModel.h"
@@ -62,193 +61,9 @@
 #include "r5_internal.h"
 
 
-//	Sun-cascade probe (-dxdebug only, read-only): per-cascade breakdown, projected-texel
-//	histogram, opaque/aref split + shadow prep churn of the static replay, and
-//	the C2 refit-stability metrics. Everything here is plain window counters
-//	accumulated behind RenderDebug::Enabled() and drained by r5_sun_probe_flush from the
-//	census block at the tail of CRender::Render (next to 'VK smap split: sun').
-//	It adds NO QPC pair: every bucket reuses the pair the g_sun_split_*/
-//	s_sun_* instruments already take around the same span (the value is read
-//	back, not re-measured). dy is render_smap_dynamic's own query+render delta,
-//	dt the m_smap_tsh drain, dd the grass/detail arm, su the scope open, st the
-//	static replay loop.
-struct R5SunProbe
-{
-	struct Window
-	{
-		u64 setup_t[R5_SMAP_CASCADES];
-		u64 static_t[R5_SMAP_CASCADES];
-		u64 dyn_t[R5_SMAP_CASCADES];
-		u64 tsh_t[R5_SMAP_CASCADES];
-		u64 det_t[R5_SMAP_CASCADES];
-		u32 st_n[R5_SMAP_CASCADES];  // static draws (passes) replayed
-		u32 dy_n[R5_SMAP_CASCADES];  // dynamic opaque draws
-		u32 tsh_n[R5_SMAP_CASCADES]; // translucent drain draws
-		u32 det_ran[R5_SMAP_CASCADES];
-		u32 opq[R5_SMAP_CASCADES];   // static draw-passes whose PS has no discard
-		u32 aref[R5_SMAP_CASCADES];  // static draw-passes whose PS discards
-		u32 texel[R5_SMAP_CASCADES][4]; // non-flora draws by projected radius: <1, <2, <4, >=4 texels
-		u32 flora[R5_SMAP_CASCADES];    // flora draws (MT_TREE_ST/PM), any radius
-		u64 prep_full, prep_part, prep_push, prep_pso, prep_ring;
-		u32 frames;
-		u32 stab_frames, stab_reset, shift_n, deg_n;
-		double shift_sum, deg_sum;
-		float shift_max;
-	} w;
-	//	Element -> bitmask of passes (bit i = pass i) whose pixel shader
-	//	discards. Filled once per unique element per window on the render
-	//	thread, never from the cull worker.
-	xr_unordered_map<const ShaderElement*, u32> aref_cache;
-	Fvector prev_dir;
-	bool prev_dir_valid;
-};
-static R5SunProbe s_sun_probe;
-
-//	ModuleHasDiscard is a mutex + hash lookup, so it is asked once per unique
-//	element per window (draws are sorted by element, so the replay loop only
-//	consults this cache when the element changes), not once per draw.
-//	Classification happens at replay rather than in sun_cascade_collect: the
-//	worker has no business taking the module-record lock, and a null pixel
-//	shader (depth-only) reads as opaque. Passes at index >= 32 read as opaque.
-static u32 r5_sun_probe_aref_mask(ShaderElement* E)
-{
-	xr_unordered_map<const ShaderElement*, u32>::const_iterator it = s_sun_probe.aref_cache.find(E);
-	if (it != s_sun_probe.aref_cache.end())
-		return it->second;
-	u32 mask = 0;
-	const u32 n = u32(E->passes.size());
-	for (u32 i = 0; i < n && i < 32; ++i)
-	{
-		SPass* P = E->passes[i]._get();
-		SPS* ps = P ? P->ps._get() : nullptr;
-		if (ps && ps->ps && HWVK.ModuleHasDiscard(ps->ps))
-			mask |= 1u << i;
-	}
-	s_sun_probe.aref_cache.emplace(E, mask);
-	return mask;
-}
-
-//	DrawStatsVK / ring snapshot around one cascade's static replay loop.
-struct R5SunPrepSnap
-{
-	u32 draws, full, part, push, binds_skipped;
-	VkDeviceSize ring;
-};
-static R5SunPrepSnap r5_sun_prep_snap()
-{
-	R5SunPrepSnap s;
-	s.draws = DrawStatsVK.draws;
-	s.full = DrawStatsVK.descriptor_full_assembles_performed;
-	s.part = DrawStatsVK.descriptor_partial_rebuilds;
-	s.push = DrawStatsVK.descriptor_pushes;
-	s.binds_skipped = DrawStatsVK.pipeline_binds_skipped;
-	s.ring = ConstantRingVK.cursor;
-	return s;
-}
-static void r5_sun_prep_accum(const R5SunPrepSnap& s0)
-{
-	const R5SunPrepSnap s1 = r5_sun_prep_snap();
-	R5SunProbe::Window& w = s_sun_probe.w;
-	w.prep_full += s1.full - s0.full;
-	w.prep_part += s1.part - s0.part;
-	w.prep_push += s1.push - s0.push;
-	//	pso = real pipeline binds issued: every drawn call records at most one
-	//	bind, so issued = draws - skipped (the same identity the vk_stats
-	//	census line uses; there is no pipeline_binds counter of its own).
-	w.prep_pso += (s1.draws - s0.draws) - (s1.binds_skipped - s0.binds_skipped);
-	if (s1.ring >= s0.ring)
-		w.prep_ring += u64(s1.ring) - u64(s0.ring);
-}
-
-//	build_sun_xform's far-cascade hook: whether this frame forced reset_chain,
-//	how far the final snapped box centre moved (world units, < 0 = no previous
-//	centre yet) in units of that cascade's own texel, and how far the sun
-//	direction turned since the last call. Called once per frame.
-static void r5_sun_probe_c2_stab(bool reset_chain, float center_delta, float texel_world, const Fvector& sun_dir)
-{
-	R5SunProbe& P = s_sun_probe;
-	R5SunProbe::Window& w = P.w;
-	++w.stab_frames;
-	if (reset_chain)
-		++w.stab_reset;
-	if (center_delta >= 0.f && texel_world > 0.f)
-	{
-		const float tx = center_delta / texel_world;
-		w.shift_sum += double(tx);
-		++w.shift_n;
-		w.shift_max = _max(w.shift_max, tx);
-	}
-	if (P.prev_dir_valid)
-	{
-		//	atan2(|cross|, dot), not acos(dot): the per-frame turn is far below
-		//	the float resolution of acos near 1.
-		Fvector x;
-		x.crossproduct(P.prev_dir, sun_dir);
-		w.deg_sum += double(rad2deg(atan2f(x.magnitude(), P.prev_dir.dotproduct(sun_dir))));
-		++w.deg_n;
-	}
-	P.prev_dir = sun_dir;
-	P.prev_dir_valid = true;
-}
-
-//	Prints the three sun-cascade lines when the window held at least one sun frame,
-//	then zeroes the window. `k` is the census block's ticks -> ms/frame factor
-//	(1000 / (qpc_freq * frames)), so every ms figure is per census frame like
-//	its 'VK smap split: sun' neighbours; counts are per census frame too.
-void r5_sun_probe_flush(double k, u32 census_frames)
-{
-	R5SunProbe::Window& w = s_sun_probe.w;
-	if (w.frames && census_frames)
-	{
-		const double inv_f = 1.0 / double(census_frames);
-		string1024 body;
-		body[0] = 0;
-		float su[R5_SMAP_CASCADES], dd[R5_SMAP_CASCADES];
-		for (u32 c = 0; c < R5_SMAP_CASCADES; ++c)
-		{
-			su[c] = float(double(w.setup_t[c]) * k);
-			dd[c] = float(double(w.det_t[c]) * k);
-			const float st = float(double(w.static_t[c]) * k);
-			const float dy = float(double(w.dyn_t[c]) * k);
-			const float dt = float(double(w.tsh_t[c]) * k);
-			string32 opq;
-			if (w.opq[c] + w.aref[c])
-				xr_sprintf(opq, "%.0f%%", 100.0 * double(w.opq[c]) / double(w.opq[c] + w.aref[c]));
-			else
-				xr_strcpy(opq, sizeof(opq), "n/a");
-			string256 entry;
-			xr_sprintf(entry, "c%u=%.3f(st=%.3f dy=%.3f dt=%.3f | n=%.1f/%.1f/%.1f opq=%s)%s", c,
-			           su[c] + st + dy + dt + dd[c], st, dy, dt, double(w.st_n[c]) * inv_f,
-			           double(w.dy_n[c]) * inv_f, double(w.tsh_n[c]) * inv_f, opq, c + 1 < R5_SMAP_CASCADES ? " " : "");
-			xr_strcat(body, entry);
-		}
-		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-		    "VK sun casc[0..2]: %s ms/f | su=%.3f/%.3f/%.3f det=%.3f/%.3f/%.3f detran=%.2f/%.2f/%.2f | %u frames",
-		    body, su[0], su[1], su[2], dd[0], dd[1], dd[2], double(w.det_ran[0]) * inv_f,
-		    double(w.det_ran[1]) * inv_f, double(w.det_ran[2]) * inv_f, census_frames);
-		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-		    "VK sun texel: c1[<1=%.1f <2=%.1f <4=%.1f >=4=%.1f flora=%.1f] c2[<1=%.1f <2=%.1f <4=%.1f >=4=%.1f "
-		    "flora=%.1f] | prep[full=%.1f part=%.1f push=%.1f pso=%.1f ringKB=%.1f]",
-		    double(w.texel[1][0]) * inv_f, double(w.texel[1][1]) * inv_f, double(w.texel[1][2]) * inv_f,
-		    double(w.texel[1][3]) * inv_f, double(w.flora[1]) * inv_f, double(w.texel[2][0]) * inv_f,
-		    double(w.texel[2][1]) * inv_f, double(w.texel[2][2]) * inv_f, double(w.texel[2][3]) * inv_f,
-		    double(w.flora[2]) * inv_f, double(w.prep_full) * inv_f, double(w.prep_part) * inv_f,
-		    double(w.prep_push) * inv_f, double(w.prep_pso) * inv_f, double(w.prep_ring) * inv_f / 1024.0);
-		if (w.stab_frames)
-			VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-			    "VK sun c2 stab: shaft_reset=%.1f%% shift_tx=%.3f/%.3f sun_deg=%.5f",
-			    100.0 * double(w.stab_reset) / double(w.stab_frames),
-			    w.shift_n ? w.shift_sum / double(w.shift_n) : 0.0, double(w.shift_max),
-			    w.deg_n ? w.deg_sum / double(w.deg_n) : 0.0);
-	}
-	w = R5SunProbe::Window{};
-	s_sun_probe.aref_cache.clear();
-}
-
 //	Grouped (shadow static) replay. The sun-cascade static replay and the
-//	frozen local-light replay run the same draws as before, but with
-//	r__vk_shadow_mdi != 0 an MT_NORMAL/MT_PROGRESSIVE draw whose pass is
-//	depth-only and order-independent is not issued: R5MdiReplay::queue sets the
+//	frozen local-light replay group an MT_NORMAL/MT_PROGRESSIVE draw whose pass is
+//	depth-only and order-independent: R5MdiReplay::queue sets the
 //	group's element and geometry once (at group start only), resolves the
 //	draw's index/vertex ranges without drawing (vk_resolve_draw) and appends
 //	them; flush() submits the whole run with ONE PrepareDrawVK
@@ -268,16 +83,7 @@ enum R5MdiWhy : u8
 	R5MDI_WHY_COUNT
 };
 
-//	Per stats window; reset by r5_mdi_stats_flush. site 0 = sun cascades, 1 = frozen local lights.
-struct R5MdiStats
-{
-	u32 inelig[R5MDI_WHY_COUNT];
-	u32 groups[2], draws[2];
-};
-static R5MdiStats s_mdi_stats;
-
-//	Mode decided once per frame at the first replay site that asks, plus the
-//	per-pass legality memo: last-pass hit first, then a flat vector scanned
+//	Per-frame pass legality memo: last-pass hit first, then a flat vector scanned
 //	linearly (tens of distinct passes per frame), cleared each frame with its
 //	capacity kept so nothing allocates after warm-up.
 struct R5MdiFrame
@@ -288,7 +94,6 @@ struct R5MdiFrame
 		u8 why;
 	};
 	u32 stamp = 0; // Device.dwFrame + 1 of the last frame decided
-	u8 mode = 0;
 	SPass* last_p = nullptr;
 	u8 last_why = R5MDI_OK;
 	xr_vector<Ent> memo;
@@ -302,7 +107,6 @@ static const R5MdiFrame& r5_mdi_frame()
 	if (F.stamp != Device.dwFrame + 1)
 	{
 		F.stamp = Device.dwFrame + 1;
-		F.mode = u8(r__vk_shadow_mdi);
 		F.last_p = nullptr;
 		F.memo.clear();
 	}
@@ -368,23 +172,18 @@ static inline ref_geom& r5_mdi_rm_geom(dxRender_Visual* V)
 
 struct R5MdiReplay
 {
-	bool on; // queue() groups draws (mode != 0)
 	bool scope_ok; // the open scope has no colour attachment
-	const u32 site;
-	u64* const ticks; // -dxdebug: the draw-time bucket the end-of-pass flush is added to
 	xr_vector<VkDrawArgs>& args;
 	SPass* gp;
 	const SGeometry* gg;
 
-	R5MdiReplay(u32 site_, u64* flush_ticks)
-	    : site(site_), ticks(flush_ticks), args(s_mdi_args), gp(nullptr), gg(nullptr)
+	R5MdiReplay() : args(s_mdi_args), gp(nullptr), gg(nullptr)
 	{
-		const R5MdiFrame& F = r5_mdi_frame();
-		on = F.mode != 0;
-		scope_ok = F.mode != 0 && 0 == RenderScopeVK.ColorCount();
+		r5_mdi_frame();
+		scope_ok = 0 == RenderScopeVK.ColorCount();
 		args.clear();
 	}
-	~R5MdiReplay() { flush(false); }
+	~R5MdiReplay() { flush(); }
 
 	u8 classify(dxRender_Visual* V, ShaderElement* E, u32 iPass) const
 	{
@@ -408,15 +207,14 @@ struct R5MdiReplay
 		const u8 why = classify(V, E, iPass);
 		if (R5MDI_OK != why)
 		{
-			flush(false);
-			++s_mdi_stats.inelig[why];
+			flush();
 			return false;
 		}
 		SPass* p = E->passes[iPass]._get();
 		const SGeometry* g = r5_mdi_rm_geom(V)._get();
 		if (p != gp || g != gg)
 		{
-			flush(false);
+			flush();
 			RCache.set_Element(E, iPass);
 			RCache.set_Geometry(r5_mdi_rm_geom(V));
 			gp = p;
@@ -429,33 +227,27 @@ struct R5MdiReplay
 		return true;
 	}
 
-	//	Submit the open group. `timed` only for the end-of-pass call: a flush
-	//	reached through queue() is already inside the caller's per-draw span.
-	void flush(bool timed)
+	//	Submit the open group.
+	void flush()
 	{
 		gp = nullptr;
 		gg = nullptr;
 		const u32 n = u32(args.size());
 		if (!n)
 			return;
-		const u64 t0 = (timed && RenderDebug::Enabled()) ? CPU::QPC() : 0;
 		u32 sum_verts = 0;
 		for (const VkDrawArgs& a : args)
 			sum_verts += a.countV;
 		RCache.RenderGroupVK(args.data(), n);
 		RCache.stat.r.s_static.verts += sum_verts;
 		RCache.stat.r.s_static.dips += n;
-		++s_mdi_stats.groups[site];
-		s_mdi_stats.draws[site] += n;
 		args.clear();
-		if (timed && RenderDebug::Enabled())
-			*ticks += CPU::QPC() - t0;
 	}
-	void finish() { flush(true); }
+	void finish() { flush(); }
 };
 
-//	Re-sorts one local-light static cache slot in place: mdi = (SPass*,
-//	SGeometry*, old index), else back to smap_static_collect's (E, iPass, V).
+//	Re-sorts one local-light static cache slot in place to (SPass*,
+//	SGeometry*, old index), the grouped replay's order.
 //	The keys and the permutation go through persistent scratch (grown to the
 //	largest slot ever sorted, copied back so the slot's own buffer is kept),
 //	so nothing allocates after warm-up.
@@ -465,21 +257,8 @@ struct R5MdiSortKey
 	const SGeometry* g;
 	u32 idx;
 };
-static void r5_static_cache_resort(xr_vector<CachedStaticCasterDraw>& cache, bool mdi)
+static void r5_static_cache_resort(xr_vector<CachedStaticCasterDraw>& cache)
 {
-	if (!mdi)
-	{
-		std::sort(cache.begin(), cache.end(),
-		          [](const CachedStaticCasterDraw& a, const CachedStaticCasterDraw& b)
-		          {
-			          if (a.E != b.E)
-				          return a.E < b.E;
-			          if (a.iPass != b.iPass)
-				          return a.iPass < b.iPass;
-			          return a.V < b.V;
-		          });
-		return;
-	}
 	static xr_vector<R5MdiSortKey> keys;
 	static xr_vector<CachedStaticCasterDraw> permuted;
 	const u32 n = u32(cache.size());
@@ -504,31 +283,6 @@ static void r5_static_cache_resort(xr_vector<CachedStaticCasterDraw>& cache, boo
 	for (const R5MdiSortKey& k : keys)
 		permuted.push_back(cache[k.idx]);
 	std::copy(permuted.begin(), permuted.end(), cache.begin());
-}
-
-//	'VK mdi:' once per window that queued a draw, then reset; the vk
-//	layer's half comes from vk_mdi_window_take (which also zeroes it, so it is
-//	taken every window). Figures are per census frame except the ring peak.
-void r5_mdi_stats_flush(u32 census_frames)
-{
-	R5MdiStats& S = s_mdi_stats;
-	VkMdiWindow w;
-	vk_mdi_window_take(w);
-	if (census_frames && w.groups)
-	{
-		const double f = 1.0 / double(census_frames);
-		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-		    "VK mdi: groups=%.0f logical=%.0f indirect=%.0f/%.0f direct=%.0f ring_full=%.0f nofeature=%.0f ring_peak=%u | "
-		    "inelig[tree=%.0f type=%.0f lod=%.0f state=%.0f nogeom=%.0f] | sun[g=%.0f d=%.0f] local[g=%.0f d=%.0f] | "
-		    "(per census frame; indirect = calls/cmds)",
-		    double(w.groups) * f, double(S.draws[0] + S.draws[1]) * f, double(w.indirect_calls) * f,
-		    double(w.indirect_cmds) * f, double(w.direct_cmds) * f, double(w.ring_full_groups) * f,
-		    double(w.nofeature_groups) * f, w.ring_peak_cmds, double(S.inelig[R5MDI_TREE]) * f,
-		    double(S.inelig[R5MDI_TYPE]) * f, double(S.inelig[R5MDI_LOD]) * f, double(S.inelig[R5MDI_STATE]) * f,
-		    double(S.inelig[R5MDI_NOGEOM]) * f, double(S.groups[0]) * f, double(S.draws[0]) * f,
-		    double(S.groups[1]) * f, double(S.draws[1]) * f);
-	}
-	S = R5MdiStats{};
 }
 
 //	One cascade's world->shadow-clip transform, ported from R4's ACTUAL anchor chain - R_sun.cpp (render_sun_cascade's Prepass
@@ -844,177 +598,9 @@ void CRender::build_sun_xform(u32 cascade)
 	final_inv.transform(center, Fvector().set(0.f, 0.f, 0.f));
 	m_smap_center_delta[cascade] = m_smap_center_prev_valid[cascade]
 	    ? center.distance_to(m_smap_center_prev[cascade]) : 0.f;
-	//	Far-cascade refit stability, once per frame (this function runs
-	//	once per cascade per frame, see sun_prepare_xforms). The cascade's
-	//	own texel is its ortho width over its target width; a -1 delta tells
-	//	the probe there was no previous centre to diff against.
-	if (RenderDebug::Enabled() && cascade == R5_SMAP_CASCADES - 1)
-	{
-		const float rt_w = (Target && Target->rt_smap[cascade]) ? float(Target->rt_smap[cascade]->dwWidth)
-		                                                         : view_dim;
-		r5_sun_probe_c2_stab(reset_chain, m_smap_center_prev_valid[cascade] ? m_smap_center_delta[cascade] : -1.f,
-		                     rt_w > 0.f ? full / rt_w : 0.f, L_dir);
-	}
 	m_smap_center_prev[cascade] = center;
 	m_smap_center_prev_valid[cascade] = true;
 }
-
-//	The sorted draw loop's own descriptor/state-churn (bind+ lmat+cull, charged
-//	PER RUN on d.p!=cur_P) vs real submission (lod+ submit, charged PER DRAW)
-//	split - see 'VK draw split:' (CRender:: Render's own census block, below)
-//	for what this answers and render_scene_static's draw loop for where each
-//	bucket is charged. Accumulated across the whole 1-second census window,
-//	drained/reset by the same report block that drains g_r5_phase_ticks.
-//	`-dxdebug` only.
-u64 g_draw_split_lod_ticks = 0;
-u64 g_draw_split_bind_ticks = 0;
-u64 g_draw_split_lmat_ticks = 0;
-u64 g_draw_split_cull_ticks = 0;
-u64 g_draw_split_submit_ticks = 0;
-u32 g_draw_split_draws = 0;
-u32 g_draw_split_runs = 0;
-u64 g_draw_split_ring_bytes = 0;
-
-//	SmapSplit: gather/cull/resolve/draw/setup breakdown for the shadow-map
-//	kinds that share render_smap_static(_cached)/gather_sector_casters -
-//	spot (one walk/light), point (one walk/face, six per light) and rain
-//	(one walk/frame) - told apart by the ESmapSplitKind (r5.h) threaded
-//	through those functions. Sun cascades have no shared caster-walk call
-//	(render_scene_smap's own inline sector walk, see g_sun_split_* further
-//	down) so they are not indexed here. See 'VK smap split:' (CRender::
-//	Render's own census block, below). `-dxdebug` only.
-u64 g_smap_split_gather_ticks[SMAP_SPLIT_COUNT] = {};
-u64 g_smap_split_cull_ticks[SMAP_SPLIT_COUNT] = {};
-u64 g_smap_split_resolve_ticks[SMAP_SPLIT_COUNT] = {};
-u64 g_smap_split_draw_ticks[SMAP_SPLIT_COUNT] = {};
-u64 g_smap_split_setup_ticks[SMAP_SPLIT_COUNT] = {};
-u32 g_smap_split_sectors_reached[SMAP_SPLIT_COUNT] = {};
-u32 g_smap_split_gathered[SMAP_SPLIT_COUNT] = {};
-u32 g_smap_split_drawn[SMAP_SPLIT_COUNT] = {};
-u32 g_smap_split_budget_breaks[SMAP_SPLIT_COUNT] = {};
-
-//	Frozen-light static-depth cache telemetry ('VK smap frozen:' and
-//	'VK smap static casters:' window lines). Pure measurement, `-dxdebug` only,
-//	nothing here feeds a rendering or admission decision. 'Frozen' is the
-//	predicate render_smap_static_cached itself branches on, per light per slot
-//	(slot = point face, spot = 0): m_static_caster_gen == m_sectors_generation
-//	&& m_static_caster_frames[slot] >= 32u, sampled AT ENTRY to that call
-//	(g_smap_static_was_frozen), before the fresh walk's own post-increment
-//	can flip it. _prev_dbg is the slot's m_smap_size before
-//	r5_compute_smap_size overwrote it (0 = never computed).
-bool g_smap_static_was_frozen = false;
-u32 g_smap_size_prev_dbg = 0;
-u64 g_smap_dyn_query_ticks_last = 0; // q_frustum span of the last r5_render_smap_dynamic call
-u32 g_smap_frz_point_total = 0, g_smap_frz_point_frozen = 0, g_smap_frz_point_dyn0 = 0, g_smap_frz_point_dynN = 0;
-u32 g_smap_frz_spot_total = 0, g_smap_frz_spot_frozen = 0, g_smap_frz_spot_dyn0 = 0, g_smap_frz_spot_dynN = 0;
-u32 g_smap_frz_static_draws = 0;
-u32 g_smap_frz_vtype[5] = {}; // MT_NORMAL(0), MT_LOD(6), MT_TREE_ST(7), MT_TREE_PM(11), other
-u32 g_smap_frz_detail_faces = 0;
-u32 g_smap_frz_size_changes = 0;
-u64 g_smap_face_dynq_ticks = 0; // point-face dynamic bucket, query part
-u64 g_smap_face_dynd_ticks = 0; // point-face dynamic bucket, draw + tsh-drain part
-
-//	Multi-pass shadow-element census, per shadow-map kind, incremented in
-//	render_smap_static once per element that survives the !E and empty-pass
-//	guards and declares MORE THAN ONE pass. Two disjoint buckets, deliberately
-//	NOT summed: `strict` is bStrictB2F, where the one-pass bound this walk
-//	applies actually changes what goes out (for SMAP_SPLIT_RAIN it is the rain
-//	skip that fires instead, so a non-zero strict count there means casters
-//	dropped, not clipped); `forward` is the non-strict remainder, which keeps
-//	every pass on every path and is here only to answer the separate question
-//	of whether ordinary multi-pass shadow elements exist in the corpus at all.
-//	Both read zero for a corpus whose shadow elements are all single-pass, and
-//	a zero here is a measurement, not an absence of instrumentation.
-//	POPULATION: the STATIC caster walk only. The dynamic translucent drain
-//	(drain_smap_tsh) applies its own copy of the same one-pass bound and is
-//	deliberately NOT counted here, so these are not a per-kind total over
-//	everything the bound touches. Printed per frame on the matching
-//	'VK smap split:' line as 'static multipass'. `-dxdebug` only.
-u32 s_smap_strict_multipass[SMAP_SPLIT_COUNT] = {};
-u32 s_smap_forward_multipass[SMAP_SPLIT_COUNT] = {};
-//	Same pair for the sun cascades, dedicated rather than indexed for the
-//	reason g_sun_split_* below is: the cascade walk has no ESmapSplitKind.
-//	Summed over all cascades of the frame.
-u32 s_sun_strict_multipass = 0;
-u32 s_sun_forward_multipass = 0;
-
-//	SmapSplit, sun cascades: ONE QPC pair per cascade around the WHOLE admission walk (g_sun_split_loop_ticks) plus plain POD
-//	counters, instead of a ScopedStepTick constructed once PER VISUAL PER CASCADE (tens of thousands of visuals x 3 cascades =
-//	~170k raw CPU::QPC() calls/frame at ~20-25 ns each, several ms of pure measurement overhead, which also inflated smap_t's
-//	own span - render_scene_smap's wall clock, which feeds R5P_smap, this split's parent figure). gather/setup keep their
-//	one-QPC-pair-per-cascade shape (O(cascades), never O(visuals)). resolve/draw keep their own QPC pairs, but only from the
-//	point an item has already cleared sector + frustum - bounded by ADMITTED items per cascade (low hundreds), never by the
-//	TESTED count, so they stay inside the "couple of pairs per DRAWN caster" ceiling. Consequence: g_sun_split_loop_ticks
-//	DOUBLE-COUNTS whatever resolve/draw already measured (it wraps the whole iteration, their spans included) - the census block
-//	derives the admission-testing cost by SUBTRACTING resolve+draw from loop_ticks instead of adding a fourth timer, so the
-//	printed SUM never adds the same span twice (see 'VK smap split: sun', this file's census block). "gathered" has no sun
-//	equivalent: the sector walk builds a frustum MAP, not a bounded caster list - every Visuals[] entry is tested against it.
-u64 g_sun_split_gather_ticks = 0;
-u64 g_sun_split_loop_ticks = 0;
-u64 g_sun_split_resolve_ticks = 0;
-u64 g_sun_split_draw_ticks = 0;
-u64 g_sun_split_setup_ticks = 0;
-//	Summed per-cascade cull CPU time (R5CascadeWork::cpu_ticks): the work the
-//	cull does wherever it runs. With workers it overlaps the camera walk, so
-//	it is NOT part of the SUM below - it is what the join hides.
-u64 g_sun_split_cullcpu_ticks = 0;
-u32 g_sun_split_sectors_reached = 0;
-u32 g_sun_split_tested = 0;
-u32 g_sun_split_rejected_type = 0;
-u32 g_sun_split_rejected_no_sector = 0;
-u32 g_sun_split_rejected_unreached = 0;
-u32 g_sun_split_rejected_frustum = 0;
-//	SSA-discard reject counter for the sun cascade's own static leaf (below,
-//	render_scene_smap) - same shape as g_spot_smap_static_ssa_rejected/
-//	g_point_smap_static_ssa_rejected (this file), one per static-caster kind.
-u32 g_sun_split_rejected_ssa = 0;
-u32 g_sun_split_resolved = 0;
-u32 g_sun_split_drawn = 0;
-//	Attribution of the sun pass's REMAINDER (smap - gather - setup - loop,
-//	the 'remainder' column of 'VK smap split: sun'). The loop bucket wraps only
-//	the static replay, so everything below sits in that remainder:
-//	  dyn_query   g_SpatialSpace->q_frustum in render_smap_dynamic, per cascade
-//	  dyn_render  the renderable_Render loop that follows it (set_Object, the
-//	              game's own renderable code, the scope-leak fence)
-//	  tsh_drain   the translucent/strict-B2F m_smap_tsh sort + draw + clear
-//	  details     the grass/detail hw_Render arm, when it actually fires
-//	Two QPC pairs per cascade per bucket, none per object. dyn_casters is the
-//	spatial-query result size summed over cascades, dyn_calls the renderable_Render
-//	calls; s_sun_dyn_seen collects one pointer per call so the end of the pass can
-//	report how many cascades each distinct renderable was rendered into (x1/x2/x3
-//	- a renderable at x3 pays for its CalculateBones/draw setup three times).
-//	Window counters, printed and zeroed by CRender::Render's census block.
-//	`-dxdebug` only; none of it feeds any decision.
-u64 s_sun_dyn_query_ticks = 0;
-u64 s_sun_dyn_render_ticks = 0;
-u64 s_sun_tsh_drain_ticks = 0;
-u64 s_sun_details_ticks = 0;
-u32 s_sun_dyn_casters = 0;
-u32 s_sun_dyn_calls = 0;
-u32 s_sun_tsh_entries = 0;
-u32 s_sun_details_drawn = 0;
-u32 s_sun_dyn_mult[R5_SMAP_CASCADES + 1] = {};
-static xr_vector<IRenderable*> s_sun_dyn_seen;
-
-//	Per-spot fixed-cost split for render_spot_smap, window counters.
-//	  prep      build_spot_xform + ensure_spot_smap_size (before the scope opens)
-//	  static    render_smap_static_cached, whole call (its internal split is the
-//	            gather/cull/resolve/draw/setup columns of 'VK smap split: spot')
-//	  dyn       r5_render_smap_dynamic + drain_smap_tsh (same span the existing
-//	            draw column already contains)
-//	  detail    r5_render_spot_smap_detail
-//	  total     the whole render_spot_smap call; the scope-open span is the
-//	            existing g_smap_split_setup_ticks[SMAP_SPLIT_SPOT]
-//	`total` minus (prep + setup + static + dyn + detail) is the epilogue and any
-//	untimed gap. Per spot, fixed = prep + setup (+ epilogue), draw = static + dyn
-//	+ detail. `-dxdebug` only.
-u64 s_spot_prep_ticks = 0;
-u64 s_spot_static_ticks = 0;
-u64 s_spot_dyn_ticks = 0;
-u64 s_spot_detail_ticks = 0;
-u64 s_spot_total_ticks = 0;
-u32 s_spot_lights = 0;
-u32 s_spot_zero_draw = 0;
 
 //	The sun cascades' pure-CPU half (cull) split from their GPU half
 //	(replay), so the cull can run concurrently. Shared-state hazards and their handling:
@@ -1073,14 +659,12 @@ void CRender::sun_cull_begin()
 	m_sun_xforms_ready = false;
 	//	Same gates render_scene_smap opens with: nothing is spawned for a frame
 	//	that will record no cascade work.
-	if (!r__vkdebug_smap || !m_bSUN)
+	if (!m_bSUN)
 		return;
 	for (u32 c = 0; c < R5_SMAP_CASCADES; ++c)
 		if (!Target->rt_smap[c])
 			return; // render_scene_smap terminates on this, nothing to prepare
 	sun_prepare_xforms();
-	if (!r__vk_mt_smap_cull)
-		return;
 	for (u32 c = 0; c < R5_SMAP_CASCADES; ++c)
 	{
 		m_smap_tasks.run([this, c]() { sun_cascade_collect(c, m_sun_work[c]); });
@@ -1090,9 +674,6 @@ void CRender::sun_cull_begin()
 
 void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 {
-	//	Worker wall time feeds only the -dxdebug cull census (g_sun_split_cullcpu_ticks).
-	const bool dbg = RenderDebug::Enabled();
-	const u64 t0 = dbg ? CPU::QPC() : 0;
 	W.n = R5CascadeWork::Counters{};
 	W.draws.clear();
 	W.cand.clear();
@@ -1112,8 +693,6 @@ void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 	                xr_make_delegate(&visit_count, &VisitCount::on_sector), &W.trav, 0, nullptr, &W.frustums);
 
 	const u32 castable_total = u32(m_sun_castable.size());
-	//	Read once so the entries' geom and the comparator agree.
-	const bool mdi = 0 != r__vk_shadow_mdi;
 
 	//	Hierarchical walk: reached sector roots, per-node frustum with mask
 	//	propagation, no HOM. Ascending order so the admission loop below visits
@@ -1185,12 +764,10 @@ void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 		ShaderElement* E = V->shader->E[SE_R2_SHADOW]._get();
 		if (!E)
 		{
-			++W.n.no_element;
 			if (is_flora)
 				++W.n.flora_no_element;
 			continue;
 		}
-		++W.n.resolved;
 		if (is_flora)
 			++W.n.flora_admitted;
 
@@ -1202,18 +779,11 @@ void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 		//	draw would go out with stale state. A passless element yields a
 		//	zero bound.
 		const u32 passes = E->passes.empty() ? 0u : (E->flags.bStrictB2F ? 1u : u32(E->passes.size()));
-		if (RenderDebug::Enabled() && E->passes.size() > 1)
-		{
-			if (E->flags.bStrictB2F)
-				++W.n.strict_multipass;
-			else
-				++W.n.forward_multipass;
-		}
 		const float LOD = calcLOD(ssa, V->vis.sphere.R);
 		//	One entry per non-null pass (see R5SunDraw). geom only feeds the
-		//	r__vk_shadow_mdi comparator below; null for types the grouped replay
+		//	replay-order comparator below; null for types the grouped replay
 		//	never queues.
-		const SGeometry* geom = (mdi && (MT_NORMAL == V->Type || MT_PROGRESSIVE == V->Type)) ? r5_mdi_rm_geom(V)._get() : nullptr;
+		const SGeometry* geom = (MT_NORMAL == V->Type || MT_PROGRESSIVE == V->Type) ? r5_mdi_rm_geom(V)._get() : nullptr;
 		for (u32 iPass = 0; iPass < passes; ++iPass)
 		{
 			SPass* pass = E->passes[iPass]._get();
@@ -1223,35 +793,20 @@ void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 		}
 	}
 
-	//	Replay order, total in both modes so r__vk_mt_smap_cull 0 and 1 agree.
-	//	Default: by element, then visual index, then pass - the order the
-	//	per-element replay loop always drew in. r__vk_shadow_mdi: by (pass,
-	//	geometry) so each pair is one contiguous group; the shadow passes are
-	//	depth-only and order-independent (see R5MdiReplay).
-	if (mdi)
-		std::sort(W.draws.begin(), W.draws.end(),
-		          [](const R5SunDraw& a, const R5SunDraw& b)
-		          {
-			          if (a.pass != b.pass)
-				          return a.pass < b.pass;
-			          if (a.geom != b.geom)
-				          return a.geom < b.geom;
-			          if (a.vi != b.vi)
-				          return a.vi < b.vi;
-			          return a.iPass < b.iPass;
-		          });
-	else
-		std::sort(W.draws.begin(), W.draws.end(),
-		          [](const R5SunDraw& a, const R5SunDraw& b)
-		          {
-			          if (a.E != b.E)
-				          return a.E < b.E;
-			          if (a.vi != b.vi)
-				          return a.vi < b.vi;
-			          return a.iPass < b.iPass;
-		          });
-
-	W.cpu_ticks = dbg ? CPU::QPC() - t0 : 0;
+	//	Replay order, total so the inline cull and a worker produce the same
+	//	list: by (pass, geometry) so each pair is one contiguous group; the
+	//	shadow passes are depth-only and order-independent (see R5MdiReplay).
+	std::sort(W.draws.begin(), W.draws.end(),
+	          [](const R5SunDraw& a, const R5SunDraw& b)
+	          {
+		          if (a.pass != b.pass)
+			          return a.pass < b.pass;
+		          if (a.geom != b.geom)
+			          return a.geom < b.geom;
+		          if (a.vi != b.vi)
+			          return a.vi < b.vi;
+		          return a.iPass < b.iPass;
+	          });
 }
 //	Depth-only walk from the sun. rimp_select_sh_static already hands back
 //	SE_R2_SHADOW for any phase that is not PHASE_NORMAL, so the only thing this
@@ -1262,8 +817,7 @@ void CRender::render_scene_smap()
 	//	(sun_cull_begin). Always joined first, ahead of every early return, so a
 	//	worker never outlives the frame that spawned it. The wait (normally
 	//	zero: the culls overlap the camera walk) is charged to this pass.
-	//	The join wait is charged to this pass's phase-census slot only; nothing
-	//	but the -dxdebug census reads it.
+	//	The join wait is charged to this pass's phase-census slot only.
 	const u64 sun_join_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 	sun_cull_join();
 	const u64 sun_join_ticks = RenderDebug::Enabled() ? CPU::QPC() - sun_join_t0 : 0;
@@ -1273,10 +827,6 @@ void CRender::render_scene_smap()
 	//	holding undefined depth - and depth reading as 0 shadows every pixel in
 	//	the world. Same trap rt_Distort had.
 	m_smap_active_mask = 0;
-	//	Diagnostic skip so this pass's cost stays attributable. Default is on;
-	//	see the note in xrRender_console.cpp for why it exists.
-	if (!r__vkdebug_smap)
-		return;
 	//	R2_sun 0 (or any other reason IsSun() reads false this frame) must
 	//	record no cascade work. The mask reset above already leaves
 	//	m_smap_active_mask at 0, so nothing downstream reads a stale cascade -
@@ -1323,9 +873,6 @@ void CRender::render_scene_smap()
 
 	const u32 saved = phase;
 	phase = PHASE_SMAP;
-	//	This frame's per-renderable cascade multiplicity starts empty.
-	if (RenderDebug::Enabled())
-		s_sun_dyn_seen.clear();
 
 	//	R4's per-cascade portal walk (R_sun.cpp's `cascade.GMCascade.traverse(pOutdoorSector, cascade.cull_frustum, cascade.cull_COP,
 	//	cascade.cull_xform)`) seeds vBase with `cull_COP` - R_sun.cpp's `cull_COP.mad(Device.vCameraPosition, fuckingsun->direction,
@@ -1342,8 +889,6 @@ void CRender::render_scene_smap()
 		sun_prepare_xforms();
 	m_sun_xforms_ready = false;
 	const Fvector sun_cull_cop = m_sun_cull_cop;
-	if (RenderDebug::Enabled())
-		g_sun_split_gather_ticks += sun_join_ticks;
 
 	//	Near to far. Each cascade is its own square box and its own map, so the
 	//	near one spends all 2048 texels on 40 m instead of 160 - which is the
@@ -1351,12 +896,9 @@ void CRender::render_scene_smap()
 	//	everywhere, and that is what read as blocky.
 	for (u32 c = 0; c < R5_SMAP_CASCADES; ++c)
 	{
-		//	SmapSplit setup bucket: per-cascade depth-clear scope open (armed,
 		const u32 cascade_overflow_before = ConstantRingVK.overflows_total;
-		//	not necessarily consumed - see the comment two lines down) plus
-		//	the three xform uploads, mirroring render_point_smap's own
-		//	'scope' bucket (g_smap_face_scope_ticks) for the same span.
-		const u64 sun_setup_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
+		//	Per-cascade depth-clear scope open (armed, not necessarily
+		//	consumed - see the comment below) plus the three xform uploads.
 		Target->phase_smap_begin(c);
 		//	Open the scope NOW, not at the first draw: a cascade whose walks draw
 		//	nothing - routine for cascade 2 in heavy scenes, where no caster
@@ -1370,12 +912,6 @@ void CRender::render_scene_smap()
 		RCache.set_xform_world(Fidentity);
 		RCache.set_xform_view(Fidentity);
 		RCache.set_xform_project(m_sun_xform[c]);
-		if (RenderDebug::Enabled())
-		{
-			const u64 setup_dt = CPU::QPC() - sun_setup_t0;
-			g_sun_split_setup_ticks += setup_dt;
-			s_sun_probe.w.setup_t[c] += setup_dt;
-		}
 
 		//	(S1): per-cascade instrumentation base.
 		//	considered/frustum_culled/draws below are shared counters
@@ -1403,24 +939,13 @@ void CRender::render_scene_smap()
 		//	(different seed, different frustum), so each cascade carries its OWN
 		//	R5_SectorFrustums. Either a worker already produced W (spawned at
 		//	render_scene_static, joined at the top of this function) or it runs
-		//	inline right here (r__vk_mt_smap_cull 0) - the same function, so the
-		//	two modes produce identical caster lists.
+		//	inline right here - the same function, so the two modes produce
+		//	identical caster lists.
 		R5CascadeWork& W = m_sun_work[c];
 		if (!m_sun_cull_collected)
-		{
-			//	SmapSplit gather bucket. With the cull on workers this bucket is
-			//	only the render thread's wait at the join (the cull's own CPU
-			//	time is W.cpu_ticks, overlapped with the camera walk), so SUM
-			//	cannot exceed the parent pass; inline it is the whole cull.
-			const u64 sun_gather_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 			sun_cascade_collect(c, W);
-			if (RenderDebug::Enabled())
-				g_sun_split_gather_ticks += CPU::QPC() - sun_gather_t0;
-		}
 		const SectorTraverseStats& sun_walk_stats = W.trav;
 		const u32 sun_sectors_reached = W.sectors_visited_cb;
-		if (RenderDebug::Enabled())
-			g_sun_split_sectors_reached += sun_walk_stats.sectors_visited;
 
 		//	Serial reduction of everything the cull counted.
 		smap_considered += W.n.considered;
@@ -1437,19 +962,7 @@ void CRender::render_scene_smap()
 		flora_smap_rej_no_element += W.n.flora_no_element;
 		if (RenderDebug::Enabled())
 		{
-			g_sun_split_cullcpu_ticks += W.cpu_ticks;
 			R5_TraverseReport(pOutdoorSector, sun_cull_cop, 0, sun_walk_stats);
-			g_sun_split_tested += W.n.considered;
-			g_sun_split_rejected_no_sector += W.n.no_sector;
-			g_sun_split_rejected_unreached += W.n.unreached;
-			g_sun_split_rejected_frustum += W.n.frustum_culled;
-			g_sun_split_rejected_ssa += W.n.ssa_rejected;
-			g_sun_split_resolved += W.n.resolved;
-			s_sun_strict_multipass += W.n.strict_multipass;
-			s_sun_forward_multipass += W.n.forward_multipass;
-		}
-		if (RenderDebug::Enabled())
-		{
 			//	Throttle keyed per cascade: a single function-scope static shared
 			//	by the three cascade iterations of one frame would let cascade 0
 			//	(always first) consume the 10s window, so cascades 1 and 2 would
@@ -1464,71 +977,14 @@ void CRender::render_scene_smap()
 
 		//	Serial replay of the cascade's cull output: every RCache /
 		//	Vulkan call, the demand stamp and each V->Render stay
-		//	on the render thread, in the cascade's open scope. ONE QPC pair for
-		//	the whole replay (g_sun_split_loop_ticks) plus one per drawn item
-		//	for the draw bucket - bounded by ADMITTED items per cascade (low
-		//	hundreds), never by the castable count. loop_ticks still wraps the
-		//	draw ticks, so the census derives its `cull~` remainder by
-		//	subtracting them (see g_sun_split_loop_ticks' declaration); resolve
-		//	is part of the cull and reads 0 here.
-		const u64 sun_loop_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
-		//	Shadow-prep churn snapshot around this cascade's static
-		//	replay, the projected-texel scale (target texels per world unit:
-		//	target width / the cascade's ortho width, 2*m_smap_radius, which
-		//	build_sun_xform fitted) and the element-run cache for the
-		//	aref/opaque split. C0 is not histogrammed (the small-caster
-		//	probe is C1/C2).
-		R5SunPrepSnap probe_prep0 = {};
-		float probe_inv_texel = 0.f;
-		ShaderElement* probe_last_E = nullptr;
-		u32 probe_aref_mask = 0;
-		if (RenderDebug::Enabled())
-		{
-			probe_prep0 = r5_sun_prep_snap();
-			if (c > 0)
-				probe_inv_texel = float(Target->rt_smap[c]->dwWidth) / (2.f * m_smap_radius[c]);
-		}
-		//	This cascade's static replay is one pass for the MDI probe.
-		R5MdiRun probe_mdi(r5_mdi_probe().site[1], true);
-		//	Grouped submission when r__vk_shadow_mdi != 0 (see R5MdiReplay);
-		//	with it 0 replay.on is false and every draw takes the per-draw body.
-		R5MdiReplay replay(0, &g_sun_split_draw_ticks);
+		//	on the render thread, in the cascade's open scope.
+		//	Grouped submission (see R5MdiReplay).
+		R5MdiReplay replay;
 		//	W.draws holds one entry per (visual, pass), so every counter below
 		//	is still incremented once per logical draw.
 		for (const R5SunDraw& D : W.draws)
 		{
 			const bool is_flora = (MT_TREE_ST == D.V->Type || MT_TREE_PM == D.V->Type);
-			const u64 sun_draw_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
-			if (RenderDebug::Enabled())
-			{
-				//	Per VISUAL, not per draw: counted at the visual's first
-				//	drawable pass (a visual with no drawable pass has no entry
-				//	and is not counted here).
-				bool first_pass = true;
-				for (u32 ip = 0; ip < D.iPass; ++ip)
-				{
-					if (D.E->passes[ip] != nullptr)
-					{
-						first_pass = false;
-						break;
-					}
-				}
-				if (c > 0 && first_pass)
-				{
-					if (is_flora)
-						++s_sun_probe.w.flora[c];
-					else
-					{
-						const float r_px = D.V->vis.sphere.R * probe_inv_texel;
-						++s_sun_probe.w.texel[c][r_px < 1.f ? 0u : r_px < 2.f ? 1u : r_px < 4.f ? 2u : 3u];
-					}
-				}
-				if (D.E != probe_last_E)
-				{
-					probe_last_E = D.E;
-					probe_aref_mask = r5_sun_probe_aref_mask(D.E);
-				}
-			}
 			//	Static population census: FTreeVisual_ST/PM::Render
 			//	(shared FTreeVisual.cpp) increments s_flora, not
 			//	s_static, so a flora caster must not count toward the
@@ -1546,49 +1002,22 @@ void CRender::render_scene_smap()
 			//	exactly like the colour-pass static walk. Real ssa, no
 			//	HUD/forced flag. Stamped right before the draw is issued
 			//	(or queued).
-			bool queued = false;
-			if (replay.on)
-			{
-				r5_vk_demand_touch_pass(D.pass, D.ssa, r5_vk_demand_flags_for(D.V, D.E),
-				                        EVkDemandPath::SmapStatic);
-				queued = replay.queue(D.V, D.E, D.iPass, D.LOD);
-			}
-			if (!queued)
+			r5_vk_demand_touch_pass(D.pass, D.ssa, r5_vk_demand_flags_for(D.V, D.E),
+			                        EVkDemandPath::SmapStatic);
+			if (!replay.queue(D.V, D.E, D.iPass, D.LOD))
 			{
 				RCache.set_Element(D.E, D.iPass);
 				set_LOD(D.LOD);
-				if (!replay.on)
-					r5_vk_demand_touch_pass(D.pass, D.ssa, r5_vk_demand_flags_for(D.V, D.E),
-					                        EVkDemandPath::SmapStatic);
 				D.V->Render(D.LOD);
 			}
 			//	Mask publish moves to this cascade's tail (below the
 			//	detail draw) now that a bit must reflect the WHOLE
 			//	cascade's completion, not merely that ONE draw landed.
 			++smap_draws;
-			if (RenderDebug::Enabled())
-			{
-				++g_sun_split_drawn;
-				if (D.iPass < 32 && ((probe_aref_mask >> D.iPass) & 1u))
-					++s_sun_probe.w.aref[c];
-				else
-					++s_sun_probe.w.opq[c];
-				probe_mdi.note(D.V, D.pass);
-			}
-			if (RenderDebug::Enabled())
-				g_sun_split_draw_ticks += CPU::QPC() - sun_draw_t0;
 		}
 		//	Submit the open group before anything else touches RCache (the
 		//	dynamic walk below, the next cascade's xforms/scope).
 		replay.finish();
-		if (RenderDebug::Enabled())
-		{
-			const u64 loop_dt = CPU::QPC() - sun_loop_t0;
-			g_sun_split_loop_ticks += loop_dt;
-			s_sun_probe.w.static_t[c] += loop_dt;
-			r5_sun_prep_accum(probe_prep0);
-			probe_mdi.finish();
-		}
 		if (RenderDebug::Enabled() && (smap_no_sector || smap_sector_unreached))
 		{
 			//	Keyed per cascade like s_sun_sector_next above, so the companion
@@ -1614,13 +1043,7 @@ void CRender::render_scene_smap()
 		//	Armed only for this call - see r5.h's m_smap_tsh_collect
 		//	declaration comment for why spot/point smap must not inherit it.
 		m_smap_tsh_collect = true;
-		//	render_smap_dynamic already times its query and its
-		//	renderable_Render loop into these two accumulators (RenderDebug::Enabled()
-		//	only); the cascade's dynamic cost is their delta across the call.
-		const u64 probe_dyn_ticks0 = RenderDebug::Enabled() ? s_sun_dyn_query_ticks + s_sun_dyn_render_ticks : 0;
 		render_smap_dynamic(c, smap_dyn_considered);
-		if (RenderDebug::Enabled())
-			s_sun_probe.w.dyn_t[c] += s_sun_dyn_query_ticks + s_sun_dyn_render_ticks - probe_dyn_ticks0;
 		m_smap_tsh_collect = false;
 
 		//	Translucent/strict-B2F dynamic sun casters, drained here - R4's slot exactly: R_sun.cpp sets `transluent = TRUE`, calls
@@ -1637,7 +1060,6 @@ void CRender::render_scene_smap()
 		//	nullptr, checked below) collects but never draws, and gating on mere non-emptiness would false-positive the grass draw for a
 		//	cascade with nothing visible. The two draws land in the same depth target and are order-independent for correctness.
 		const u32 tsh_before = smap_tsh_draws;
-		const u64 sun_tsh_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 		if (!m_smap_tsh.empty())
 		{
 			std::sort(m_smap_tsh.begin(), m_smap_tsh.end(),
@@ -1679,13 +1101,6 @@ void CRender::render_scene_smap()
 				}
 			}
 		}
-		if (RenderDebug::Enabled())
-		{
-			const u64 tsh_dt = CPU::QPC() - sun_tsh_t0;
-			s_sun_tsh_entries += u32(m_smap_tsh.size());
-			s_sun_tsh_drain_ticks += tsh_dt;
-			s_sun_probe.w.tsh_t[c] += tsh_dt;
-		}
 		m_smap_tsh.clear();
 
 		//	Grass/detail sun-cascade shadows. R4 reference: R_sun.cpp sets fade_distance = dm_fade*dm_fade*ps_ssfx_grass_shadows.y (the
@@ -1719,19 +1134,11 @@ void CRender::render_scene_smap()
 		    psDeviceFlags.is(rsDetails) && psDeviceFlags2.test(rsGrassShadow) &&
 		    c <= ps_ssfx_grass_shadows.x)
 		{
-			const u64 sun_details_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 			const float saved_fade = Details->fade_distance;
 			Details->fade_distance = dm_fade * dm_fade * ps_ssfx_grass_shadows.y;
 			Details->hw_Render(nullptr);
 			Details->fade_distance = saved_fade;
 			++smap_detail_cascades;
-			if (RenderDebug::Enabled())
-			{
-				const u64 details_dt = CPU::QPC() - sun_details_t0;
-				s_sun_details_ticks += details_dt;
-				++s_sun_details_drawn;
-				s_sun_probe.w.det_t[c] += details_dt;
-			}
 		}
 
 		//	Every sun caster stage above uses the ring's real primary/spill path.
@@ -1742,15 +1149,6 @@ void CRender::render_scene_smap()
 			                          c));
 		if (cascade_has_casters)
 			m_smap_active_mask |= (1 << c);
-		//	This cascade's draw counts, the same deltas the throttled
-		//	'VK smap cascade' line below prints.
-		if (RenderDebug::Enabled())
-		{
-			s_sun_probe.w.st_n[c] += smap_draws - cascade_draws_before;
-			s_sun_probe.w.dy_n[c] += m_smap_dyn_draws - before;
-			s_sun_probe.w.tsh_n[c] += smap_tsh_draws - tsh_before;
-			s_sun_probe.w.det_ran[c] += (smap_detail_cascades != detail_before) ? 1u : 0u;
-		}
 		//	The per-cascade line itself - -dxdebug only, throttled like every other
 		//	diagnostic here, no behavioural change. Doubles as the
 		//	operator's shadow-lag instrument: `centre delta` is
@@ -1780,27 +1178,6 @@ void CRender::render_scene_smap()
 			    m_smap_center_delta[c]);
 		}
 	}
-
-	//	Fold this frame's per-renderable cascade multiplicity into the
-	//	window histogram. s_sun_dyn_seen holds one pointer per renderable_Render
-	//	call across all cascades; after the sort, a run of N equal pointers is one
-	//	renderable rendered into N cascades.
-	if (RenderDebug::Enabled() && !s_sun_dyn_seen.empty())
-	{
-		std::sort(s_sun_dyn_seen.begin(), s_sun_dyn_seen.end());
-		for (size_t i = 0, n = s_sun_dyn_seen.size(); i < n;)
-		{
-			size_t j = i + 1;
-			while (j < n && s_sun_dyn_seen[j] == s_sun_dyn_seen[i])
-				++j;
-			const size_t run = j - i;
-			++s_sun_dyn_mult[run < R5_SMAP_CASCADES ? run : R5_SMAP_CASCADES];
-			i = j;
-		}
-		s_sun_dyn_seen.clear();
-	}
-	if (RenderDebug::Enabled())
-		++s_sun_probe.w.frames;
 
 	//	Restore the scene xforms before returning - the same epilogue
 	//	render_rain_smap carries, and NOT optional. Several passes after this one
@@ -1906,17 +1283,9 @@ void CRender::render_smap_dynamic(u32 cascade, u32& considered)
 	//	always empty on entry - every return past this point clears it
 	//	before returning, so only capacity, never a reference, survives
 	//	across calls.
-	const u64 dyn_query_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 	g_SpatialSpace->q_frustum(m_smap_dyn_casters, ISpatial_DB::O_ORDERED,
 	                          STYPE_RENDERABLE | STYPE_RENDERABLESHADOW,
 	                          m_sun_frustum[cascade]);
-	//	Query cost vs the renderable_Render loop below.
-	const u64 dyn_render_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
-	if (RenderDebug::Enabled())
-	{
-		s_sun_dyn_query_ticks += dyn_render_t0 - dyn_query_t0;
-		s_sun_dyn_casters += u32(m_smap_dyn_casters.size());
-	}
 
 	for (ISpatialShared& s : m_smap_dyn_casters)
 	{
@@ -1924,11 +1293,6 @@ void CRender::render_smap_dynamic(u32 cascade, u32& considered)
 		IRenderable* r = s->dcast_Renderable();
 		if (!r)
 			continue;
-		if (RenderDebug::Enabled())
-		{
-			++s_sun_dyn_calls;
-			s_sun_dyn_seen.push_back(r);
-		}
 
 		//	Scope-integrity fence. Game code runs inside renderable_Render, and a
 		//	renderable that switches the render scope mid-cascade would send
@@ -1957,8 +1321,6 @@ void CRender::render_smap_dynamic(u32 cascade, u32& considered)
 		}
 	}
 
-	if (RenderDebug::Enabled())
-		s_sun_dyn_render_ticks += CPU::QPC() - dyn_render_t0;
 	//	The spatial share-count is the only lock holding these alive; same
 	//	release render_scene_dynamic does.
 	m_smap_dyn_casters.clear();
@@ -1974,8 +1336,6 @@ void CRender::render_rain_smap()
 {
 	m_rain_smap_active = FALSE;
 	if (!Target->rt_rain_smap)
-		return;
-	if (r__vkdebug_rainpasses < 1)
 		return;
 	if (!ps_r2_ls_flags.test(R3FLAG_DYN_WET_SURF))
 		return;
@@ -2022,16 +1382,10 @@ void CRender::render_rain_smap()
 
 	const u32 saved = phase;
 	phase = PHASE_SMAP;
-	//	SmapSplit setup bucket: scope open + the three xform uploads, same
-	//	span render_spot_smap/render_point_smap charge to their own setup
-	//	bucket for the identical reason.
-	const u64 rain_setup_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 	Target->phase_rain_smap_begin();
 	RCache.set_xform_world(Fidentity);
 	RCache.set_xform_view(Fidentity);
 	RCache.set_xform_project(m_rain_xform);
-	if (RenderDebug::Enabled())
-		g_smap_split_setup_ticks[SMAP_SPLIT_RAIN] += CPU::QPC() - rain_setup_t0;
 
 	//	Relative budget: this runs mid-frame with the ring already loaded, so
 	//	an absolute threshold like the sun walk's would never admit a draw.
@@ -2045,19 +1399,11 @@ void CRender::render_rain_smap()
 	//	ortho box/combine built above - no projection/fit/bias constant touched. Falls back to the Visuals[] walk when pOutdoorSector
 	//	is null (no level loaded), gather_sector_casters' own documented contract.
 	static xr_vector<dxRender_Visual*> rain_casters;
-	//	SmapSplit gather bucket - see gather_sector_casters' own declaration
-	//	comment (r5.h) for the sector-scoped candidate set this builds.
-	const u64 rain_gather_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
+	//	See gather_sector_casters' own declaration comment (r5.h) for the
+	//	sector-scoped candidate set this builds.
 	SectorTraverseStats rain_gather_stats{};
 	const bool gathered =
 	    gather_sector_casters(pOutdoorSector, F, eye, m_rain_xform, rain_casters, &rain_gather_stats);
-	//	Count lives in render_smap_static itself (casters.size(), the exact list
-	//	this walk receives below) - not duplicated here.
-	if (RenderDebug::Enabled())
-	{
-		g_smap_split_gather_ticks[SMAP_SPLIT_RAIN] += CPU::QPC() - rain_gather_t0;
-		g_smap_split_sectors_reached[SMAP_SPLIT_RAIN] += rain_gather_stats.sectors_visited;
-	}
 
 	//	render_smap_static is the exact cull/resolve/draw body (type/shader/noshadow skip, frustum test, budget break, then
 	//	resolve+draw), reused here rather than forking a second copy for one caller. out_cache is required non-null but unused past
@@ -2304,8 +1650,6 @@ u32 r5_compute_smap_size(CLight_R5* L, const Fvector& sphere_P, float sphere_R,
 	if (L->get_hud_mode())
 	{
 		const u32 held = L->m_smap_size[slot];
-		if (RenderDebug::Enabled())
-			g_smap_size_prev_dbg = held;
 		return held ? held : SMAP_adapt_max;
 	}
 
@@ -2333,8 +1677,6 @@ u32 r5_compute_smap_size(CLight_R5* L, const Fvector& sphere_P, float sphere_R,
 	//	(see the field's own r5.h comment) without needing a separate
 	//	initialised flag.
 	const u32 cached = L->m_smap_size[slot];
-	if (RenderDebug::Enabled())
-		g_smap_size_prev_dbg = cached;
 	const int epsilon = iCeil(float(size) * 0.01f);
 	const int diff = _abs(int(size) - int(cached));
 	const u32 final_size = (cached != 0 && diff < epsilon) ? cached : size;
@@ -2395,42 +1737,11 @@ u32 g_point_smap_static_ssa_rejected = 0;
 //	face overwrites it.
 bool g_point_smap_detail_ran = false;
 
-//	Frozen-replay cost split, accumulated across every light and face in a
-//	frame and drained once a second by CRender::Render's own census block (this
-//	file) - see the probe's own comment in render_smap_static_cached for the
-//	two refuted hypotheses this exists to settle. `-dxdebug` only.
-u64 g_smap_replay_setelem_ticks = 0;
-u64 g_smap_replay_render_ticks = 0;
-u32 g_smap_replay_elem_switches = 0;
-u32 g_smap_replay_draws = 0;
-//	Settle-window branch census for the static-caster cache, incremented in
-//	render_smap_static_cached and split by CLight_R5::get_hud_mode(): a HUD
-//	light's world basis is rebuilt inside the accumulation bracket every frame
-//	while a world light's is not, so the two populations settle differently and
-//	one pooled ratio hides which is paying for the walk. Index 0 is a world
-//	light, index 1 a HUD light.
-//	DENOMINATOR for all three, identically: ONE render_smap_static_cached call,
-//	i.e. one (light, slot) walk - a spot light contributes one per frame, a
-//	point light one per face, so fresh+frozen is the walk total and the three
-//	are directly comparable without rescaling.
-//	`reset` is a SUBSET of `fresh`, not a fourth branch: the slot's settle
-//	counter read zero while that slot's cache still held entries from an
-//	earlier walk, so the frozen list is being discarded. It counts BOTH a real
-//	invalidation (an eps-gated setter, a sector-generation change, the
-//	device-reset flag, or the HUD basis move) AND a walk that keeps retrying
-//	because the constant ring truncated it, since a truncated walk also leaves
-//	the counter at zero with a prefix cache. It deliberately does not attribute
-//	which - g_r5_hud_basis_resets below is the only cause-attributed reset
-//	count, and comparing the two is the point.
-u32 s_static_cache_fresh[2] = {};
-u32 s_static_cache_frozen[2] = {};
-u32 s_static_cache_reset[2] = {};
 //	The one cause-attributed reset count, incremented inside
 //	CLight_R5::hud_to_world_apply (r5.h) at the basis-move branch itself, so it
 //	answers "how often did the >EPS gate fire" and nothing else.
 //	DENOMINATOR: g_r5_hud_basis_applies, HUD-light apply brackets per frame -
-//	one per HUD light per frame, NOT light-slot walks. Never fold these two
-//	into the walk-site group above; the populations differ.
+//	one per HUD light per frame.
 u32 g_r5_hud_basis_resets = 0;
 u32 g_r5_hud_basis_applies = 0;
 //	Per-cause m_static_caster_frames reset counters - see r5.h's
@@ -2443,82 +1754,6 @@ u32 g_r5_br_reset_cone = 0;
 u32 g_r5_br_reset_range = 0;
 u32 g_r5_br_reset_spot_activate = 0;
 u32 g_r5_br_reset_point_shadow = 0;
-//	Per-FACE step split for render_point_smap. The replay probe above accounted
-//	for only ~1 ms of a 34 ms smapP, so the remaining ~2.1 ms per face pass has
-//	to be one of these four steps.
-u64 g_smap_face_size_ticks = 0;
-u64 g_smap_face_scope_ticks = 0;
-u64 g_smap_face_static_ticks = 0;
-u64 g_smap_face_dynamic_ticks = 0;
-u64 g_smap_face_detail_ticks = 0;
-u32 g_smap_face_passes = 0;
-
-//	Per-face camera-cull census. Written by CRenderTarget::phase_accumulate's
-//	six-face loop (extern there), printed and zeroed by CRender::Render's census
-//	block as 'VK point smap: X/Y faces camera-culled'. `tested` = faces of a
-//	cull-eligible light (shadowed point light, not volumetric, not HUD) whose wedge
-//	was tested; `hits` = of those, how many the test rejected - counted whether or
-//	not r__vk_point_face_cull applies it, so a cvar-0 capture reads the would-cull
-//	rate. `lights_all` = eligible lights with all six faces rejected. `failed` =
-//	faces whose render_point_smap call returned rendered == FALSE (distinct from a
-//	culled face, which is never submitted). `exempt` = shadowed point lights
-//	kept unculled because they are volumetric or HUD. `-dxdebug` only.
-u32 g_point_face_cull_tested = 0;
-u32 g_point_face_cull_hits = 0;
-u32 g_point_light_cull_tested = 0;
-u32 g_point_light_cull_all = 0;
-u32 g_point_face_failed = 0;
-u32 g_point_light_cull_exempt = 0;
-//	Occlusion census, -dxdebug only (every increment is gated on
-//	RenderDebug::Enabled() at the site), printed and zeroed once per window next to the per-face camera-cull
-//	line above as 'VK light occq:'. Written by CRenderTarget::phase_occq (eligible,
-//	queried, exempt, pop-in resets), CRender::occq_apply_harvest (res_*) and
-//	CRenderTarget::phase_accumulate (shadowed_rendered, would_hide).
-//	  faces_eligible   faces phase_occq would have queried had no schedule or
-//	                   camera-inside rule intervened: an active shadowed
-//	                   point/spot light that survived EVERY cheap reject
-//	                   phase_accumulate applies (LOD, sector, fog, behind-Z,
-//	                   off-screen scissor, camera cull) and is not exempt.
-//	  faces_queried    of those, faces that got a hull draw + query this frame.
-//	  faces_exempt     faces of otherwise-eligible lights skipped as exempt
-//	                   (volumetric, player torch, HUD, !get_occq_mode()). Reported
-//	                   because r5.h's set_volumetric forces every light volumetric
-//	                   when ps_ssfx_volumetric.x > 0, which empties the eligible set.
-//	  res_*            harvested results applied to a live entry; res_stale =
-//	                   results (or whole entries when nothing was harvested) that
-//	                   could not be applied: light freed, generation changed, epoch
-//	                   changed.
-//	  shadowed_rendered  R: shadowed faces phase_accumulate actually rendered a
-//	                   shadow map for (one per rendered spot, one per rendered
-//	                   point face) - EVERY such face, exempt lights included.
-//	  would_hide       W: of those R faces, how many have a stored verdict of
-//	                   NOT visible per CRender::light_occq_state_visible (the raw
-//	                   verdict, mode-independent) at the moment they were rendered
-//	                   (state from harvests up to this frame's Begin). W/R is the
-//	                   gating decision number: the fraction of faces rendered after
-//	                   every other cull that a gate would have skipped. Meaningful in
-//	                   mode 2; in mode 1 the gated faces are no longer rendered, so
-//	                   R and W shrink to the exempt lights' faces.
-//	  pop_resets       stale-hidden faces reset to visible (R5_OCCQ_STALE_FRAMES).
-//	  gated_faces      mode 1 only (0 in mode 2): faces phase_accumulate
-//	                   skipped on the gate (a spot counts as one face).
-//	                   smap_static_prefetch is not counted: it only declines
-//	                   worker jobs. Window total, printed per frame.
-//	  gated_lights     mode 1 only: whole lights the gate removed from the frame -
-//	                   a hidden spot, or a point light every one of whose six faces
-//	                   was camera-culled or gated with at least one gated.
-u32 g_occq_gated_faces = 0;
-u32 g_occq_gated_lights = 0;
-u32 g_occq_faces_eligible = 0;
-u32 g_occq_faces_queried = 0;
-u32 g_occq_faces_exempt = 0;
-u32 g_occq_res_visible = 0;
-u32 g_occq_res_hidden = 0;
-u32 g_occq_res_invalid = 0;
-u32 g_occq_res_stale = 0;
-u32 g_occq_shadowed_rendered = 0;
-u32 g_occq_would_hide = 0;
-u32 g_occq_pop_resets = 0;
 
 //	Pending table and harvest. Contract: r5.h (CRender::m_occq_pending),
 //	primitives: vkHW.h (VK_HW::Occq*). Render thread only.
@@ -2613,11 +1848,7 @@ void CRender::occq_apply_harvest()
 		//	dereferenced once non-null - ~CLight_R5 nulls every entry naming it.
 		if (i >= n || !L || p.epoch != epoch || p.face >= R5_OCCQ_FACE_SLOTS ||
 		    p.light_gen != L->occq_generation())
-		{
-			if (RenderDebug::Enabled())
-				++g_occq_res_stale;
 			continue;
-		}
 		CLight_R5::OccqFace& f = L->occq_face(p.face);
 		switch (res[i])
 		{
@@ -2633,8 +1864,6 @@ void CRender::occq_apply_harvest()
 			f.last_result_frame = frame;
 			f.frame2test = frame + ::Random.randI(10, 20); // R4 delay_large_min/max
 			++applied_visible;
-			if (RenderDebug::Enabled())
-				++g_occq_res_visible;
 			break;
 		case EOccqResult::Hidden:
 			if (f.inv_streak < 255)
@@ -2644,12 +1873,8 @@ void CRender::occq_apply_harvest()
 			f.last_result_frame = frame;
 			f.frame2test = frame + 1; // R4: a hidden light is re-tested next frame
 			++applied_hidden;
-			if (RenderDebug::Enabled())
-				++g_occq_res_hidden;
 			break;
 		default: // Invalid: no usable answer, state untouched
-			if (RenderDebug::Enabled())
-				++g_occq_res_invalid;
 			break;
 		}
 	}
@@ -2771,7 +1996,7 @@ void CRender::occq_log_harvest(u32 slot, const EOccqResult* res, const u64* raw,
 	u32 hist[8] = {};
 	u32 d_lights = 0, d_raw = 0, d_wvp = 0, d_off = 0;
 	u32 same_off_diff_wvp = 0, same_wvp_diff_light = 0, same_light_same_raw = 0;
-	u32 shadow_bad = 0, ring_read = 0, ring_bad = 0, push_elided = 0, stale = 0, with_diag = 0;
+	u32 shadow_bad = 0, ring_read = 0, ring_bad = 0, stale = 0, with_diag = 0;
 	u64 mode_raw = 0;
 	u32 mode_n = 0;
 	for (u32 a = 0; a < nv; ++a)
@@ -2834,18 +2059,17 @@ void CRender::occq_log_harvest(u32 slot, const EOccqResult* res, const u64* raw,
 		shadow_bad += (d.flags & OCCQ_D_SHADOW_BAD) ? 1u : 0u;
 		ring_read += (d.flags & OCCQ_D_RING_READ) ? 1u : 0u;
 		ring_bad += (d.flags & OCCQ_D_RING_BAD) ? 1u : 0u;
-		push_elided += (d.flags & OCCQ_D_PUSH_ELIDED) ? 1u : 0u;
 		stale += (d.flags & OCCQ_D_STALE_FRAME) ? 1u : 0u;
 	}
 	VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
 	    "VK occq stats: %u results, %u with issue data | distinct lights %u raw %u wvp %u ring_off %u | most "
 	    "common raw %llu x%u | raw histogram 0:%u 1:%u 2-4:%u 5-16:%u 17-256:%u 257-4096:%u 4097-65536:%u "
 	    ">65536:%u | same ring_off but different wvp (H2-GPU) %u, same wvp across different lights (H2-CPU) %u, "
-	    "one light's faces with the same raw (H5) %u | shadow!=wvp %u, ring reads %u (ring!=shadow %u), push "
-	    "elided %u, stale ring frame %u",
+	    "one light's faces with the same raw (H5) %u | shadow!=wvp %u, ring reads %u (ring!=shadow %u), "
+	    "stale ring frame %u",
 	    nv, with_diag, d_lights, d_raw, d_wvp, d_off, ull(mode_raw), mode_n, hist[0], hist[1], hist[2], hist[3],
 	    hist[4], hist[5], hist[6], hist[7], same_off_diff_wvp, same_wvp_diff_light, same_light_same_raw,
-	    shadow_bad, ring_read, ring_bad, push_elided, stale);
+	    shadow_bad, ring_read, ring_bad, stale);
 
 	if (!flip)
 		return;
@@ -3072,63 +2296,19 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
                                   u32* out_ssa_rejected, ESmapSplitKind kind, bool* out_forward_seen)
 {
 	out_cache->clear();
-	//	Flora-specific local tally, fed into r5_flora_smap_census_add (r5_scene.cpp,
-	//	ahead of render_scene_static) at every return below - this function has
-	//	no per-call report of its own (see that aggregator's own comment for
-	//	why: too many calls/frame for a per-call print).
-	u32 flora_considered = 0, flora_admitted = 0, flora_rej_type_filter = 0, flora_rej_frustum = 0,
-	    flora_rej_ssa = 0, flora_rej_no_element = 0, flora_rej_starved = 0;
-	//	SmapSplit: `kind` picks which per-kind bucket this walk's cull/
-	//	resolve/draw ticks land in - SMAP_SPLIT_COUNT (no current caller) sinks
-	//	into a call-local dummy instead of indexing the array out of bounds.
-	//	`considered` param already counts every candidate visited (pre-
-	//	existing); g_smap_split_gathered below is `casters.size()` - the
-	//	candidate list BEFORE this walk's own cull, same distinction 'VK rain
-	//	smap:' already draws between "candidates" and "considered".
-	u64 split_dummy_ticks = 0;
-	u32 split_dummy_count = 0;
-	u64* cull_accum = (kind < SMAP_SPLIT_COUNT) ? &g_smap_split_cull_ticks[kind] : &split_dummy_ticks;
-	u64* resolve_accum = (kind < SMAP_SPLIT_COUNT) ? &g_smap_split_resolve_ticks[kind] : &split_dummy_ticks;
-	u64* draw_accum = (kind < SMAP_SPLIT_COUNT) ? &g_smap_split_draw_ticks[kind] : &split_dummy_ticks;
-	u32* drawn_count = (kind < SMAP_SPLIT_COUNT) ? &g_smap_split_drawn[kind] : &split_dummy_count;
-	if (RenderDebug::Enabled() && kind < SMAP_SPLIT_COUNT)
-		g_smap_split_gathered[kind] += u32(casters.size());
-	//	Rain site (-dxdebug only, measures, never changes submission):
-	//	one pass per call, finished by the destructor on every return below.
-	const bool probe_rain = RenderDebug::Enabled() && SMAP_SPLIT_RAIN == kind;
-	R5MdiRun probe_mdi(r5_mdi_probe().site[3], true, probe_rain);
 	for (dxRender_Visual* V : casters)
 	{
 		++considered;
-		//	SmapSplit cull bucket (through resolve/draw below via Switch()) - see
-		//	ScopedStepTick's own comment (r5.h) for why one guard covers every
-		//	`continue`/`return` in this iteration untouched.
-		ScopedStepTick step(cull_accum);
-		//	Computed before either filter below so flora_considered counts
-		//	every flora candidate THIS function actually receives, not just
-		//	the survivors - gather_sector_casters (the caller) already did
-		//	sector-owner/sector-reached filtering before building `casters`,
-		//	so this function's own admission surface is exactly the two
-		//	`continue`s below (type/shader/shadow-flag, then frustum) plus
-		//	the ssa-discard/budget/element gates further down; nothing here
-		//	duplicates a sector-level rejection because this function never
-		//	sees one.
-		const bool is_flora = (V && (MT_TREE_ST == V->Type || MT_TREE_PM == V->Type));
-		if (is_flora)
-			++flora_considered;
+		//	This function's own admission surface is the two `continue`s
+		//	below (type/shader/shadow-flag, then frustum) plus the
+		//	ssa-discard/budget/element gates further down; nothing here
+		//	duplicates a sector-level rejection because gather_sector_casters
+		//	(the caller) already did that filtering before building `casters`.
 		if (!V || MT_HIERRARHY == V->Type || MT_LOD == V->Type || !V->shader ||
 		    V->flags.test(IRenderVisualFlags::eNoShadow))
-		{
-			if (is_flora)
-				++flora_rej_type_filter;
 			continue;
-		}
 		if (!F.testSphere_dirty(V->vis.sphere.P, V->vis.sphere.R))
-		{
-			if (is_flora)
-				++flora_rej_frustum;
 			continue;
-		}
 
 		const float distSQ = Device.vCameraPosition.distance_to_sqr(V->vis.sphere.P) + EPS;
 
@@ -3162,8 +2342,6 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
 				{
 					if (out_ssa_rejected)
 						++*out_ssa_rejected;
-				if (is_flora)
-					++flora_rej_ssa;
 					continue;
 				}
 			}
@@ -3172,26 +2350,12 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
 		if (ConstantRingVK.cursor >= budget)
 		{
 			ConstantRingVK.NoteBudgetDrop(budget_pass, budget, ConstantRingVK.cursor);
-			if (RenderDebug::Enabled() && kind < SMAP_SPLIT_COUNT)
-				++g_smap_split_budget_breaks[kind];
-			if (is_flora)
-				++flora_rej_starved;
-			r5_flora_smap_census_add(flora_considered, flora_admitted, flora_rej_type_filter,
-			                          flora_rej_frustum, flora_rej_ssa, flora_rej_no_element,
-			                          flora_rej_starved);
 			return false;
 		}
 
-		step.Switch(resolve_accum);
 		ShaderElement* E = rimp_select_sh_static(V, distSQ);
 		if (!E)
-		{
-			if (is_flora)
-				++flora_rej_no_element;
 			continue;
-		}
-		if (is_flora)
-			++flora_admitted;
 		//	R4 bForward_Shadows half 1/2 (lights_render.cpp): a static leaf
 		//	whose resolved element carries a forward-priority or strict-
 		//	sorted flag is what r_dsgraph_insert_static routes into R4's
@@ -3201,7 +2365,6 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
 		//	what THIS walk submits - see the per-caller pass contract below.
 		if (out_forward_seen && (E->flags.iPriority / 2 != 0 || E->flags.bStrictB2F))
 			*out_forward_seen = true;
-		step.Switch(draw_accum);
 		//	Pass contract for a static leaf, which differs between this walk's call paths - render_spot_smap and render_point_smap
 		//	through render_smap_static_cached, and render_rain_smap directly. r_dsgraph_insert_static (r__dsgraph_build.cpp) resolves the
 		//	leaf's element and routes on two properties: shader_priority (iPriority / 2) both gates admission, through
@@ -3231,16 +2394,6 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
 		//	strict shadow element declaring several passes would reach it; whether the mounted corpus contains one is unaudited.
 		if (E->passes.empty())
 			continue;
-		//	Multi-pass census before the rain skip on purpose: for rain the
-		//	strict bucket is what the skip DROPS, and a count taken after it
-		//	would always read zero.
-		if (RenderDebug::Enabled() && kind < SMAP_SPLIT_COUNT && E->passes.size() > 1)
-		{
-			if (E->flags.bStrictB2F)
-				++s_smap_strict_multipass[kind];
-			else
-				++s_smap_forward_multipass[kind];
-		}
 		if (SMAP_SPLIT_RAIN == kind && (E->flags.bStrictB2F || E->flags.iPriority / 2 != 0))
 			continue;
 		const u32 static_passes = E->flags.bStrictB2F ? 1u : E->passes.size();
@@ -3257,26 +2410,19 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
 				//	sun-cascade static caster loop. Stamped right before
 				//	Render() below.
 				r5_vk_demand_touch_pass(E->passes[iPass]._get(), ssa, r5_vk_demand_flags_for(V, E), EVkDemandPath::SmapStatic);
-				if (probe_rain)
-					probe_mdi.note(V, E->passes[iPass]._get());
 				V->Render(LOD);
 				out_cache->push_back({V, E, iPass, LOD, ssa});
 			}
 			++draws;
-			if (RenderDebug::Enabled())
-				++*drawn_count;
 		}
 	}
-	r5_flora_smap_census_add(flora_considered, flora_admitted, flora_rej_type_filter, flora_rej_frustum,
-	                          flora_rej_ssa, flora_rej_no_element, flora_rej_starved);
 	return true;
 }
 
 //	The pure-CPU cull half of render_smap_static for the local lights'
 //	unbounded-budget fresh walk (no ConstantRingVK budget check - the cached
 //	wrapper passes VkDeviceSize(-1), which can never trip), producing in `J`
-//	exactly what that loop would have drawn, plus the counters it would have
-//	accumulated. No RCache / Vulkan call, no globals written, `phase` never
+//	exactly what that loop would have drawn, plus its counts. No RCache / Vulkan call, no globals written, `phase` never
 //	read (the shadow element is taken directly), frustum tests on a
 //	stack copy of the sphere centre - so it runs on a worker or
 //	inline unchanged. KEEP IN STEP with render_smap_static's per-visual
@@ -3286,32 +2432,17 @@ void CRender::smap_static_collect(const xr_vector<dxRender_Visual*>& casters, co
                                   bool apply_ssa_discard, R5LightWalkJob& J) const
 {
 	J.items.clear();
-	J.gathered = u32(casters.size());
 	J.considered = J.ssa_rejected = 0;
 	J.forward_seen = false;
-	J.strict_multipass = J.forward_multipass = 0;
-	J.flora_considered = J.flora_admitted = J.flora_rej_type_filter = J.flora_rej_frustum = 0;
-	J.flora_rej_ssa = J.flora_rej_no_element = 0;
 	for (dxRender_Visual* V : casters)
 	{
 		++J.considered;
-		const bool is_flora = (V && (MT_TREE_ST == V->Type || MT_TREE_PM == V->Type));
-		if (is_flora)
-			++J.flora_considered;
 		if (!V || MT_HIERRARHY == V->Type || MT_LOD == V->Type || !V->shader ||
 		    V->flags.test(IRenderVisualFlags::eNoShadow))
-		{
-			if (is_flora)
-				++J.flora_rej_type_filter;
 			continue;
-		}
 		Fvector centre = V->vis.sphere.P;
 		if (!F.testSphere_dirty(centre, V->vis.sphere.R))
-		{
-			if (is_flora)
-				++J.flora_rej_frustum;
 			continue;
-		}
 		const float distSQ = Device.vCameraPosition.distance_to_sqr(V->vis.sphere.P) + EPS;
 		const float ssa = V->vis.sphere.R * V->vis.sphere.R / distSQ;
 		if (apply_ssa_discard)
@@ -3335,32 +2466,17 @@ void CRender::smap_static_collect(const xr_vector<dxRender_Visual*>& casters, co
 				if (reject)
 				{
 					++J.ssa_rejected;
-					if (is_flora)
-						++J.flora_rej_ssa;
 					continue;
 				}
 			}
 		}
 		ShaderElement* E = V->shader->E[SE_R2_SHADOW]._get();
 		if (!E)
-		{
-			if (is_flora)
-				++J.flora_rej_no_element;
 			continue;
-		}
-		if (is_flora)
-			++J.flora_admitted;
 		if (E->flags.iPriority / 2 != 0 || E->flags.bStrictB2F)
 			J.forward_seen = true;
 		if (E->passes.empty())
 			continue;
-		if (E->passes.size() > 1)
-		{
-			if (E->flags.bStrictB2F)
-				++J.strict_multipass;
-			else
-				++J.forward_multipass;
-		}
 		//	Spot/point draw a strict-B2F leaf once (r_dsgraph_render_graph_sorted
 		//	reaches it through set_Element's default pass) - see
 		//	render_smap_static's pass-contract comment.
@@ -3433,7 +2549,7 @@ void CRender::smap_static_prefetch()
 {
 	smap_static_join();
 	m_lightpf_count = 0;
-	if (!r__vk_mt_smap_cull || !walk_tables_ready())
+	if (!walk_tables_ready())
 		return;
 	const CEnvDescriptorMixer* fog_env =
 	    (g_pGamePersistent && g_pGamePersistent->Environment().CurrentEnv)
@@ -3443,9 +2559,7 @@ void CRender::smap_static_prefetch()
 	//	The camera frustum phase_accumulate culls point faces against,
 	//	built the same way (current Device.mFullTransform, LRTB + far, no near).
 	CFrustum point_cull_cam;
-	const bool point_cull_cam_ready = 0 != r__vk_point_face_cull;
-	if (point_cull_cam_ready)
-		point_cull_cam.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB | FRUSTUM_P_FAR);
+	point_cull_cam.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB | FRUSTUM_P_FAR);
 	//	Fixed pool: tasks hold pointers into it, so it must never reallocate
 	//	while they run.
 	constexpr u32 kMaxJobs = 48;
@@ -3486,7 +2600,7 @@ void CRender::smap_static_prefetch()
 			//	worker time on it. A mismatch with the accumulate-side decision
 			//	is harmless: an unclaimed job costs worker time, a missing one
 			//	falls back to the inline walk.
-			if (point_cull_cam_ready && IRender_Light::POINT == type && !L->get_volumetric() &&
+			if (IRender_Light::POINT == type && !L->get_volumetric() &&
 			    !L->get_hud_mode() && point_face_camera_culled(L, slot, point_cull_cam))
 				continue;
 			//	A face (or spot) the occlusion gate will skip never
@@ -3576,23 +2690,10 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 		//	render_smap_static below) happens in this branch, in the legacy
 		//	order.
 		L->m_static_caster_mdi_order[slot] = 0;
-		//	Branch census - gate FIRST, because get_hud_mode() is virtual and
-		//	must not be called on the shipping path. Sampled here rather than
-		//	after the walk: render_smap_static clears out_cache at entry, so
-		//	the "cache still held entries" half of the reset test is only
-		//	observable before it runs.
-		if (RenderDebug::Enabled())
-		{
-			g_smap_static_was_frozen = false;
-			const u32 lk = L->get_hud_mode() ? 1u : 0u;
-			++s_static_cache_fresh[lk];
-			if (!L->m_static_caster_frames[slot] && !L->m_static_caster_cache[slot].empty())
-				++s_static_cache_reset[lk];
-		}
 		//	A gathered fresh walk goes through smap_static_collect (the
 		//	pure-CPU cull half of render_smap_static) and a serial replay, whether
 		//	a prefetch job already ran it on a worker or it runs inline here
-		//	(r__vk_mt_smap_cull 0, or nothing claimable) - one cull, two
+		//	(nothing claimable) - one cull, two
 		//	schedulers, identical caster lists. A null seed (flat Visuals[]
 		//	fallback) and the pre-first-frame no-tables case keep the original
 		//	interleaved walk below.
@@ -3602,22 +2703,12 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 			if (!job)
 			{
 				job = &m_inline_job;
-				const u64 inline_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 				r5_gather_casters(*this, seed, F, vBase, mFullXFORM, job->casters, &job->trav, pOutdoorSector,
 				                  &job->outdoor_reached, job->frustums, job->scratch);
 				smap_static_collect(job->casters, F, apply_ssa_discard, *job);
-				if (RenderDebug::Enabled() && kind < SMAP_SPLIT_COUNT)
-					g_smap_split_gather_ticks[kind] += CPU::QPC() - inline_t0;
 			}
 			//	Serial reduction of everything the cull counted -
 			//	exactly what render_smap_static would have accumulated itself.
-			if (RenderDebug::Enabled() && kind < SMAP_SPLIT_COUNT)
-			{
-				g_smap_split_sectors_reached[kind] += job->trav.sectors_visited;
-				g_smap_split_gathered[kind] += job->gathered;
-				s_smap_strict_multipass[kind] += job->strict_multipass;
-				s_smap_forward_multipass[kind] += job->forward_multipass;
-			}
 			if (RenderDebug::Enabled())
 				R5_TraverseReport(seed, vBase, 0, job->trav);
 			L->m_static_caster_sector_visible[slot] = !pOutdoorSector || job->outdoor_reached;
@@ -3626,12 +2717,9 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 				*out_ssa_rejected += job->ssa_rejected;
 			if (out_forward_seen && job->forward_seen)
 				*out_forward_seen = true;
-			r5_flora_smap_census_add(job->flora_considered, job->flora_admitted, job->flora_rej_type_filter,
-			                          job->flora_rej_frustum, job->flora_rej_ssa, job->flora_rej_no_element, 0);
 
 			//	Serial replay (the demand stamp and every RCache call stay
 			//	on the render thread); records the cache slot as it draws.
-			const u64 replay_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 			L->m_static_caster_cache[slot].clear();
 			for (const CachedStaticCasterDraw& D : job->items)
 			{
@@ -3642,11 +2730,7 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 				D.V->Render(D.LOD);
 				L->m_static_caster_cache[slot].push_back(D);
 				++draws;
-				if (RenderDebug::Enabled() && kind < SMAP_SPLIT_COUNT)
-					++g_smap_split_drawn[kind];
 			}
-			if (RenderDebug::Enabled() && kind < SMAP_SPLIT_COUNT)
-				g_smap_split_draw_ticks[kind] += CPU::QPC() - replay_t0;
 			++L->m_static_caster_frames[slot];
 			return;
 		}
@@ -3659,21 +2743,9 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 		//	m_static_caster_sector_visible's own comment (r5.h) for why this
 		//	only updates on a fresh walk (R4-faithful staleness).
 		bool outdoor_reached = false;
-		//	SmapSplit gather bucket - count lives in render_smap_static itself
-		//	(casters.size()), not duplicated here.
-		const u64 split_gather_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
-		//	SmapSplit sectors-reached: piggybacked on the same
-		//	TraverseSectors call gather_sector_casters already pays for -
-		//	same "free" reuse gather_sector_casters' own reach_target/
-		//	out_reached pair already does for outdoor_reached above.
 		SectorTraverseStats gather_stats{};
 		const bool gathered = gather_sector_casters(seed, F, vBase, mFullXFORM, scratch, &gather_stats,
 		                                             pOutdoorSector, &outdoor_reached);
-		if (RenderDebug::Enabled() && kind < SMAP_SPLIT_COUNT)
-		{
-			g_smap_split_gather_ticks[kind] += CPU::QPC() - split_gather_t0;
-			g_smap_split_sectors_reached[kind] += gather_stats.sectors_visited;
-		}
 		L->m_static_caster_sector_visible[slot] = !pOutdoorSector || (gathered && outdoor_reached);
 		const bool complete = render_smap_static(gathered ? scratch : Visuals, F, VkDeviceSize(-1),
 		                                          considered, draws, "smap cached",
@@ -3684,36 +2756,16 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 		return;
 	}
 
-	if (RenderDebug::Enabled())
+	//	Frozen replay. Bring this slot's cache to the grouped (pass, geometry)
+	//	order once per freeze (a fresh walk records (element, pass, visual)
+	//	order and clears the flag); steady state is one byte compare.
+	if (!L->m_static_caster_mdi_order[slot])
 	{
-		g_smap_static_was_frozen = true;
-		++s_static_cache_frozen[L->get_hud_mode() ? 1u : 0u];
+		r5_static_cache_resort(L->m_static_caster_cache[slot]);
+		L->m_static_caster_mdi_order[slot] = 1;
 	}
-
-	//	Split the frozen replay's CPU cost into its three candidate consumers. Two attributions were refuted by measurement: (1)
-	//	SSA admission - `ssa-rej 0` on every point census line, the gate has nothing to reject for a small-radius light near the
-	//	camera; (2) per-caster state setup - grouping the replay by (element, pass) and skipping redundant set_Element did not reduce
-	//	smapP. What this measures: distinct element switches (is the list actually element-diverse?), set_Element wall time, and
-	//	V->Render wall time. `-dxdebug` only; the QPC pair costs nothing when the census is off.
-	const bool probe = !!RenderDebug::Enabled();
-	ShaderElement* probe_last_E = nullptr;
-	u32 probe_last_pass = 0xffffffffu;
-	//	Bring this slot's cache to the order r__vk_shadow_mdi wants. Not
-	//	inside `if (mode)`: flipping the cvar 1 -> 0 must restore the legacy
-	//	order too. Steady state is one byte compare; a re-sort happens once per
-	//	freeze and once per cvar flip.
-	const u8 want_mdi = u8(r5_mdi_frame().mode != 0 ? 1 : 0);
-	if (L->m_static_caster_mdi_order[slot] != want_mdi)
-	{
-		r5_static_cache_resort(L->m_static_caster_cache[slot], want_mdi != 0);
-		L->m_static_caster_mdi_order[slot] = want_mdi;
-	}
-	//	One frozen replay = one pass for the MDI probe (site 2).
-	R5MdiRun probe_mdi(r5_mdi_probe().site[2], true);
-	//	Grouped submission when r__vk_shadow_mdi != 0 (see R5MdiReplay). The
-	//	flush time joins the same draw bucket the per-draw span feeds.
-	u64 replay_dummy_ticks = 0;
-	R5MdiReplay replay(1, kind < SMAP_SPLIT_COUNT ? &g_smap_split_draw_ticks[kind] : &replay_dummy_ticks);
+	//	Grouped submission (see R5MdiReplay).
+	R5MdiReplay replay;
 	for (const CachedStaticCasterDraw& D : L->m_static_caster_cache[slot])
 	{
 		//	Re-derived, not cached: D.E is the same resolved element the walk
@@ -3722,85 +2774,18 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 		//	needs no new field on CachedStaticCasterDraw (r5.h).
 		if (out_forward_seen && (D.E->flags.iPriority / 2 != 0 || D.E->flags.bStrictB2F))
 			*out_forward_seen = true;
-		if (probe)
+		//	Frozen static-caster replay - D.ssa is the real ssa
+		//	render_smap_static computed and carried forward into the cache
+		//	entry (CachedStaticCasterDraw, r5.h) at the exact moment it
+		//	produced D.LOD, so this is the same conversion the fresh static
+		//	walk above uses, no recompute and no invented pixel estimate.
+		//	Stamped right before the draw is issued (or queued).
+		r5_vk_demand_touch_pass(D.E->passes[D.iPass]._get(), D.ssa, r5_vk_demand_flags_for(D.V, D.E), EVkDemandPath::SmapStatic);
+		if (!replay.queue(D.V, D.E, D.iPass, D.LOD))
 		{
-			if (D.E != probe_last_E || D.iPass != probe_last_pass)
-			{
-				++g_smap_replay_elem_switches;
-				probe_last_E = D.E;
-				probe_last_pass = D.iPass;
-			}
-			//	SmapSplit draw bucket: a frozen replay skips gather/cull/
-			//	resolve entirely (the cache already resolved them, that is
-			//	the whole point of freezing) - set_Element+Render is ALL the
-			//	cost a replayed draw pays, so both halves of this existing
-			//	probe pair fold into the one 'draw' bucket, same as a fresh
-			//	walk's own bind+render fold into render_smap_static's draw
-			//	bucket above.
-			const u64 t0 = CPU::QPC();
-			//	Frozen static-caster replay - D.ssa is the real ssa
-			//	render_smap_static computed and carried forward into the cache
-			//	entry (CachedStaticCasterDraw, r5.h) at the exact moment it
-			//	produced D.LOD, so this is the same conversion the fresh static
-			//	walk above uses, no recompute and no invented pixel estimate.
-			//	Stamped right before the draw is issued (or queued).
-			bool queued = false;
-			if (replay.on)
-			{
-				r5_vk_demand_touch_pass(D.E->passes[D.iPass]._get(), D.ssa, r5_vk_demand_flags_for(D.V, D.E), EVkDemandPath::SmapStatic);
-				queued = replay.queue(D.V, D.E, D.iPass, D.LOD);
-			}
-			u64 t2;
-			if (queued)
-				t2 = CPU::QPC();
-			else
-			{
-				//	Per-draw body. A queued draw's set_Element/Render time is not
-				//	split out: it never ran here (the setelem/render buckets
-				//	describe the per-draw path only).
-				RCache.set_Element(D.E, D.iPass);
-				const u64 t1 = CPU::QPC();
-				set_LOD(D.LOD);
-				if (!replay.on)
-					r5_vk_demand_touch_pass(D.E->passes[D.iPass]._get(), D.ssa, r5_vk_demand_flags_for(D.V, D.E), EVkDemandPath::SmapStatic);
-				D.V->Render(D.LOD);
-				t2 = CPU::QPC();
-				g_smap_replay_setelem_ticks += t1 - t0;
-				g_smap_replay_render_ticks += t2 - t1;
-			}
-			++g_smap_replay_draws;
-			//	4C-0: frozen replays only (this branch is the frozen one), spot
-			//	and point alike, by the replayed visual's own Type.
-			++g_smap_frz_static_draws;
-			probe_mdi.note(D.V, D.E->passes[D.iPass]._get());
-			{
-				const u32 vt = D.V->Type;
-				++g_smap_frz_vtype[vt == MT_NORMAL ? 0u : vt == MT_LOD ? 1u : vt == MT_TREE_ST ? 2u : vt == MT_TREE_PM ? 3u : 4u];
-			}
-			if (kind < SMAP_SPLIT_COUNT)
-			{
-				g_smap_split_draw_ticks[kind] += t2 - t0;
-				++g_smap_split_drawn[kind];
-			}
-		}
-		else
-		{
-			bool queued = false;
-			if (replay.on)
-			{
-				//	See the probe branch above - D.ssa carried forward from the
-				//	walk that froze this cache entry.
-				r5_vk_demand_touch_pass(D.E->passes[D.iPass]._get(), D.ssa, r5_vk_demand_flags_for(D.V, D.E), EVkDemandPath::SmapStatic);
-				queued = replay.queue(D.V, D.E, D.iPass, D.LOD);
-			}
-			if (!queued)
-			{
-				RCache.set_Element(D.E, D.iPass);
-				set_LOD(D.LOD);
-				if (!replay.on)
-					r5_vk_demand_touch_pass(D.E->passes[D.iPass]._get(), D.ssa, r5_vk_demand_flags_for(D.V, D.E), EVkDemandPath::SmapStatic);
-				D.V->Render(D.LOD);
-			}
+			RCache.set_Element(D.E, D.iPass);
+			set_LOD(D.LOD);
+			D.V->Render(D.LOD);
 		}
 		++draws;
 	}
@@ -3942,8 +2927,6 @@ void CRender::render_spot_smap(CLight_R5* L, Fmatrix& out_xform, u32& considered
 	//	function's own end for what a nonzero delta means.
 	const u32 overflow_before = ConstantRingVK.overflows_total;
 
-	//	Whole-call and prep timers (s_spot_* declaration comment).
-	const u64 spot_all_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 	CFrustum F;
 	build_spot_xform(L, out_xform, F);
 
@@ -3954,19 +2937,10 @@ void CRender::render_spot_smap(CLight_R5* L, Fmatrix& out_xform, u32& considered
 	//	SPOT arm, so that is the sphere its size decision reads.
 	const u32 spot_smap_size = r5_compute_smap_size(L, L->get_position(), L->get_range(),
 	                                                L->get_direction(), L->get_cone(), 0);
-	//	4C-0: this slot's previous size, left by r5_compute_smap_size (0 = cold).
-	const bool dbg_size_changed = RenderDebug::Enabled() && g_smap_size_prev_dbg != 0 && g_smap_size_prev_dbg != spot_smap_size;
 	Target->ensure_spot_smap_size(spot_smap_size);
-	if (RenderDebug::Enabled())
-		s_spot_prep_ticks += CPU::QPC() - spot_all_t0;
 
 	const u32 saved = phase;
 	phase = PHASE_SMAP;
-	//	SmapSplit setup bucket: scope open (armed) + eager apply + the three
-	//	xform uploads - the per-light fixed cost outside the caster walk,
-	//	same span render_point_smap already isolates as its own 'scope'
-	//	bucket (g_smap_face_scope_ticks).
-	const u64 spot_setup_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 	Target->phase_spot_smap_begin();
 	//	Open the scope NOW, exactly as render_scene_smap does after phase_smap_begin (see rule 1 in r5_rendertarget.cpp's header
 	//	comment): set_RT/set_ZB only STAGE the target, the scope opens at the first draw, and the caster walk below is routinely empty
@@ -3978,8 +2952,6 @@ void CRender::render_spot_smap(CLight_R5* L, Fmatrix& out_xform, u32& considered
 	RCache.set_xform_world(Fidentity);
 	RCache.set_xform_view(Fidentity);
 	RCache.set_xform_project(out_xform);
-	if (RenderDebug::Enabled())
-		g_smap_split_setup_ticks[SMAP_SPLIT_SPOT] += CPU::QPC() - spot_setup_t0;
 
 //	No local cap: a shadowing spot's required map uses the ring's real
 //	primary/spill allocation path. Genuine allocation failure remains
@@ -3992,16 +2964,9 @@ void CRender::render_spot_smap(CLight_R5* L, Fmatrix& out_xform, u32& considered
 	//	g_spot_smap_static_ssa_rejected below, read by the '* VK smap slot N' line's "(ssa-rej N)" column
 	//	(r5_rendertarget_accum.cpp).
 	bool static_forward_seen = false;
-	bool dbg_frozen = false;
-	const u64 spot_static_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 	render_smap_static_cached(L, 0, L->resolve_smap_sector(), F, L->get_position(), out_xform,
 	                          considered, draws, true, &g_spot_smap_static_ssa_rejected,
 	                          SMAP_SPLIT_SPOT, &static_forward_seen);
-	if (RenderDebug::Enabled())
-	{
-		s_spot_static_ticks += CPU::QPC() - spot_static_t0;
-		dbg_frozen = g_smap_static_was_frozen;
-	}
 
 	//	Static subtotal, captured before the dynamic walk below folds its own
 	//	counts into the same considered/draws out-params.
@@ -4009,8 +2974,7 @@ void CRender::render_spot_smap(CLight_R5* L, Fmatrix& out_xform, u32& considered
 	g_spot_smap_static_draws = draws;
 
 //	The dynamic walk and translucent drain are also uncapped local-light
-//	stages. Their fused work remains in this timing bucket.
-	const u64 spot_dyn_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
+//	stages.
 	m_smap_dyn_forward_seen = false;
 	//	R4's transluent=TRUE half (lights_render.cpp) begins here: armed for
 	//	this walk only, so add_Dynamic routes the forward-priority/strict-B2F
@@ -4022,15 +2986,9 @@ void CRender::render_spot_smap(CLight_R5* L, Fmatrix& out_xform, u32& considered
 	                      Target->rt_spot_smap, "spot");
 	m_smap_tsh_collect = false;
 	//	R4's sorted drain, in R4's own slot. These casters are the dynamic
-	//	walk's output, so their draws fold into the dynamic subtotal below and
-	//	their cost into that walk's timing bucket rather than a third category.
+	//	walk's output, so their draws fold into the dynamic subtotal below
+	//	rather than a third category.
 	drain_smap_tsh(draws);
-	if (RenderDebug::Enabled())
-	{
-		const u64 spot_dyn_ticks = CPU::QPC() - spot_dyn_t0;
-		g_smap_split_draw_ticks[SMAP_SPLIT_SPOT] += spot_dyn_ticks;
-		s_spot_dyn_ticks += spot_dyn_ticks;
-	}
 
 	//	Dynamic subtotal is the delta left after the static one above.
 	g_spot_smap_dynamic_considered = considered - g_spot_smap_static_considered;
@@ -4056,10 +3014,7 @@ void CRender::render_spot_smap(CLight_R5* L, Fmatrix& out_xform, u32& considered
 	//	subfeatures with independent gates. Sun cascade grass shadows are the
 	//	sun path and are untouched by this call - it only ever runs from this
 	//	spot-light depth pass.
-	const u64 spot_detail_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 	r5_render_spot_smap_detail(L);
-	if (RenderDebug::Enabled())
-		s_spot_detail_ticks += CPU::QPC() - spot_detail_t0;
 
 	//	A real allocation failure inside this required map's own production:
 	//	VK_ConstantRing::Alloc's primary slice was full AND its own spill
@@ -4085,28 +3040,6 @@ void CRender::render_spot_smap(CLight_R5* L, Fmatrix& out_xform, u32& considered
 	RCache.set_xform_view(Device.mView);
 	RCache.set_xform_project(Device.mProject);
 	phase = saved;
-	if (RenderDebug::Enabled())
-	{
-		s_spot_total_ticks += CPU::QPC() - spot_all_t0;
-		++s_spot_lights;
-		if (!draws)
-			++s_spot_zero_draw;
-		//	4C-0: dyn0 = zero dynamic draws (g_spot_smap_dynamic_draws is the
-		//	walk + tsh-drain delta computed above).
-		++g_smap_frz_spot_total;
-		if (dbg_frozen)
-		{
-			++g_smap_frz_spot_frozen;
-			if (g_spot_smap_dynamic_draws)
-				++g_smap_frz_spot_dynN;
-			else
-				++g_smap_frz_spot_dyn0;
-			if (g_spot_smap_detail_ran)
-				++g_smap_frz_detail_faces;
-			if (dbg_size_changed)
-				++g_smap_frz_size_changes;
-		}
-	}
 }
 
 //	The dynamic half of a shadowed spot's caster walk: actors, NPCs, mutants, physics props. Structurally cloned from
@@ -4183,11 +3116,8 @@ static void r5_render_smap_dynamic(CLight_R5* L, const CFrustum& F,
 //	explicitly. The function-static vector avoids repeated capacity churn
 //	within the single render-thread walk.
 	static xr_vector<ISpatialShared> s_dyn_casters;
-	const u64 dyn_query_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 	g_SpatialSpace->q_frustum(s_dyn_casters, ISpatial_DB::O_ORDERED,
 	                          STYPE_RENDERABLE | STYPE_RENDERABLESHADOW, F);
-	if (RenderDebug::Enabled())
-		g_smap_dyn_query_ticks_last = CPU::QPC() - dyn_query_t0;
 
 	CObject* ignore = L->get_ignore_object();
 	for (ISpatialShared& s : s_dyn_casters)
@@ -4488,7 +3418,6 @@ void CRender::render_point_smap(CLight_R5* L, u32 face, Fmatrix& out_xform, u32&
 	//	light.cpp's omnipart set_cone - NOT the wedge_margin-padded FOV
 	//	build_point_xform above used for its OWN projection) BEFORE the depth-
 	//	clear scope below opens. size/bucket resolve.
-	const u64 probe_t1 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 	//	This face's OWN registration sphere, R4's spatial_move OMNIPART arm -
 	//	optimize_smap_size runs per child in R4's vis pass and reads the child's
 	//	sphere, so faces bucket by their own distance instead of the parent's.
@@ -4498,21 +3427,11 @@ void CRender::render_point_smap(CLight_R5* L, u32 face, Fmatrix& out_xform, u32&
 	                       face_sphere_P, face_sphere_R);
 	const u32 point_smap_size = r5_compute_smap_size(L, face_sphere_P, face_sphere_R,
 	                                                 r5_point_face_dir[face], PI_DIV_2, face);
-	//	4C-0: this face's previous size, left by r5_compute_smap_size (0 = cold).
-	const bool dbg_size_changed = RenderDebug::Enabled() && g_smap_size_prev_dbg != 0 && g_smap_size_prev_dbg != point_smap_size;
 	Target->ensure_point_smap_size(face, point_smap_size);
-	const u64 probe_t2 = RenderDebug::Enabled() ? CPU::QPC() : 0;
-	if (RenderDebug::Enabled())
-	{
-		g_smap_face_size_ticks += probe_t2 - probe_t1;
-		g_smap_split_setup_ticks[SMAP_SPLIT_POINT] += probe_t2 - probe_t1;
-	}
 
 	const u32 saved = phase;
 	phase = PHASE_SMAP;
 	//	Depth scope open (clear-armed) + eager apply + the three xform uploads.
-	//	This is the per-face fixed cost the replay probe's 0.9 ms/frame could
-	//	not account for.
 	Target->phase_point_smap_begin(face);
 	//	Same reasoning as render_spot_smap's own eager set_RT_apply() above - the
 	//	walk below is routinely empty and an unconsumed scope would leave
@@ -4522,12 +3441,6 @@ void CRender::render_point_smap(CLight_R5* L, u32 face, Fmatrix& out_xform, u32&
 	RCache.set_xform_world(Fidentity);
 	RCache.set_xform_view(Fidentity);
 	RCache.set_xform_project(out_xform);
-	if (RenderDebug::Enabled())
-	{
-		g_smap_face_scope_ticks += CPU::QPC() - probe_t2;
-		g_smap_split_setup_ticks[SMAP_SPLIT_POINT] += CPU::QPC() - probe_t2;
-		++g_smap_face_passes;
-	}
 
 	//	Per-caster cull against the face's OWN shadow frustum - F.testSphere_dirty, exactly render_spot_smap's static walk below
 	//	it. No local cap: this face's required map uses the ring's real primary/spill allocation path; a genuine allocation failure
@@ -4543,65 +3456,28 @@ void CRender::render_point_smap(CLight_R5* L, u32 face, Fmatrix& out_xform, u32&
 	//	discarded before a face's m_static_caster_cache slot; this was the dominant term in the smapP cost regression (ahead of the
 	//	per-face detail arm and bucket sizing). Independent per face, matching R4's independent per-omnipart capture. Census:
 	//	g_point_smap_static_ssa_rejected, read by phase_accumulate's point-face loop into point_faces_static_ssa_rejected and printed
-	//	as '* VK point smap:... (ssa-rej N)' (r5_rendertarget_accum.cpp). The static caster walk/replay as a whole is timed below (the
-	//	replay probe inside it already splits set_Element vs Render, so a gap between this total and that pair localises to the
-	//	gather).
-	const u64 probe_t3 = RenderDebug::Enabled() ? CPU::QPC() : 0;
+	//	as '* VK point smap:... (ssa-rej N)' (r5_rendertarget_accum.cpp).
 	bool static_forward_seen = false;
 	render_smap_static_cached(L, face, L->resolve_smap_sector(), F, L->get_position(), out_xform,
 	                          considered, draws, true, &g_point_smap_static_ssa_rejected,
 	                          SMAP_SPLIT_POINT, &static_forward_seen);
-	const u64 probe_t4 = RenderDebug::Enabled() ? CPU::QPC() : 0;
-	const bool dbg_frozen = RenderDebug::Enabled() && g_smap_static_was_frozen;
 	//	Static subtotal, captured before the dynamic walk below folds its own
 	//	counts into the same considered/draws out-params - same capture point
 	//	as render_spot_smap's g_spot_smap_static_considered/draws above.
 	g_point_smap_static_considered = considered;
 	g_point_smap_static_draws = draws;
-	//	4C-0: stays 0 if r5_render_smap_dynamic returns before its q_frustum.
-	if (RenderDebug::Enabled())
-		g_smap_dyn_query_ticks_last = 0;
 
-//	The shared dynamic walk targets this face's map and remains uncapped;
-//	its work is attributed to the face's dynamic timing bucket.
+//	The shared dynamic walk targets this face's map and remains uncapped.
 	m_smap_dyn_forward_seen = false;
 	m_smap_tsh_collect = true;
 	r5_render_smap_dynamic(L, F, out_xform, considered, draws,
 	                      Target->rt_point_smap[face], "point");
 	m_smap_tsh_collect = false;
 	drain_smap_tsh(draws);
-	const u64 probe_t5 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 
 //	Per-face grass/detail arm - see its header comment for the
 //	camera-visibility gate that avoids drawing the same instances six times.
 	r5_render_point_smap_detail(L, face);
-	if (RenderDebug::Enabled())
-	{
-		g_smap_face_static_ticks += probe_t4 - probe_t3;
-		g_smap_face_dynamic_ticks += probe_t5 - probe_t4;
-		g_smap_face_detail_ticks += CPU::QPC() - probe_t5;
-		//	4C-0: the same probe_t4..probe_t5 span split in two, so query +
-		//	draw == the 'dynamic' bucket just above, exactly (draw is the
-		//	remainder: walk, renderable draws and the tsh drain).
-		g_smap_face_dynq_ticks += g_smap_dyn_query_ticks_last;
-		g_smap_face_dynd_ticks += (probe_t5 - probe_t4) - g_smap_dyn_query_ticks_last;
-		++g_smap_frz_point_total;
-		if (dbg_frozen)
-		{
-			++g_smap_frz_point_frozen;
-			if (draws > g_point_smap_static_draws)
-				++g_smap_frz_point_dynN;
-			else
-				++g_smap_frz_point_dyn0;
-			if (g_point_smap_detail_ran)
-				++g_smap_frz_detail_faces;
-			if (dbg_size_changed)
-				++g_smap_frz_size_changes;
-		}
-		//	SmapSplit draw bucket: r5_render_smap_dynamic's fused walk folds
-		//	in here too, same rationale as render_spot_smap's own fold.
-		g_smap_split_draw_ticks[SMAP_SPLIT_POINT] += probe_t5 - probe_t4;
-	}
 
 	//	Admission signal for this face, ANDed by the caller with the other
 	//	five before deciding this light's fate for the whole frame.

@@ -21,8 +21,6 @@
 #include "r5_stubs.h"
 #include "r5_vk_demand.h"
 #include "../xrRender/FBasicVisual.h"
-#include "../xrRender/FVisual.h" // Fvisual::m_fast/rm_geom (MDI legal-key probe)
-#include "../xrRender/FProgressive.h" // FProgressive::vk_resolve_draw (R5MdiReplay)
 #include "../xrRender/DetailManager.h"
 #include "../xrRender/DetailModel.h"
 #include "r5_rendertarget.h"
@@ -88,23 +86,9 @@ namespace
 		if (registered)
 			return;
 		registered = true;
-#ifdef R5_DEV_TOOLS
-		CMD4(CCC_R5IntNoSave, "r__vk_mt_smap_cull", &r__vk_mt_smap_cull, 0, 1);
-		CMD4(CCC_R5IntNoSave, "r__vk_point_face_cull", &r__vk_point_face_cull, 0, 1);
-#endif
 		CMD4(CCC_R5IntNoSave, "r__vk_light_occq", &r__vk_light_occq, 0, 2);
 		CMD4(CCC_R5IntNoSave, "r__vk_light_occq_hysteresis", &r__vk_light_occq_hysteresis, 1, 8);
 		CMD4(CCC_R5IntNoSave, "r__vk_light_occq_precise", &r__vk_light_occq_precise, 0, 1);
-#ifdef R5_DEV_TOOLS
-		CMD4(CCC_R5IntNoSave, "r__vk_smap_dyn_apply", &r__vk_smap_dyn_apply, 0, 1);
-		CMD4(CCC_R5IntNoSave, "r__vk_shadow_mdi", &r__vk_shadow_mdi, 0, 1);
-		CMD4(CCC_R5IntNoSave, "r__vk_shadow_mdi_indirect", &r__vk_shadow_mdi_indirect, 0, 1);
-		//	Developer override of the shader bus object masks (r5_bus_mask.h): 0 follows the shader
-		//	bus, 1 off, 2 on with every dynamic object tagged, 3 also through the forward and hidden
-		//	paths; _dbg narrows the particle mask (1 no depth test, 2 plain shader).
-		CMD4(CCC_R5IntNoSave, "r__vk_bus_mask_dev", &r__vk_bus_mask_dev, 0, 3);
-		CMD4(CCC_R5IntNoSave, "r__vk_bus_mask_dbg", &r__vk_bus_mask_dbg, 0, 2);
-#endif
 	}
 }
 
@@ -1373,62 +1357,6 @@ static u32 r5_staged_color_count()
 	return count;
 }
 
-//	Why this aggregator exists: HOM.visible(vis_data&) has two ways to answer "not occluded" unconditionally that are SILENT
-//	from the admission side - bEnabled false (Load() never reaching HOM.cpp, or an Unload() with no matching reload), or
-//	Render_DB's frustum_query against the loaded .hom model coming back empty, which leaves Raster with nothing for _visible()'s
-//	Raster.test() to find. Neither shows in hom_tests/hom_rasters (those count call attempts, not whether CHOM::Render() did real
-//	work this frame). So this sums the three per-frame HOM walks (static render_scene_static, dynamic render_scene_dynamic,
-//	particle render_scene_particles_gbuffer) into one line printed alongside Device.Statistic->RenderCALC_HOM's own
-//	count/result, so one capture shows both sides. When HOM culls, 'VK hom:' reports a nonzero `rejected` count against a much
-//	larger `issued` count, CHOM::Render costs real milliseconds, and 'VK scene's `occluded` field is nonzero alongside it. A zero
-//	`rejected` beside a zero RenderCALC_HOM cost is the fail-open signature this record exists to catch, not the normal state.
-static u32 s_hom_agg_frame = 0xFFFFFFFFu;
-static u32 s_hom_agg_issued = 0, s_hom_agg_resolved = 0, s_hom_agg_rejected = 0;
-
-static void r5_hom_census_add(u32 issued, u32 resolved, u32 rejected)
-{
-	if (Device.dwFrame != s_hom_agg_frame)
-	{
-		s_hom_agg_frame = Device.dwFrame;
-		s_hom_agg_issued = s_hom_agg_resolved = s_hom_agg_rejected = 0;
-	}
-	s_hom_agg_issued += issued;
-	s_hom_agg_resolved += resolved;
-	s_hom_agg_rejected += rejected;
-}
-
-//	Same frame-keyed aggregation shape as r5_hom_census_add just above, scoped to flora: render_smap_static is the ONE
-//	caster-list function shared by rain/spot/point, called many times a frame (once for rain, once per spot light, up to six
-//	times per point light), so a per-call print would be spam. Each call's local flora tally is summed here and printed once
-//	from the same 'VK hom:' report tail below as 'VK flora spot/point/rain:', distinct from render_scene_static's 'VK flora:' and
-//	render_scene_smap's 'VK flora sun-smap:' - all three feed the SAME RCache.stat.r.s_flora accumulator, none is the total
-//	alone.
-static u32 s_flora_smap_agg_frame = 0xFFFFFFFFu;
-static u32 s_flora_smap_agg_considered = 0, s_flora_smap_agg_admitted = 0,
-    s_flora_smap_agg_rej_type_filter = 0, s_flora_smap_agg_rej_frustum = 0,
-    s_flora_smap_agg_rej_ssa = 0, s_flora_smap_agg_rej_no_element = 0,
-    s_flora_smap_agg_rej_starved = 0;
-
-void r5_flora_smap_census_add(u32 considered, u32 admitted, u32 rej_type_filter, u32 rej_frustum,
-                                      u32 rej_ssa, u32 rej_no_element, u32 rej_starved)
-{
-	if (Device.dwFrame != s_flora_smap_agg_frame)
-	{
-		s_flora_smap_agg_frame = Device.dwFrame;
-		s_flora_smap_agg_considered = s_flora_smap_agg_admitted = s_flora_smap_agg_rej_type_filter =
-		    s_flora_smap_agg_rej_frustum = s_flora_smap_agg_rej_ssa = s_flora_smap_agg_rej_no_element =
-		        s_flora_smap_agg_rej_starved = 0;
-	}
-	s_flora_smap_agg_considered += considered;
-	s_flora_smap_agg_admitted += admitted;
-	s_flora_smap_agg_rej_type_filter += rej_type_filter;
-	s_flora_smap_agg_rej_frustum += rej_frustum;
-	s_flora_smap_agg_rej_ssa += rej_ssa;
-	s_flora_smap_agg_rej_no_element += rej_no_element;
-	s_flora_smap_agg_rej_starved += rej_starved;
-}
-
-
 //	Sort keys for FlatDraw, see its declaration. Free functions so the collect
 //	loop stays readable; both are called once per appended entry.
 static u64 r5_flat_pipe_key(const SPass* P)
@@ -1538,7 +1466,6 @@ void CRender::render_scene_static()
 				continue;
 			m_sun_castable.push_back(i);
 		}
-		m_sun_castable_excluded = u32(Visuals.size()) - u32(m_sun_castable.size());
 
 		//	Dense walk tables (r5.h's m_walk_* comment), same rebuild, same
 		//	index_of. CSR child lists from get_children() (null and out-of-
@@ -1665,8 +1592,7 @@ void CRender::render_scene_static()
 	//	read accounts every exit into t_walk_ticks with ZERO changes to the loop's `continue`s; `Switch()` at the one point the
 	//	halves are distinguishable (walk tests done, admission resolve not started - right after the HOM occlusion check above)
 	//	flushes the walk segment and starts the admission one. Gated on RenderDebug::Enabled() like every other QPC pair in this
-	//	file. It lives in r5.h so the sorted draw loop below and render_smap_static's caster walk ('VK draw split:'/'VK smap
-	//	split:') reuse the identical mechanism.
+	//	file.
 	u64 t_walk_ticks = 0, t_admit_ticks = 0;
 	float t_element = 0.f, t_render = 0.f;
 
@@ -2167,8 +2093,6 @@ void CRender::render_scene_static()
 	SPass* cur_P = nullptr;
 	//	Fresh per loop: first run always applies. See apply_lmaterial_tracked.
 	LmatTrack lmat_track;
-	//	The main G-buffer draw loop is one pass for the MDI probe (site 0).
-	R5MdiRun probe_mdi(r5_mdi_probe().site[0], false);
 	for (const FlatDraw& d : m_flat_draws)
 	{
 		//	Constant-ring budget, at draw time: the cursor only advances when something draws, so the same test inside the collect
@@ -2194,23 +2118,11 @@ void CRender::render_scene_static()
 			continue;
 		}
 
-		//	Descriptor/state-churn (bind+lmat+cull, charged PER RUN below, only when d.p!=cur_P) vs real submission (lod+submit, charged
-		//	PER DRAW); see 'VK draw split:' (CRender::Render's census block). One ScopedStepTick per iteration, started on the lod bucket
-		//	(so the `if (d.p != cur_P)` branch test on a same-run iteration is folded into lod, the same kind of fold
-		//	render_scene_static's walk/admit split accepts); Switch()ed through bind/lmat/cull on a run change, back to lod, then to
-		//	submit right before Render(). ring0 spans the whole iteration, so a run-starting draw's ring bytes include its state ring
-		//	writes and a mid-run draw's only its own object constants - deliberately not split further. Counted here, past the budget
-		//	`continue` above, so only draws that are really submitted are keyed.
-		if (RenderDebug::Enabled())
-			probe_mdi.note(d.v, d.p);
-		const VkDeviceSize draw_ring0 = RenderDebug::Enabled() ? ConstantRingVK.cursor : 0;
-		ScopedStepTick draw_step(&g_draw_split_lod_ticks);
 		//	The hoist. Everything below this branch is per-DRAW and stays per
 		//	draw; only the element bind is per run.
 		if (d.p != cur_P)
 		{
 			cur_P = d.p;
-			draw_step.Switch(&g_draw_split_bind_ticks);
 			if (RenderDebug::Enabled())
 				r5_report_scope_mismatch(d.p->ps._get(), r5_staged_color_count());
 			if (RenderDebug::Enabled())
@@ -2226,7 +2138,6 @@ void CRender::render_scene_static()
 			//	FTreeVisual::Render), never rebinding textures or a table. Elided when the run keeps the previous run's constant table and
 			//	resolves to the same (L_material.w, hot, glow): the bytes apply_lmaterial would write are already in that table's persistent
 			//	shadow. d.p->constants is the table set_Element just bound (set_Constants(P.constants)).
-			draw_step.Switch(&g_draw_split_lmat_ticks);
 			apply_lmaterial_tracked(static_cast<const void*>(d.p->constants._get()), lmat_track);
 			//	Front-face convention: R5 pairs a negative viewport height with
 			//	FRONT_FACE_CLOCKWISE. If that convention were ever inverted,
@@ -2235,17 +2146,12 @@ void CRender::render_scene_static()
 			//	since nothing else in this loop re-checks it. Per run, like
 			//	the element: set_Element is what puts the blender's cull mode
 			//	back.
-			draw_step.Switch(&g_draw_split_cull_ticks);
-			if (RenderDebug::Enabled())
-				++g_draw_split_runs;
-			draw_step.Switch(&g_draw_split_lod_ticks);
 		}
 		if (RenderDebug::Enabled())
 			prof.Start();
 		{
 			const float LOD = calcLOD(d.ssa, d.v->vis.sphere.R);
 			set_LOD(LOD);
-			draw_step.Switch(&g_draw_split_submit_ticks);
 			//	Static-sorted admitted draw, stamped immediately before the
 			//	actual Render() call below - not at collect/ admission time,
 			//	where this entry could still be dropped by the ring budget
@@ -2259,11 +2165,6 @@ void CRender::render_scene_static()
 		if (RenderDebug::Enabled())
 			t_render += prof.GetElapsed_ms_f();
 		++pass_draws;
-		if (RenderDebug::Enabled())
-		{
-			++g_draw_split_draws;
-			g_draw_split_ring_bytes += u64(ConstantRingVK.cursor) - u64(draw_ring0);
-		}
 
 		//	Per-VISUAL accounting rides the visual's first non-null pass, so it
 		//	fires exactly once however the sort scattered the rest. No
@@ -2326,9 +2227,6 @@ void CRender::render_scene_static()
 
 	if (RenderDebug::Enabled())
 		r5_phase_add(R5P_draw, CPU::QPC() - t_draw0);
-	//	The key sort (key frames only) is charged after the R5P_draw
-	//	bracket closes, not into it.
-	probe_mdi.finish();
 
 	//	Where the frame actually goes. walk_total minus (element + render) is
 	//	everything else in the loop: the frustum test, the type checks and the
@@ -2390,13 +2288,6 @@ void CRender::render_scene_static()
 		ZeroMemory(m_prof_type, sizeof(m_prof_type));
 
 	}
-
-	//	Fed unconditionally (not gated on -dxdebug/RenderDebug::Enabled() like the reports
-	//	below): the aggregate printed from render_scene_particles_gbuffer (last
-	//	of the three per-frame HOM walks) needs every frame's real
-	//	issued/resolved/rejected counts, not just the sampled ones a debug
-	//	build happens to log.
-	r5_hom_census_add(hom_tests, hom_rasters, occluded);
 
 	//	Wall-clock throttled, NOT a first-N-frames gate (frames 1 to 3 are loading frames, so such a gate never prints a gameplay
 	//	frame). The residual check is NOT part of the census and is NOT gated on -dxdebug: it is a fault report, carries its own
@@ -2593,141 +2484,10 @@ bool CRender::hom_dynamic_visible(ISpatial* key, Fsphere& sphere, u32& tests, u3
 	return result != 0;
 }
 
-//	Dynamic-walk breakdown (-dxdebug only, read-only): where R5P_dynamic goes. R5P_dynamic
-//	(CRender::Render, R5_PHASE) wraps exactly render_scene_dynamic() and nothing
-//	else - the HUD, the G-buffer particles, the LODs and the wallmarks are
-//	separate phases - so the buckets below tile that one function:
-//	  ros    the view entity's CROS_impl::update
-//	  sq     g_SpatialSpace->q_frustum
-//	  hom    the per-item sector/frustum/HOM loop minus renderable_Render
-//	  game   renderable_Render minus the time spent inside add_Dynamic (the
-//	         game's own code: CalculateBones, animation, actor/AI)
-//	  apply  apply_object inside add_Dynamic's immediate draw (CROS_impl::
-//	         update_smooth, the light-trace pump)
-//	  draw   the rest of add_Dynamic (element select, set_Element, Render)
-//	  clear  the epilogue's m_scene_dyn_renderables.clear()
-//	They sum to the function's wall clock (every bucket is a difference of the
-//	same QPC readings) apart from the short census/log epilogue between the
-//	loop and the clear. Cost: five QPCs per frame, one pair per visible
-//	object, one pair per top-level add_Dynamic call and one per apply_object -
-//	hundreds per frame at worst, never per static draw.
-//	The worst object of the frame is tracked as a pointer plus three tick
-//	values; its names are only built when a spike line is actually emitted.
-struct R5DynProbe
-{
-	enum { B_ROS, B_SQ, B_HOM, B_GAME, B_APPLY, B_DRAW, B_CLEAR, B_COUNT };
-	//	Armed (true) only while one object's renderable_Render runs, so
-	//	add_Dynamic calls from the shadow walks, the HUD or the particle
-	//	passes never see it.
-	bool on;
-	u32 depth;      // add_Dynamic nesting while armed
-	u64 add_ticks;  // top-level add_Dynamic ticks inside the current object
-	u64 apply_ticks; // apply_object ticks inside the current object
-	struct Window
-	{
-		u64 sum[B_COUNT];
-		u64 max_tot;
-		u64 max_split[B_COUNT];
-		u32 frames;
-		u32 spikes;
-	} w;
-};
-static R5DynProbe s_dyn_probe;
-
-//	add_Dynamic is recursive (hierarchies, skeleton children, particle groups)
-//	and renderable_Render may call it several times per object; only the
-//	outermost call of each run is timed so nested time is never counted twice.
-struct R5DynAddScope
-{
-	u64 t0;
-	bool armed;
-	R5DynAddScope() : t0(0), armed(s_dyn_probe.on)
-	{
-		if (armed && 0 == s_dyn_probe.depth++)
-			t0 = CPU::QPC();
-	}
-	~R5DynAddScope()
-	{
-		if (armed && 0 == --s_dyn_probe.depth)
-			s_dyn_probe.add_ticks += CPU::QPC() - t0;
-	}
-};
-
-//	One 'VK dyn split:' line per window that held at least one dynamic frame.
-//	ms/f here is per dynamic frame (a frame render_scene_dynamic ran past its
-//	early return), not per census frame; max is the single slowest such frame
-//	with its own split.
-static void r5_dyn_probe_flush()
-{
-	R5DynProbe::Window& w = s_dyn_probe.w;
-	if (w.frames)
-	{
-		const double k = 1000.0 / (double(CPU::qpc_freq) * double(w.frames));
-		const double km = 1000.0 / double(CPU::qpc_freq);
-		u64 tot = 0;
-		for (u32 i = 0; i < R5DynProbe::B_COUNT; ++i)
-			tot += w.sum[i];
-		const u64* s = w.sum;
-		const u64* m = w.max_split;
-		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-		    "VK dyn split: avg=%.3f (ros=%.3f sq=%.3f hom=%.3f game=%.3f apply=%.3f draw=%.3f) | "
-		    "max=%.3f (ros=%.3f sq=%.3f hom=%.3f game=%.3f apply=%.3f draw=%.3f) ms/f | clear=%.3f/%.3f "
-		    "spikes=%u | %u frames",
-		    double(tot) * k, double(s[R5DynProbe::B_ROS]) * k, double(s[R5DynProbe::B_SQ]) * k,
-		    double(s[R5DynProbe::B_HOM]) * k, double(s[R5DynProbe::B_GAME]) * k,
-		    double(s[R5DynProbe::B_APPLY]) * k, double(s[R5DynProbe::B_DRAW]) * k, double(w.max_tot) * km,
-		    double(m[R5DynProbe::B_ROS]) * km, double(m[R5DynProbe::B_SQ]) * km,
-		    double(m[R5DynProbe::B_HOM]) * km, double(m[R5DynProbe::B_GAME]) * km,
-		    double(m[R5DynProbe::B_APPLY]) * km, double(m[R5DynProbe::B_DRAW]) * km,
-		    double(s[R5DynProbe::B_CLEAR]) * k, double(m[R5DynProbe::B_CLEAR]) * km, w.spikes, w.frames);
-	}
-	w = R5DynProbe::Window{};
-}
-
-//	Shadow-caster timing (-dxdebug only): apply_object and apply_lmaterial inside add_Dynamic's
-//	pass loop timed separately while smap == true, i.e. once per pass of every
-//	dynamic shadow caster draw (sun cascades, spot/point lights). The main-scene
-//	timing (s_dyn_probe above) is a separate path and untouched. Three QPC reads
-//	per draw, only while RenderDebug::Enabled(); the counters are plain render-thread state.
-struct R5SmapDynApply
-{
-	u64 obj_ticks;
-	u64 lmat_ticks;
-	u32 calls;
-	u32 draws;
-};
-static R5SmapDynApply s_smap_dyn_apply;
-
-//	One 'VK smap dyn apply:' line per window that held a timed call, ms/f and
-//	counts per census frame, then reset.
-static void r5_smap_dyn_apply_flush(u32 census_frames)
-{
-	R5SmapDynApply& a = s_smap_dyn_apply;
-	if (a.calls && census_frames)
-	{
-		const double f = 1.0 / double(census_frames);
-		const double km = 1000.0 / double(CPU::qpc_freq);
-		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-		    "VK smap dyn apply: apply_object %.3f ms/f lmat %.3f ms/f calls %.1f/f of %.1f dynamic shadow draws/f",
-		    double(a.obj_ticks) * km * f, double(a.lmat_ticks) * km * f, double(a.calls) * f, double(a.draws) * f);
-		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-		    "VK smap dyn mode: %d", r__vk_smap_dyn_apply);
-	}
-	a = R5SmapDynApply{};
-}
-
 void CRender::render_scene_dynamic()
 {
 	if (!g_SpatialSpace || !psDeviceFlags.test(rsDrawDynamic))
 		return;
-
-	//	t0 opens the function's wall clock; t1/t2/tc/t_end are the
-	//	other readings every bucket is a difference of.
-	const u64 dyn_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
-	u64 dyn_obj_ticks = 0, dyn_add_ticks = 0, dyn_apply_ticks = 0, dyn_worst_ticks = 0;
-	u64 dyn_worst_add = 0, dyn_worst_apply = 0;
-	ISpatial* dyn_worst_sp = nullptr;
-	IRenderable* dyn_worst_r = nullptr;
 
 	//	The view entity's light trace, forced once per frame. R4 does exactly
 	//	this in the normal phase of its dynamic collection
@@ -2745,7 +2505,6 @@ void CRender::render_scene_dynamic()
 			if (!view->getDestroy())
 				if (CROS_impl* R = (CROS_impl*)view->ROS())
 					R->update(view);
-	const u64 dyn_t1 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 
 	//	Retained scratch (m_scene_dyn_renderables, r5.h) instead of a fresh
 	//	local: this function has no early return once populated and always
@@ -2754,7 +2513,6 @@ void CRender::render_scene_dynamic()
 	g_SpatialSpace->q_frustum(m_scene_dyn_renderables, ISpatial_DB::O_ORDERED,
 	                          STYPE_RENDERABLE | STYPE_RENDERABLESHADOW,
 	                          ViewBase);
-	const u64 dyn_t2 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 
 	//	Sector-presence + camera-visible-sector + per-sector-frustum + HOM admission refinement, R4's r__dsgraph_render.cpp
 	//	verbatim (the per-item loop AFTER its own broad-phase q_frustum(i_frustum) call, the same two-layer shape R5's
@@ -2813,35 +2571,7 @@ void CRender::render_scene_dynamic()
 		set_Object(r);
 		//	Particle objects are not in this query's mask; they are drawn by
 		//	render_scene_particles in the forward section.
-		//	One QPC pair per drawn object; add_Dynamic's own scope and
-		//	apply_object's pair (armed by `on`) report back through s_dyn_probe.
-		u64 dyn_obj_t0 = 0;
-		if (RenderDebug::Enabled())
-		{
-			s_dyn_probe.add_ticks = 0;
-			s_dyn_probe.apply_ticks = 0;
-			s_dyn_probe.on = true;
-			dyn_obj_t0 = CPU::QPC();
-		}
 		r->renderable_Render(this);
-		if (RenderDebug::Enabled())
-		{
-			const u64 obj_dt = CPU::QPC() - dyn_obj_t0;
-			s_dyn_probe.on = false;
-			const u64 add_dt = _min(s_dyn_probe.add_ticks, obj_dt);
-			const u64 apply_dt = _min(s_dyn_probe.apply_ticks, add_dt);
-			dyn_obj_ticks += obj_dt;
-			dyn_add_ticks += add_dt;
-			dyn_apply_ticks += apply_dt;
-			if (obj_dt > dyn_worst_ticks)
-			{
-				dyn_worst_ticks = obj_dt;
-				dyn_worst_add = add_dt;
-				dyn_worst_apply = apply_dt;
-				dyn_worst_sp = s.get();
-				dyn_worst_r = r;
-			}
-		}
 		set_Object();
 		++dyn_drawn;
 	}
@@ -2849,9 +2579,6 @@ void CRender::render_scene_dynamic()
 	//	dynamic capture).
 	if (g_r5_bus_hidden)
 		r5_bus_mask_gather_hidden();
-	const u64 dyn_tc = RenderDebug::Enabled() ? CPU::QPC() : 0;
-	//	Fed unconditionally, matching render_scene_static's own call above.
-	r5_hom_census_add(dyn_hom_tests, dyn_hom_rasters, dyn_occluded);
 	if (RenderDebug::Enabled())
 	{
 		static u32 s_dyn_sector_next = 0;
@@ -2862,66 +2589,10 @@ void CRender::render_scene_dynamic()
 			    u32(m_scene_dyn_renderables.size()), dyn_drawn, dyn_no_sector, dyn_unreached,
 			    dyn_occluded, dyn_frustum, dyn_hom_tests, dyn_hom_rasters);
 	}
-	//	The frame's split. The spike line is decided and printed before
-	//	the clear so its names are built while the spatial share-count still
-	//	pins the worst object; its `tot` is therefore the function minus the
-	//	clear (a few microseconds of refcount drops, its own bucket below).
-	u64 dyn_b[R5DynProbe::B_COUNT] = {};
-	if (RenderDebug::Enabled())
-	{
-		dyn_b[R5DynProbe::B_ROS] = dyn_t1 - dyn_t0;
-		dyn_b[R5DynProbe::B_SQ] = dyn_t2 - dyn_t1;
-		dyn_b[R5DynProbe::B_HOM] = (dyn_tc - dyn_t2) - _min(dyn_obj_ticks, dyn_tc - dyn_t2);
-		dyn_b[R5DynProbe::B_GAME] = dyn_obj_ticks - dyn_add_ticks;
-		dyn_b[R5DynProbe::B_APPLY] = dyn_apply_ticks;
-		dyn_b[R5DynProbe::B_DRAW] = dyn_add_ticks - dyn_apply_ticks;
-		const u64 pre_clear_tot = dyn_tc - dyn_t0;
-		if (pre_clear_tot > u64(4.0e-3 * double(CPU::qpc_freq)))
-		{
-			++s_dyn_probe.w.spikes;
-			static u32 s_dyn_spike_next = 0;
-			if (r5_throttled(s_dyn_spike_next, 1000))
-			{
-				CObject* obj = dyn_worst_sp ? dyn_worst_sp->dcast_CObject() : nullptr;
-				shared_str vis_name;
-				if (dyn_worst_r && dyn_worst_r->renderable.visual)
-					vis_name = static_cast<dxRender_Visual*>(dyn_worst_r->renderable.visual)->getDebugName();
-				const u64 w_game = dyn_worst_ticks - dyn_worst_add;
-				const u64 w_draw = dyn_worst_add - dyn_worst_apply;
-				const char* dom = (w_game >= dyn_worst_apply && w_game >= w_draw) ? "game"
-				                : (dyn_worst_apply >= w_draw)                      ? "apply"
-				                                                                   : "draw";
-				const double km = 1000.0 / double(CPU::qpc_freq);
-				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-				    "VK dyn spike: frame=%u tot=%.3fms worst=\"%s\" vis=\"%s\" obj=%.3fms dom=%s", Device.dwFrame,
-				    double(pre_clear_tot) * km, obj ? obj->cNameSect_str() : "<non-obj>",
-				    vis_name.size() ? vis_name.c_str() : "<none>", double(dyn_worst_ticks) * km, dom);
-			}
-		}
-	}
 	//	The spatial share-count is the only lock holding the renderable's
 	//	reference alive across the query. Releasing them here is what the
 	//	dsgraph's destructor does when the scope exits.
-	const u64 dyn_clear_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 	m_scene_dyn_renderables.clear();
-	if (RenderDebug::Enabled())
-	{
-		dyn_b[R5DynProbe::B_CLEAR] = CPU::QPC() - dyn_clear_t0;
-		R5DynProbe::Window& w = s_dyn_probe.w;
-		u64 tot = 0;
-		for (u32 i = 0; i < R5DynProbe::B_COUNT; ++i)
-		{
-			w.sum[i] += dyn_b[i];
-			tot += dyn_b[i];
-		}
-		if (tot > w.max_tot)
-		{
-			w.max_tot = tot;
-			for (u32 i = 0; i < R5DynProbe::B_COUNT; ++i)
-				w.max_split[i] = dyn_b[i];
-		}
-		++w.frames;
-	}
 }
 
 //	Particles, drawn in the scope that matches their element's output layout. The particle blender is shared and
@@ -3144,47 +2815,6 @@ void CRender::render_scene_particles_gbuffer()
 		++part_routed;
 		r5_route_particle_item(V, r->renderable.xform, s);
 	}
-	//	Fed unconditionally, matching render_scene_static/render_scene_dynamic's
-	//	own calls above - this is the LAST of the three per-frame HOM walks
-	//	(static, dynamic, then this one) in CRender::Render's own call order,
-	//	so by this point the frame's aggregate is complete and safe to print.
-	r5_hom_census_add(part_hom_tests, part_hom_rasters, part_occluded);
-	{
-		//	Not gated on RenderDebug::Enabled(): this is the one line needed to confirm or refute the HOM fail-open seam without
-		//	-dxdebug for the per-walk breakdowns above. `resolved` sums the sibling counters of hom_tests/dyn_hom_tests/part_hom_tests
-		//	(calls where Device.dwFrame >= vis.hom_frame, i.e. NOT answered by the frame-delay cache - a genuine HOM.visible() body
-		//	execution, HOM.cpp) and `rejected` sums the three walks' occluded counts. Device.Statistic->RenderCALC_HOM is the SAME timer
-		//	CHOM::Render() wraps and rs_stats' "HOM: %.2fms, %d" line reads, printed here so one capture shows both sides: `resolved`
-		//	nonzero while render_calls/render_ms stay at/near zero pins the seam to CHOM::Render() never doing real rasterization work
-		//	(bEnabled false, or Render_DB's frustum_query against the .hom model coming back empty - HOM.cpp) rather than to a
-		//	downstream verdict being dropped.
-		static u32 s_hom_agg_next = 0;
-		if (r5_throttled(s_hom_agg_next, 5000))
-			VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK hom: frame %u - issued %u resolved %u rejected %u | "
-			    "CHOM::Render calls %u cost %.2fms (rs_stats HOM line, HOM.cpp:283-288)",
-			    s_hom_agg_frame, s_hom_agg_issued, s_hom_agg_resolved, s_hom_agg_rejected,
-			    Device.Statistic->RenderCALC_HOM.count, Device.Statistic->RenderCALC_HOM.result);
-		//	Spot/point/rain flora aggregate, own throttle state but the SAME
-		//	5s period as the HOM line above (kept independent, not chained
-		//	off s_hom_agg_next: r5_throttled mutates its `next` argument by
-		//	reference on every call, so reusing that variable here would
-		//	advance its deadline a second time and this line would never
-		//	fire) - see r5_flora_smap_census_add's own comment (ahead of
-		//	render_scene_static) for why this is summed across every
-		//	render_smap_static call this frame instead of printed per-call,
-		//	and why it is explicitly NOT the flora total (render_scene_static's
-		//	'VK flora:' and render_scene_smap's 'VK flora sun-smap:' each
-		//	feed the same rs_stats FLORA counter from their own admission
-		//	surface).
-		static u32 s_flora_smap_agg_next = 0;
-		if (r5_throttled(s_flora_smap_agg_next, 5000))
-			VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK flora spot/point/rain: frame %u - %u considered, %u "
-			    "admitted | rejected - %u type/shader/noshadow, %u frustum, %u "
-			    "ssa-discard, %u no-element, %u ring-starved",
-			    s_flora_smap_agg_frame, s_flora_smap_agg_considered, s_flora_smap_agg_admitted,
-			    s_flora_smap_agg_rej_type_filter, s_flora_smap_agg_rej_frustum, s_flora_smap_agg_rej_ssa,
-			    s_flora_smap_agg_rej_no_element, s_flora_smap_agg_rej_starved);
-	}
 	if (RenderDebug::Enabled())
 	{
 		static u32 s_part_sector_next = 0;
@@ -3255,7 +2885,7 @@ void CRender::apply_object(IRenderable* O)
 	RCache.hemi.set_glowing(sil_glow_color.x, sil_glow_color.y, sil_glow_color.z, O->GetGlowing());
 }
 
-//	The ROS half of apply_object for a shadow caster (r__vk_smap_dyn_apply 1).
+//	The ROS half of apply_object for a shadow caster.
 //	Same guarantee as apply_object's own downcast: ros_create makes every
 //	ROS a CROS_impl.
 static inline void r5_ros_pump(IRenderable* O)
@@ -3285,9 +2915,6 @@ static bool r5_ssa_discard_dynamic(dxRender_Visual* V, float distSQ)
 
 void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 {
-	//	Armed only inside render_scene_dynamic's renderable_Render under
-	//	-dxdebug; otherwise a single bool test here and in the destructor.
-	R5DynAddScope dyn_add_scope;
 	if (!piVisual || !xform)
 		return;
 
@@ -3700,17 +3327,11 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 						CCustomFOVInitializer fov_projection(smap ? 0.f : val_fCustomFOV, !m_in_hud);
 						RCache.set_xform_world(*xform);
 						RCache.set_Element(E, iPass);
-						//	apply_object (the ROS pump) timed on its own while
-						//	render_scene_dynamic has the probe armed.
-						const u64 dyn_apply_t0 = s_dyn_probe.on ? CPU::QPC() : 0;
-						//	The same two calls timed separately for the shadow-caster capture.
-						const bool smap_probe = smap && RenderDebug::Enabled();
-						const u64 smap_t0 = smap_probe ? CPU::QPC() : 0;
-						//	r__vk_smap_dyn_apply 1: a shadow caster skips apply_lmaterial
+						//	A shadow caster skips apply_lmaterial
 						//	(its outputs are dead for shadow element shaders) but
 						//	keeps the ROS pump - update_smooth feeds get_luminocity()
 						//	and rain for casters outside the camera frustum.
-						const bool smap_full = !smap || r__vk_smap_dyn_apply == 0;
+						const bool smap_full = !smap;
 						if (smap_full)
 						{
 							apply_object(val_pObject);
@@ -3724,18 +3345,8 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 							RCache.bus_object.apply(val_pObject);
 							r5_ros_pump(val_pObject);
 						}
-						if (s_dyn_probe.on)
-							s_dyn_probe.apply_ticks += CPU::QPC() - dyn_apply_t0;
-						const u64 smap_t1 = smap_probe ? CPU::QPC() : 0;
 						if (smap_full)
 							apply_lmaterial();
-						if (smap_probe)
-						{
-							s_smap_dyn_apply.obj_ticks += smap_t1 - smap_t0;
-							if (smap_full)
-								s_smap_dyn_apply.lmat_ticks += CPU::QPC() - smap_t1;
-							++s_smap_dyn_apply.calls;
-						}
 						{
 							const float LOD = calcLOD(ssa, V->vis.sphere.R);
 							set_LOD(LOD);
@@ -3757,11 +3368,7 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 							V->Render(LOD);
 						}
 						if (smap)
-						{
 							++m_smap_dyn_draws;
-							if (RenderDebug::Enabled())
-								++s_smap_dyn_apply.draws;
-						}
 					}
 				}
 			}
@@ -4448,7 +4055,7 @@ void CRender::Render()
 				//	r5_ssfxsssext_slot_of, so no stale mask is ever applied.
 				//	The else-arm's clear keeps running: a skipped producer
 				//	whites the mask out exactly like quality.w dropping to 0.
-				if (ps_ssfx_sss_quality.w > 0.f && !(r__vkdebug_ssfx_mask & 16))
+				if (ps_ssfx_sss_quality.w > 0.f)
 				{
 					Target->phase_ssfx_sss_ext();
 					sss_extended_rendered = true;
@@ -4640,7 +4247,7 @@ void CRender::Render()
 				//	R__vkdebug_ssfx_mask bit 2 (IL) skips the IL stage. Its result
 				//	IS consumed: the combine binds rt_ssfx_temp2 as ssfx_il, so the
 				//	bit is visible.
-				if (RImplementation.o.ssfx_il && ps_ssfx_il.y > 0.f && !(r__vkdebug_ssfx_mask & 2))
+				if (RImplementation.o.ssfx_il && ps_ssfx_il.y > 0.f)
 				{
 					il_drawn = Target->phase_ssfx_il();
 					ssfx_prevpos_required = il_drawn || ssfx_prevpos_required;
@@ -4699,8 +4306,7 @@ void CRender::Render()
 			//	other consumer this frame. PRIME suspect for the full-frame
 			//	smear + reflective-wall report (SSR first ran the same build
 			//	both symptoms appeared).
-			if (RImplementation.o.ssfx_ssr && !Device.m_SecondViewport.IsSVPFrame() && !r__vkdebug_gbuffer &&
-			    !(r__vkdebug_ssfx_mask & 1))
+			if (RImplementation.o.ssfx_ssr && !Device.m_SecondViewport.IsSVPFrame() && !r__vkdebug_gbuffer)
 			{
 				ssfx_prevpos_required = true;
 				Target->phase_ssfx_ssr();
@@ -5363,51 +4969,7 @@ void CRender::Render()
 				    u32(g_r5_scenebegin_visuals / s_census_frames), u32(g_r5_scenebegin_admitted / s_census_frames),
 				    s_sky_mv_frames, s_census_frames);
 			}
-			//	'VK dyn split:' (nothing printed for a window with no
-			//	dynamic frame), then reset.
-			r5_dyn_probe_flush();
-			//	'VK smap dyn apply:' (nothing printed for a window with no
-			//	timed shadow-caster call), then reset.
-			r5_smap_dyn_apply_flush(s_census_frames);
-			//	'VK mdi probe:' (nothing printed for a window with no key
-			//	frame), then reset.
-			r5_mdi_probe_flush(s_census_frames);
-			//	'VK mdi:' (nothing printed for a window with no queued
-			//	draw and no cross-check), then reset.
-			r5_mdi_stats_flush(s_census_frames);
-			//	How much of the 'draw' cost is descriptor/state churn (bind+lmat+cull, charged once PER RUN) versus real submission
-			//	(lod+submit, charged PER DRAW)? SUM is compared to THIS report's own ms_draw above, not vk_stats, because ms_draw already IS
-			//	the vk_stats-comparable figure ('VK scene begin:' prints it against 'vk_stats scene begin cpu' one line up); the remainder
-			//	is loop iteration/budget-check housekeeping this split's buckets do not cover, same shape as walk/admit's own residual -
-			//	printed, never absorbed into a bucket.
 			{
-				//	Recomputed rather than shared with the 'VK scene begin:'
-				//	block above: that block's own ms_draw is a LOCAL closed
-				//	over by its own braces, out of scope
-				//	here - same g_r5_phase_ticks[R5P_draw]*k expression,
-				//	still the identical window (g_r5_phase_ticks is not
-				//	reset until the very end of this report, below).
-				const float ms_draw = float(double(g_r5_phase_ticks[R5P_draw]) * k);
-				const float ms_lod = float(double(g_draw_split_lod_ticks) * k);
-				const float ms_bind = float(double(g_draw_split_bind_ticks) * k);
-				const float ms_lmat = float(double(g_draw_split_lmat_ticks) * k);
-				const float ms_cull = float(double(g_draw_split_cull_ticks) * k);
-				const float ms_submit = float(double(g_draw_split_submit_ticks) * k);
-				const float draw_sum = ms_lod + ms_bind + ms_lmat + ms_cull + ms_submit;
-				const u32 draws_per_frame = u32(g_draw_split_draws / s_census_frames);
-				const u64 draw_split_total_ticks = g_draw_split_lod_ticks + g_draw_split_bind_ticks +
-					g_draw_split_lmat_ticks + g_draw_split_cull_ticks + g_draw_split_submit_ticks;
-				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK draw split: lod %.3f bind %.3f lmat %.3f cull %.3f "
-				    "submit %.3f | SUM %.3f remainder %.3f ms/frame (draw %.3f) | draws %u runs %u ring %uKB | "
-				    "%.2f us/draw | %u frames",
-				    ms_lod, ms_bind, ms_lmat, ms_cull, ms_submit, draw_sum, ms_draw - draw_sum, ms_draw,
-				    draws_per_frame, u32(g_draw_split_runs / s_census_frames),
-				    u32(g_draw_split_ring_bytes / s_census_frames / 1024),
-				    g_draw_split_draws ? float(double(draw_split_total_ticks) * 1000000.0 /
-				                               (double(CPU::qpc_freq) * double(g_draw_split_draws)))
-				                        : 0.f,
-				    s_census_frames);
-				//	Own line: the 'VK draw split:' format above is parsed.
 				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
 				    "VK lmat elide: lmat applied %u elided %u (%u frames, %u runs/frame, %.1f%% elided)",
 				    m_lmat_applied, m_lmat_elided, s_census_frames,
@@ -5417,54 +4979,19 @@ void CRender::Render()
 				        : 0.f);
 				m_lmat_applied = 0;
 				m_lmat_elided = 0;
-				g_draw_split_lod_ticks = 0;
-				g_draw_split_bind_ticks = 0;
-				g_draw_split_lmat_ticks = 0;
-				g_draw_split_cull_ticks = 0;
-				g_draw_split_submit_ticks = 0;
-				g_draw_split_draws = 0;
-				g_draw_split_runs = 0;
-				g_draw_split_ring_bytes = 0;
 			}
 			//	Must read 0 once every bucket size a scene actually uses has been touched once (warm-up) - see ensure_spot_smap_size's
 			//	comment (r5_rendertarget_accum.cpp) for what counts as a resize here (an actual GPU allocation, never a bucket-to-bucket
-			//	repoint). THREE counter groups follow, kept visibly separate because their denominators differ: the walk-site group counts
-			//	light-slot walks, the basis-gate group counts HUD-light apply brackets, and the camera lane counts frames that had a
-			//	previous basis to diff against. Never divide one group's numerator by another group's denominator.
-			//	The first two answer different questions - the gate says how often the >EPS basis-move test fired, the walk-site says what
-			//	the walk then did - and a DISAGREEMENT between them is itself the finding: hud resets/frame well above hud gate
-			//	resets/frame means something other than the basis move is driving the HUD walk, and gate resets with no matching walk reset
-			//	means the gate fired on a slot that had nothing cached to drop. The camera lane makes the reset/apply ratio attributable: a
-			//	window with resets == applies and a still camera means something other than movement is dropping the frozen list.
-			//	`n/a`, never a zero rate, when a kind's walk population was EMPTY for the whole window: 0.00 reads as "walks ran and none
-			//	of them were fresh", a stronger claim than "this kind never reached the walk". An empty HUD population is NORMAL:
-			//	render_smap_static_cached is reached only from render_spot_smap and render_point_smap, both gated on
-			//	CLight_R5::is_shadowing(), so a non-shadowing HUD light never appears here, while a shadowing hud_mode light does whenever it
-			//	is active and admitted. Both kinds keep identical field names and order either way, so the two stay diffable
-			//	line-for-line.
-			string128 cache_row[2];
-			for (u32 kind = 0; kind < 2; ++kind)
-			{
-				if (s_static_cache_fresh[kind] + s_static_cache_frozen[kind])
-					xr_sprintf(cache_row[kind], "fresh %.2f frozen %.2f reset|retry %.2f",
-					    float(s_static_cache_fresh[kind]) / float(s_census_frames),
-					    float(s_static_cache_frozen[kind]) / float(s_census_frames),
-					    float(s_static_cache_reset[kind]) / float(s_census_frames));
-				else
-					xr_sprintf(cache_row[kind], "fresh n/a frozen n/a reset|retry n/a");
-			}
+			//	repoint). TWO counter groups follow, kept visibly separate because their denominators differ: the basis-gate group counts
+			//	HUD-light apply brackets, and the camera lane counts frames that had a previous basis to diff against. Never divide one
+			//	group's numerator by another group's denominator.
 			VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK smap: %u resizes this frame (%.3f avg/frame over %u frames) | buckets 768/1024/1280/1536 | "
-			    "static-cache per light-slot walk/frame - world %s, hud %s | hud basis gate per HUD-light apply/frame "
-			    "(different denominator, do not compare to the counts left of this) - applies %.2f resets %.2f | "
-			    "camera basis moved %u of %u sampled frames (third denominator, EPS gate, same test as hud basis)",
+			    "hud basis gate per HUD-light apply/frame - applies %.2f resets %.2f | "
+			    "camera basis moved %u of %u sampled frames (second denominator, EPS gate, same test as hud basis)",
 			    s_smap_resizes, float(s_smap_resizes) / float(s_census_frames), s_census_frames,
-			    cache_row[0], cache_row[1],
 			    float(g_r5_hud_basis_applies) / float(s_census_frames),
 			    float(g_r5_hud_basis_resets) / float(s_census_frames),
 			    s_cam_moved, s_cam_sampled);
-			ZeroMemory(s_static_cache_fresh, sizeof(s_static_cache_fresh));
-			ZeroMemory(s_static_cache_frozen, sizeof(s_static_cache_frozen));
-			ZeroMemory(s_static_cache_reset, sizeof(s_static_cache_reset));
 			g_r5_hud_basis_applies = 0;
 			g_r5_hud_basis_resets = 0;
 			//	Event counts, never slot counts - position/
@@ -5487,350 +5014,6 @@ void CRender::Render()
 			//	still has a predecessor to diff against.
 			s_cam_moved = 0;
 			s_cam_sampled = 0;
-			//	The frozen shadow-replay cost split - see the probe's own
-			//	comment (render_smap_static_cached, this file) for the
-			//	hypotheses it settles. 'switches' vs 'draws' says whether the
-			//	replay list is element-diverse (grouping can help) or already
-			//	grouped (it cannot); set_Element vs Render says which side of
-			//	the per-draw pair actually owns the time.
-			if (g_smap_replay_draws)
-				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK smap replay: %u draws | %u element switches (%.1f%%) | "
-				    "set_Element %.2f ms/frame | Render %.2f ms/frame | %.1f us/draw",
-				    g_smap_replay_draws, g_smap_replay_elem_switches,
-				    100.f * float(g_smap_replay_elem_switches) / float(g_smap_replay_draws),
-				    float(double(g_smap_replay_setelem_ticks) * k),
-				    float(double(g_smap_replay_render_ticks) * k),
-				    float(double(g_smap_replay_setelem_ticks + g_smap_replay_render_ticks) * 1000.0 /
-				          (double(CPU::qpc_freq) * double(g_smap_replay_draws)) * 1000.0));
-			g_smap_replay_setelem_ticks = 0;
-			g_smap_replay_render_ticks = 0;
-			g_smap_replay_elem_switches = 0;
-			g_smap_replay_draws = 0;
-			//	SmapSplit: gather/cull/resolve/draw/setup breakdown per
-			//	shadow-map kind, one line each so a heterogeneous format (sun
-			//	has no "gathered" concept, point alone has a real "faces"
-			//	count) does not have to be forced into one shared template.
-			//	Each SUM is compared to the SAME g_r5_phase_ticks[] figure
-			//	the top-level 'VK cost:' line already prints for that pass
-			//	(smap/smapS/smapP/rain) - still valid here, not reset until
-			//	below.
-			{
-				//	`cull` below is DERIVED (loop minus resolve minus draw),
-				//	never measured directly - loop_ticks already contains
-				//	resolve/draw's own span (see g_sun_split_loop_ticks'
-				//	declaration comment), so adding a fourth measured bucket
-				//	would double-count. `_max(0.f, ..)` is a DISPLAY-only clamp
-				//	against float rounding on three independently-accumulated
-				//	QPC sums; the unclamped subtraction still feeds nothing
-				//	else, so it cannot hide a real negative here. Invariant:
-				//	SUM never adds resolve/draw a second time
-				//	(gather+setup+loop only - loop already covers
-				//	cull+resolve+draw), remainder is ALWAYS signed (%+.3f), and
-				//	a remainder < 0 (bucket exceeds parent, which the
-				//	derivation above is meant to prevent) prints an explicit
-				//	marker instead of a quiet negative number.
-				const float ms_smap_sun = float(double(g_r5_phase_ticks[R5P_smap]) * k);
-				const float ms_gather = float(double(g_sun_split_gather_ticks) * k);
-				const float ms_loop = float(double(g_sun_split_loop_ticks) * k);
-				const float ms_resolve = float(double(g_sun_split_resolve_ticks) * k);
-				const float ms_draw = float(double(g_sun_split_draw_ticks) * k);
-				const float ms_setup = float(double(g_sun_split_setup_ticks) * k);
-				const float ms_cullcpu = float(double(g_sun_split_cullcpu_ticks) * k);
-				const float ms_cull = _max(0.f, ms_loop - ms_resolve - ms_draw);
-				const float sun_sum = ms_gather + ms_setup + ms_loop;
-				const float sun_remainder = ms_smap_sun - sun_sum;
-				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK smap split: sun gather %.3f setup %.3f loop %.3f "
-				    "(cull~%.3f resolve %.3f draw %.3f) | SUM %.3f remainder %+.3f ms/frame (smap %.3f%s, "
-				    "independent census window vs vk_stats 'smap begin' cpu - treat close values as "
-				    "corroboration, not identity) | sectors %u gathered n/a(map,not-list) castable %u/%u "
-				    "excludedStatic %u (SunCastableList: precomputed once/level, no longer re-tested per "
-				    "cascade) | tested %u "
-				    "rejType %u rejNoSector %u rejUnreached %u rejFrustum %u resolved %u drawn %u "
-				"budget-breaks n/a | static multipass elems/frame - strict %u forward %u | %u frames | "
-				    "cull-cpu %.3f ms/frame (the cull's own CPU time, worker or inline; not in SUM)",
-				    ms_gather, ms_setup, ms_loop, ms_cull, ms_resolve, ms_draw, sun_sum, sun_remainder,
-				    ms_smap_sun, sun_remainder < 0.f ? " -- IMPOSSIBLE: bucket exceeds parent" : "",
-				    u32(g_sun_split_sectors_reached / s_census_frames),
-				    u32(m_sun_castable.size()), u32(Visuals.size()), m_sun_castable_excluded,
-				    u32(g_sun_split_tested / s_census_frames),
-				    u32(g_sun_split_rejected_type / s_census_frames),
-				    u32(g_sun_split_rejected_no_sector / s_census_frames),
-				    u32(g_sun_split_rejected_unreached / s_census_frames),
-				    u32(g_sun_split_rejected_frustum / s_census_frames),
-				    u32(g_sun_split_resolved / s_census_frames), u32(g_sun_split_drawn / s_census_frames),
-				    u32(s_sun_strict_multipass / s_census_frames),
-				    u32(s_sun_forward_multipass / s_census_frames), s_census_frames, ms_cullcpu);
-				g_sun_split_gather_ticks = 0;
-				g_sun_split_loop_ticks = 0;
-				g_sun_split_resolve_ticks = 0;
-				g_sun_split_draw_ticks = 0;
-				g_sun_split_setup_ticks = 0;
-				g_sun_split_cullcpu_ticks = 0;
-				g_sun_split_sectors_reached = 0;
-				g_sun_split_tested = 0;
-				g_sun_split_rejected_type = 0;
-				g_sun_split_rejected_no_sector = 0;
-				g_sun_split_rejected_unreached = 0;
-				g_sun_split_rejected_frustum = 0;
-				g_sun_split_resolved = 0;
-				g_sun_split_drawn = 0;
-				s_sun_strict_multipass = 0;
-				s_sun_forward_multipass = 0;
-				//	Where the sun remainder above goes - see the
-				//	s_sun_dyn_* declaration comment for what each bucket spans.
-				//	Printed as a separate line so the line above keeps its
-				//	exact format. `unattributed` is what is still left of the
-				//	remainder after these four buckets (signed).
-				{
-					const float ms_dyn_query = float(double(s_sun_dyn_query_ticks) * k);
-					const float ms_dyn_render = float(double(s_sun_dyn_render_ticks) * k);
-					const float ms_tsh_drain = float(double(s_sun_tsh_drain_ticks) * k);
-					const float ms_details = float(double(s_sun_details_ticks) * k);
-					const float ms_buckets = ms_dyn_query + ms_dyn_render + ms_tsh_drain + ms_details;
-					VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK smap split: sun remainder dyn_query %.3f dyn_render %.3f "
-					    "tsh_drain %.3f details %.3f | BUCKETS %.3f of remainder %+.3f, unattributed %+.3f ms/frame | "
-					    "dyn casters %u renderable_Render calls %u /frame | distinct renderables by cascades "
-					    "rendered into: x1 %u x2 %u x3+ %u /frame | tsh entries %u /frame | detail cascades %u /frame | "
-					    "%u frames",
-					    ms_dyn_query, ms_dyn_render, ms_tsh_drain, ms_details, ms_buckets, sun_remainder,
-					    sun_remainder - ms_buckets, u32(s_sun_dyn_casters / s_census_frames),
-					    u32(s_sun_dyn_calls / s_census_frames), u32(s_sun_dyn_mult[1] / s_census_frames),
-					    u32(s_sun_dyn_mult[2] / s_census_frames),
-					    u32(s_sun_dyn_mult[R5_SMAP_CASCADES] / s_census_frames),
-					    u32(s_sun_tsh_entries / s_census_frames), u32(s_sun_details_drawn / s_census_frames),
-					    s_census_frames);
-					s_sun_dyn_query_ticks = 0;
-					s_sun_dyn_render_ticks = 0;
-					s_sun_tsh_drain_ticks = 0;
-					s_sun_details_ticks = 0;
-					s_sun_dyn_casters = 0;
-					s_sun_dyn_calls = 0;
-					s_sun_tsh_entries = 0;
-					s_sun_details_drawn = 0;
-					ZeroMemory(s_sun_dyn_mult, sizeof(s_sun_dyn_mult));
-					//	'VK sun casc[0..2]:' / 'VK sun texel:' / 'VK sun c2 stab:'
-					//	(nothing printed for a window with no sun frame), then reset.
-					r5_sun_probe_flush(k, s_census_frames);
-				}
-			}
-			{
-				const float ms_smap_spot = float(double(g_r5_phase_ticks[R5P_smap_spot]) * k);
-				const float ms_gather = float(double(g_smap_split_gather_ticks[SMAP_SPLIT_SPOT]) * k);
-				const float ms_cull = float(double(g_smap_split_cull_ticks[SMAP_SPLIT_SPOT]) * k);
-				const float ms_resolve = float(double(g_smap_split_resolve_ticks[SMAP_SPLIT_SPOT]) * k);
-				const float ms_draw = float(double(g_smap_split_draw_ticks[SMAP_SPLIT_SPOT]) * k);
-				const float ms_setup = float(double(g_smap_split_setup_ticks[SMAP_SPLIT_SPOT]) * k);
-				const float spot_sum = ms_gather + ms_cull + ms_resolve + ms_draw + ms_setup;
-				const float spot_remainder = ms_smap_spot - spot_sum;
-				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK smap split: spot gather %.3f cull %.3f resolve %.3f "
-				    "draw %.3f setup %.3f | SUM %.3f remainder %+.3f ms/frame (smapS %.3f%s, compare to "
-				    "vk_stats 'spot smap begin' cpu) | sectors %u gathered %u drawn %u budget-breaks n/a | "
-				    "static multipass elems/frame - strict %u forward %u | %u frames",
-				    ms_gather, ms_cull, ms_resolve, ms_draw, ms_setup, spot_sum, spot_remainder,
-				    ms_smap_spot, spot_remainder < 0.f ? " -- IMPOSSIBLE: bucket exceeds parent" : "",
-				    u32(g_smap_split_sectors_reached[SMAP_SPLIT_SPOT] / s_census_frames),
-				    u32(g_smap_split_gathered[SMAP_SPLIT_SPOT] / s_census_frames),
-				    u32(g_smap_split_drawn[SMAP_SPLIT_SPOT] / s_census_frames),
-				    u32(s_smap_strict_multipass[SMAP_SPLIT_SPOT] / s_census_frames),
-				    u32(s_smap_forward_multipass[SMAP_SPLIT_SPOT] / s_census_frames), s_census_frames);
-				//	The per-spot fixed cost vs draw cost the line above
-				//	cannot separate (see the s_spot_* declaration comment).
-				//	scope = the existing setup bucket read above; other = total
-				//	minus every timed piece (epilogue + untimed gap); caller-side
-				//	= what R5P_smap_spot holds beyond render_spot_smap itself
-				//	(scissor, the scope reopen after it).
-				{
-					const float sp_prep = float(double(s_spot_prep_ticks) * k);
-					const float sp_static = float(double(s_spot_static_ticks) * k);
-					const float sp_dyn = float(double(s_spot_dyn_ticks) * k);
-					const float sp_detail = float(double(s_spot_detail_ticks) * k);
-					const float sp_total = float(double(s_spot_total_ticks) * k);
-					const float sp_other = sp_total - sp_prep - ms_setup - sp_static - sp_dyn - sp_detail;
-					const double per_spot = s_spot_lights ? double(s_census_frames) / double(s_spot_lights) : 0.0;
-					VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK smap split: spot fixed prep %.3f scope %.3f other %+.3f | "
-					    "draw static %.3f dyn %.3f detail %.3f | total %.3f (smapS %.3f, caller-side %+.3f) ms/frame | "
-					    "per spot fixed %.3f draw %.3f ms | spots %.2f zero-draw %.2f /frame | %u frames",
-					    sp_prep, ms_setup, sp_other, sp_static, sp_dyn, sp_detail, sp_total, ms_smap_spot,
-					    ms_smap_spot - sp_total, float(double(sp_prep + ms_setup + sp_other) * per_spot),
-					    float(double(sp_static + sp_dyn + sp_detail) * per_spot),
-					    float(s_spot_lights) / float(s_census_frames),
-					    float(s_spot_zero_draw) / float(s_census_frames), s_census_frames);
-					s_spot_prep_ticks = 0;
-					s_spot_static_ticks = 0;
-					s_spot_dyn_ticks = 0;
-					s_spot_detail_ticks = 0;
-					s_spot_total_ticks = 0;
-					s_spot_lights = 0;
-					s_spot_zero_draw = 0;
-				}
-			}
-			{
-				const float ms_smap_point = float(double(g_r5_phase_ticks[R5P_smap_point]) * k);
-				const float ms_gather = float(double(g_smap_split_gather_ticks[SMAP_SPLIT_POINT]) * k);
-				const float ms_cull = float(double(g_smap_split_cull_ticks[SMAP_SPLIT_POINT]) * k);
-				const float ms_resolve = float(double(g_smap_split_resolve_ticks[SMAP_SPLIT_POINT]) * k);
-				const float ms_draw = float(double(g_smap_split_draw_ticks[SMAP_SPLIT_POINT]) * k);
-				const float ms_setup = float(double(g_smap_split_setup_ticks[SMAP_SPLIT_POINT]) * k);
-				const float point_sum = ms_gather + ms_cull + ms_resolve + ms_draw + ms_setup;
-				const float point_remainder = ms_smap_point - point_sum;
-				//	`faces` reuses g_smap_face_passes - read here, BEFORE its
-				//	own reset a few lines below (that reset belongs to the
-				//	pre-existing 'VK smap face:' line; this one only reads).
-				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK smap split: point gather %.3f cull %.3f resolve %.3f "
-				    "draw %.3f setup %.3f | SUM %.3f remainder %+.3f ms/frame (smapP %.3f%s, compare to "
-				    "vk_stats 'point smap begin' cpu) | sectors %u gathered %u drawn %u faces %u "
-				    "budget-breaks n/a | static multipass elems/frame - strict %u forward %u | %u frames",
-				    ms_gather, ms_cull, ms_resolve, ms_draw, ms_setup, point_sum, point_remainder,
-				    ms_smap_point, point_remainder < 0.f ? " -- IMPOSSIBLE: bucket exceeds parent" : "",
-				    u32(g_smap_split_sectors_reached[SMAP_SPLIT_POINT] / s_census_frames),
-				    u32(g_smap_split_gathered[SMAP_SPLIT_POINT] / s_census_frames),
-				    u32(g_smap_split_drawn[SMAP_SPLIT_POINT] / s_census_frames), g_smap_face_passes,
-				    u32(s_smap_strict_multipass[SMAP_SPLIT_POINT] / s_census_frames),
-				    u32(s_smap_forward_multipass[SMAP_SPLIT_POINT] / s_census_frames), s_census_frames);
-			}
-			{
-				//	'rain smap begin' (vk_stats) is expected to read a few tenths of a ms above this SUM even when everything below is
-				//	correct, NOT just when it is broken. CRenderTarget::phase_rain() (r5_rendertarget_accum.cpp, called right after
-				//	render_rain_smap() under the SAME R5_PHASE(R5P_rain) scope) draws its E1/E2/E3 wet-surface compositing quads via
-				//	r5_set_single_RT with NO ClearNextOpen/SetPassName call of its own, so VK_RenderScope::Set()/End()'s name fallback
-				//	(m_pass_name ? m_pass_name : m_clear_armed_by) attributes that GPU/CPU cost to whichever name was LAST armed, which is still
-				//	"rain smap begin" (render_rain_smap's own ClearNextOpen/ClearDepthNextOpen call just above it in the same scope). This is
-				//	vkRenderTarget.cpp's documented "Leak path 1 of 3" (counted via m_stale_clear_latches), a
-				//	vkRenderTarget.cpp/r5_rendertarget_accum.cpp matter outside this file: a POSITIVE remainder on this line is expected until that
-				//	leak is closed; a NEGATIVE one is still the real invariant violation to chase.
-				const float ms_rain = float(double(g_r5_phase_ticks[R5P_rain]) * k);
-				const float ms_gather = float(double(g_smap_split_gather_ticks[SMAP_SPLIT_RAIN]) * k);
-				const float ms_cull = float(double(g_smap_split_cull_ticks[SMAP_SPLIT_RAIN]) * k);
-				const float ms_resolve = float(double(g_smap_split_resolve_ticks[SMAP_SPLIT_RAIN]) * k);
-				const float ms_draw = float(double(g_smap_split_draw_ticks[SMAP_SPLIT_RAIN]) * k);
-				const float ms_setup = float(double(g_smap_split_setup_ticks[SMAP_SPLIT_RAIN]) * k);
-				const float rain_sum = ms_gather + ms_cull + ms_resolve + ms_draw + ms_setup;
-				const float rain_remainder = ms_rain - rain_sum;
-				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK smap split: rain gather %.3f cull %.3f resolve %.3f "
-				    "draw %.3f setup %.3f | SUM %.3f remainder %+.3f ms/frame (rain %.3f%s, compare to "
-				    "vk_stats 'rain smap begin' cpu - that row also currently accumulates phase_rain()'s "
-				    "E1/E2/E3 wet-surface compositing via a stale clear-latch, see this block's own "
-				    "comment; expect it a few tenths of a ms ABOVE this SUM until that leak is fixed) | "
-				    "sectors %u gathered %u drawn %u budget-breaks %u | static multipass elems/frame - "
-				    "strict %u (SKIPPED here, not clipped) forward %u | %u frames",
-				    ms_gather, ms_cull, ms_resolve, ms_draw, ms_setup, rain_sum, rain_remainder, ms_rain,
-				    rain_remainder < 0.f ? " -- IMPOSSIBLE: bucket exceeds parent" : "",
-				    u32(g_smap_split_sectors_reached[SMAP_SPLIT_RAIN] / s_census_frames),
-				    u32(g_smap_split_gathered[SMAP_SPLIT_RAIN] / s_census_frames),
-				    u32(g_smap_split_drawn[SMAP_SPLIT_RAIN] / s_census_frames),
-				    u32(g_smap_split_budget_breaks[SMAP_SPLIT_RAIN] / s_census_frames),
-				    u32(s_smap_strict_multipass[SMAP_SPLIT_RAIN] / s_census_frames),
-				    u32(s_smap_forward_multipass[SMAP_SPLIT_RAIN] / s_census_frames), s_census_frames);
-			}
-			ZeroMemory(g_smap_split_gather_ticks, sizeof(g_smap_split_gather_ticks));
-			ZeroMemory(g_smap_split_cull_ticks, sizeof(g_smap_split_cull_ticks));
-			ZeroMemory(g_smap_split_resolve_ticks, sizeof(g_smap_split_resolve_ticks));
-			ZeroMemory(g_smap_split_draw_ticks, sizeof(g_smap_split_draw_ticks));
-			ZeroMemory(g_smap_split_setup_ticks, sizeof(g_smap_split_setup_ticks));
-			ZeroMemory(g_smap_split_sectors_reached, sizeof(g_smap_split_sectors_reached));
-			ZeroMemory(g_smap_split_gathered, sizeof(g_smap_split_gathered));
-			ZeroMemory(g_smap_split_drawn, sizeof(g_smap_split_drawn));
-			ZeroMemory(s_smap_strict_multipass, sizeof(s_smap_strict_multipass));
-			ZeroMemory(s_smap_forward_multipass, sizeof(s_smap_forward_multipass));
-			ZeroMemory(g_smap_split_budget_breaks, sizeof(g_smap_split_budget_breaks));
-			//	Second pass: which step of the per-face pass owns the ~2.1 ms
-			//	the replay probe cannot account for. 'static' minus the replay
-			//	pair above isolates the gather; 'scope' is the depth-clear
-			//	scope open plus eager apply plus three xform uploads; 'dynamic'
-			//	is the per-face spatial query.
-			if (g_smap_face_passes)
-				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK smap face: %u face passes | size %.2f | scope %.2f | static %.2f | "
-				    "dynamic %.2f | detail %.2f ms/frame | %.1f us/face",
-				    g_smap_face_passes,
-				    float(double(g_smap_face_size_ticks) * k), float(double(g_smap_face_scope_ticks) * k),
-				    float(double(g_smap_face_static_ticks) * k), float(double(g_smap_face_dynamic_ticks) * k),
-				    float(double(g_smap_face_detail_ticks) * k),
-				    float(double(g_smap_face_size_ticks + g_smap_face_scope_ticks + g_smap_face_static_ticks +
-				                 g_smap_face_dynamic_ticks + g_smap_face_detail_ticks) *
-				          1000000.0 / (double(CPU::qpc_freq) * double(g_smap_face_passes))));
-			//	4C-0: frozen-light static-depth cache telemetry, one pair of new
-			//	lines per window (the 'VK smap face:' line above is unchanged).
-			//	Q+D = that line's 'dynamic' (point faces); frozen is
-			//	m_static_caster_frames[slot] >= 32u per light per slot.
-			if (g_smap_frz_point_total || g_smap_frz_spot_total)
-			{
-				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK smap frozen: point faces total %u frozen %u (dyn0 %u dyn>0 %u) | "
-				    "spot passes total %u frozen %u (dyn0 %u dyn>0 %u) | static draws in frozen faces %u | "
-				    "dyn query ms/frame %.3f dyn draw ms/frame %.3f (%u frames)",
-				    g_smap_frz_point_total, g_smap_frz_point_frozen, g_smap_frz_point_dyn0, g_smap_frz_point_dynN,
-				    g_smap_frz_spot_total, g_smap_frz_spot_frozen, g_smap_frz_spot_dyn0, g_smap_frz_spot_dynN,
-				    g_smap_frz_static_draws, float(double(g_smap_face_dynq_ticks) * k),
-				    float(double(g_smap_face_dynd_ticks) * k), s_census_frames);
-				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK smap static casters: visual types [t0 %u t6 %u t7 %u t11 %u other %u] | "
-				    "detail/grass faces %u | frozen-face size changes %u (window)",
-				    g_smap_frz_vtype[0], g_smap_frz_vtype[1], g_smap_frz_vtype[2], g_smap_frz_vtype[3],
-				    g_smap_frz_vtype[4], g_smap_frz_detail_faces, g_smap_frz_size_changes);
-			}
-			g_smap_frz_point_total = g_smap_frz_point_frozen = g_smap_frz_point_dyn0 = g_smap_frz_point_dynN = 0;
-			g_smap_frz_spot_total = g_smap_frz_spot_frozen = g_smap_frz_spot_dyn0 = g_smap_frz_spot_dynN = 0;
-			g_smap_frz_static_draws = 0;
-			ZeroMemory(g_smap_frz_vtype, sizeof(g_smap_frz_vtype));
-			g_smap_frz_detail_faces = 0;
-			g_smap_frz_size_changes = 0;
-			g_smap_face_dynq_ticks = 0;
-			g_smap_face_dynd_ticks = 0;
-			g_smap_face_size_ticks = 0;
-			g_smap_face_scope_ticks = 0;
-			g_smap_face_static_ticks = 0;
-			g_smap_face_dynamic_ticks = 0;
-			g_smap_face_detail_ticks = 0;
-			g_smap_face_passes = 0;
-
-			//	Window census of the per-face camera cull (see the g_point_face_cull_*
-			//	declaration comment). Distinct from the per-light 'VK point smap: %u/6 faces
-			//	camera-culled |' line, which keeps its own format; this one is window totals.
-			if (g_point_face_cull_tested || g_point_light_cull_exempt || g_point_face_failed)
-				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK point smap: %u/%u faces camera-culled (window totals, "
-				    "r__vk_point_face_cull %d%s) | lights fully culled %u/%u | failed faces %u | volumetric/HUD "
-				    "lights exempt %u | %u frames",
-				    g_point_face_cull_hits, g_point_face_cull_tested, r__vk_point_face_cull,
-				    r__vk_point_face_cull ? "" : " - would-cull probe, nothing skipped", g_point_light_cull_all,
-				    g_point_light_cull_tested, g_point_face_failed, g_point_light_cull_exempt, s_census_frames);
-			g_point_face_cull_tested = 0;
-			g_point_face_cull_hits = 0;
-			g_point_light_cull_tested = 0;
-			g_point_light_cull_all = 0;
-			g_point_face_failed = 0;
-			g_point_light_cull_exempt = 0;
-
-			//	Census (see the g_occq_* declaration comment above for
-			//	every definition). W and R are printed per frame of the window
-			//	(window total / frames) and the ratio W/R is unaffected by that
-			//	division. The 'exempt faces' tail is an addition to the specified
-			//	line: it is what tells an empty eligible set (every light
-			//	volumetric under ps_ssfx_volumetric.x > 0) from a scene with
-			//	nothing to test.
-			if (r__vk_light_occq || g_occq_faces_eligible || g_occq_faces_queried || g_occq_res_visible ||
-			    g_occq_res_hidden || g_occq_res_invalid || g_occq_res_stale || g_occq_shadowed_rendered)
-				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-				    "VK light occq: mode %d | faces eligible %u queried %u | results visible %u hidden %u "
-				    "invalid %u stale-dropped %u | would-hide faces/frame %.3f (of rendered shadowed faces %.3f) | "
-				    "pop-in resets %u | frames %u | exempt faces %u | gated faces/frame %.3f | "
-				    "gated lights/frame %.3f",
-				    r__vk_light_occq, g_occq_faces_eligible, g_occq_faces_queried, g_occq_res_visible,
-				    g_occq_res_hidden, g_occq_res_invalid, g_occq_res_stale,
-				    double(g_occq_would_hide) / double(s_census_frames),
-				    double(g_occq_shadowed_rendered) / double(s_census_frames), g_occq_pop_resets, s_census_frames,
-				    g_occq_faces_exempt, double(g_occq_gated_faces) / double(s_census_frames),
-				    double(g_occq_gated_lights) / double(s_census_frames));
-			g_occq_faces_eligible = 0;
-			g_occq_faces_queried = 0;
-			g_occq_faces_exempt = 0;
-			g_occq_res_visible = 0;
-			g_occq_res_hidden = 0;
-			g_occq_res_invalid = 0;
-			g_occq_res_stale = 0;
-			g_occq_shadowed_rendered = 0;
-			g_occq_would_hide = 0;
-			g_occq_pop_resets = 0;
-			g_occq_gated_faces = 0;
-			g_occq_gated_lights = 0;
-
 			ZeroMemory(g_r5_phase_ticks, sizeof(g_r5_phase_ticks));
 			g_r5_scenebegin_visuals = 0;
 			g_r5_scenebegin_admitted = 0;

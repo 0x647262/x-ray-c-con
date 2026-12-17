@@ -89,20 +89,6 @@ extern u32 g_point_smap_static_considered;
 extern u32 g_point_smap_static_draws;
 extern u32 g_point_smap_static_ssa_rejected;
 extern bool g_point_smap_detail_ran;
-extern u32 g_point_face_cull_tested;
-extern u32 g_point_face_cull_hits;
-extern u32 g_point_light_cull_tested;
-extern u32 g_point_light_cull_all;
-extern u32 g_point_face_failed;
-extern u32 g_point_light_cull_exempt;
-extern u32 g_occq_faces_eligible;
-extern u32 g_occq_faces_queried;
-extern u32 g_occq_faces_exempt;
-extern u32 g_occq_shadowed_rendered;
-extern u32 g_occq_would_hide;
-extern u32 g_occq_pop_resets;
-extern u32 g_occq_gated_faces;
-extern u32 g_occq_gated_lights;
 extern u32 g_sector_admission_trivial;
 extern u32 g_sector_admission_seed_unresolved;
 extern u32 g_sector_admission_walk_empty;
@@ -4476,14 +4462,14 @@ static BOOL r5_light_scissor(const Fvector& cVS, float radius, u32 W, u32 H, Ire
 //	  second test; light_visible_from_sectors; fog distance from the registration
 //	  sphere (fail closed without an environment); behind-camera z; the
 //	  off-screen scissor rect; and for point faces the point_face_camera_culled
-//	  under the same r__vk_point_face_cull / non-volumetric / non-HUD conditions.
+//	  under the same non-volumetric / non-HUD conditions.
 //	Exempt (always visible, never queried): HUD-mode lights (their position is in
 //	HUD space until the accumulate bracket's hud_to_world_apply, so they are
 //	skipped before ANY position-dependent test), lights whose owner cleared
 //	get_occq_mode() (R4's flags.bOccq), the player torch, and volumetric lights
 //	(their cone pass samples the face maps, so a gate must never hide them). NOTE
 //	set_volumetric forces EVERY light volumetric when ps_ssfx_volumetric.x > 0
-//	(r5.h), which then leaves nothing eligible; g_occq_faces_exempt reports it.
+//	(r5.h), which then leaves nothing eligible.
 //
 //	SCHEDULE and STATE: R4's, per face. A face tests when Device.dwFrame >=
 //	frame2test. The camera-inside rule is light_vis.cpp:59 verbatim (distance to the
@@ -4546,9 +4532,7 @@ void CRenderTarget::phase_occq()
 
 	//	Point-face camera frustum, built exactly as phase_accumulate builds it.
 	CFrustum point_cull_cam;
-	const bool point_cull_apply = 0 != r__vk_point_face_cull;
-	if (point_cull_apply)
-		point_cull_cam.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB | FRUSTUM_P_FAR);
+	point_cull_cam.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB | FRUSTUM_P_FAR);
 
 	bool bound = false;
 	bool scope_ok = true;
@@ -4588,8 +4572,6 @@ void CRenderTarget::phase_occq()
 				st.inv_streak = 0;
 				st.frame2test = frame;
 				st.last_result_frame = frame;
-				if (RenderDebug::Enabled())
-					++g_occq_pop_resets;
 			}
 		}
 
@@ -4620,21 +4602,15 @@ void CRenderTarget::phase_occq()
 
 		//	Exempt: always visible, never queried.
 		if (L->get_volumetric() || L->get_is_playerlight())
-		{
-			if (RenderDebug::Enabled())
-				g_occq_faces_exempt += nfaces;
 			continue;
-		}
 
 		const Fvector& posWS = L->get_position();
 		for (u32 f = 0; f < nfaces && scope_ok; ++f)
 		{
 			//	A face phase_accumulate camera-culls is never rendered. The light
 			//	is non-volumetric and non-HUD here, i.e. cull-eligible.
-			if (!is_spot && point_cull_apply && RImplementation.point_face_camera_culled(L, f, point_cull_cam))
+			if (!is_spot && RImplementation.point_face_camera_culled(L, f, point_cull_cam))
 				continue;
-			if (RenderDebug::Enabled())
-				++g_occq_faces_eligible;
 
 			CLight_R5::OccqFace& st = L->occq_face(f);
 			if (frame < st.frame2test)
@@ -4731,7 +4707,6 @@ void CRenderTarget::phase_occq()
 			RCache.set_CullMode(CULL_CCW);
 			RCache.set_Stencil(TRUE, D3DCMP_LESSEQUAL, 0x01, 0xff, 0x00);
 			const u32 draws0 = DrawStatsVK.draws;
-			const u32 pushes_skipped0 = occq_dbg ? DrawStatsVK.descriptor_pushes_skipped : 0;
 			r5_accum_draw_volume(g_accum_mask, shape);
 			//	Right after the draw: the VS block's ring offset still names the slice this draw's
 			//	descriptor bound. Ring bytes are read back (write-combined memory) for the first few
@@ -4779,48 +4754,15 @@ void CRenderTarget::phase_occq()
 							diag.flags |= CRender::OCCQ_D_RING_BAD;
 					}
 				}
-				if (DrawStatsVK.descriptor_pushes_skipped != pushes_skipped0)
-					diag.flags |= CRender::OCCQ_D_PUSH_ELIDED;
 			}
 			HWVK.OccqEnd(cmd, idx);
 			if (DrawStatsVK.draws == draws0)
 				HWVK.OccqCancel(idx); // PrepareDrawVK refused the draw: 0 samples would be a lie
 			RImplementation.occq_record(idx, L, f, occq_dbg ? &diag : nullptr);
-			if (RenderDebug::Enabled())
-				++g_occq_faces_queried;
 			//	Re-arm now so the harvest latency does not re-query this face meanwhile.
 			st.frame2test = (st.visible && 0 == st.inv_streak) ? frame + 3 : frame + 1;
 		}
 	}
-}
-
-//	Census: proves the six per-face transforms CRender::build_point_xform
-//	produces are real and non-degenerate, without rendering anything - there is
-//	nothing to render into rt_point_smap yet, no caster walk runs until. A
-//	degenerate face (near >= far, or a zero-length axis slipping past the
-//	near/far clamps already in build_point_xform) collapses CreateFromMatrix's
-//	frustum to fewer than the full 6 planes; CFrustum::p_count is the same
-//	field render_spot_smap's own caller trusts implicitly every frame. -dxdebug
-//	only, 1/s throttle - the same discipline every other probe in this file
-//	uses (r5_spot_shadow_probe's own comment).
-static void r5_point_xform_census(CLight_R5* L)
-{
-	static u32 next_log = 0;
-	if (!r5_throttled(next_log, 1000))
-		return;
-	u32 valid_faces = 0;
-	for (u32 f = 0; f < 6; ++f)
-	{
-		Fmatrix xform;
-		CFrustum F;
-		Fvector center;
-		float radius = 0.f;
-		RImplementation.build_point_xform(L, f, xform, F, center, radius);
-		if (F.p_count >= 6 && radius > 0.f)
-			++valid_faces;
-	}
-	VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK point smap: range=%.1f faces=%u/6 valid, target=%s",
-	    L->get_range(), valid_faces, RImplementation.Target->rt_point_smap[0] ? "ready" : "missing");
 }
 
 void CRenderTarget::phase_accumulate()
@@ -4992,14 +4934,9 @@ void CRenderTarget::phase_accumulate()
 	//	current frame's Device.mFullTransform - the matrix r5_accum_set_volume_xform
 	//	projects every wedge hull with - not from the once-per-frame ViewBase, with
 	//	LRTB + far and NO near plane so a light straddling or behind the camera never
-	//	pops. point_cull_apply = the cvar; point_cull_probe additionally runs the test
-	//	under -dxdebug with the cvar off, purely so the census can report the would-
-	//	cull rate. With both false (cvar 0, no -dxdebug) nothing here executes.
+	//	pops.
 	CFrustum point_cull_cam;
-	const bool point_cull_apply = 0 != r__vk_point_face_cull;
-	const bool point_cull_probe = point_cull_apply || RenderDebug::Enabled();
-	if (point_cull_probe)
-		point_cull_cam.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB | FRUSTUM_P_FAR);
+	point_cull_cam.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB | FRUSTUM_P_FAR);
 	//	There is no ranking or single-owner pre-pass for the shadow maps: every
 	//	shadowing spot below gets its own fresh render this frame, so there is
 	//	nothing to rank, grant, or evict.
@@ -5409,14 +5346,7 @@ void CRenderTarget::phase_accumulate()
 			//	rule below is untouched. phase_occq still queries this spot next
 			//	frame, which is how it un-hides.
 			if (m_spot_smap_ok && L->is_shadowing() && !RImplementation.light_occq_visible(L, 0))
-			{
-				if (RenderDebug::Enabled())
-				{
-					++g_occq_gated_faces;
-					++g_occq_gated_lights;
-				}
 				continue;
-			}
 			if (m_spot_smap_ok && L->is_shadowing())
 			{
 				R5_PHASE(R5P_smap_spot);
@@ -5451,16 +5381,6 @@ void CRenderTarget::phase_accumulate()
 				shadowed = TRUE;
 				shadowed_site = "smap_rendered";
 				++n_smap_rendered;
-				//	Occlusion census, from the RAW stored verdict (light_occq_state_visible,
-				//	so it works in mode 2 and ignores exemptions): R counts every shadowed
-				//	face rendered here, W those whose verdict says not visible. See
-				//	g_occq_* (r5.cpp).
-				if (RenderDebug::Enabled() && r__vk_light_occq)
-				{
-					++g_occq_shadowed_rendered;
-					if (!RImplementation.light_occq_state_visible(L, 0))
-						++g_occq_would_hide;
-				}
 				if (rank_census)
 					VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK spot rank: L=%p pos=(%.1f,%.1f,%.1f) vol=%d RENDERED (uncapped)",
 					    L, VPUSH(L->get_position()), L->get_volumetric() ? 1 : 0);
@@ -6109,16 +6029,8 @@ void CRenderTarget::phase_accumulate()
 				//	Volumetric and HUD lights are never camera-culled (their
 				//	cone/slice pass samples the face maps and the HUD light's
 				//	position is only valid inside its bracket); the rest are
-				//	eligible. point_cull_probe is checked first so the virtual
-				//	get_hud_mode() call never runs on the shipping path.
-				const bool cull_eligible = point_cull_probe && !L->get_volumetric() && !L->get_hud_mode();
-				if (RenderDebug::Enabled())
-				{
-					if (cull_eligible)
-						++g_point_light_cull_tested;
-					else if (point_cull_probe)
-						++g_point_light_cull_exempt;
-				}
+				//	eligible.
+				const bool cull_eligible = !L->get_volumetric() && !L->get_hud_mode();
 				u32 point_faces_cam_culled = 0, point_faces_failed = 0;
 				//	Faces the occlusion gate skipped this light. Kept apart
 				//	from point_faces_cam_culled so the camera-cull census keeps its meaning;
@@ -6130,14 +6042,7 @@ void CRenderTarget::phase_accumulate()
 					BOOL any_casters = FALSE, transluent = FALSE;
 					if (cull_eligible)
 					{
-						const bool would_cull = RImplementation.point_face_camera_culled(L, f, point_cull_cam);
-						if (RenderDebug::Enabled())
-						{
-							++g_point_face_cull_tested;
-							if (would_cull)
-								++g_point_face_cull_hits;
-						}
-						if (would_cull && point_cull_apply)
+						if (RImplementation.point_face_camera_culled(L, f, point_cull_cam))
 						{
 							//	Not submitted at all: no target bound, no scope opened,
 							//	no caster walk. face_rendered[f] stays FALSE, so the
@@ -6166,23 +6071,11 @@ void CRenderTarget::phase_accumulate()
 						face_cam_culled[f] = TRUE;
 						++point_faces_gated;
 						++point_faces_culled;
-						if (RenderDebug::Enabled())
-							++g_occq_gated_faces;
 						continue;
 					}
 					RImplementation.render_point_smap(L, f, face_xform[f], c, d, face_rendered[f], any_casters,
 					                                   transluent);
 					face_transluent[f] = transluent;
-					//	Occlusion census, from the raw stored verdict: one rendered
-					//	shadowed face (R) and, if it is not-visible, a would-hide (W). See
-					//	g_occq_* (r5.cpp). In mode 1 gated faces never reach here, so R/W
-					//	then count only faces the gate let through (exempt lights).
-					if (RenderDebug::Enabled() && r__vk_light_occq && face_rendered[f])
-					{
-						++g_occq_shadowed_rendered;
-						if (!RImplementation.light_occq_state_visible(L, f))
-							++g_occq_would_hide;
-					}
 					//	Face_rendered is the Tier-1-cull signal alone, NOT
 					//	considered/draws - a camera-visible face with zero
 					//	casters must still accumulate (its depth cleared to
@@ -6193,8 +6086,6 @@ void CRenderTarget::phase_accumulate()
 					{
 						++point_faces_culled;
 						++point_faces_failed;
-						if (RenderDebug::Enabled())
-							++g_point_face_failed;
 					}
 					point_faces_considered += c;
 					point_faces_drawn += d;
@@ -6249,19 +6140,8 @@ void CRenderTarget::phase_accumulate()
 				//	culled, so point_faces_cam_culled == 6 is a consistency check
 				//	on that arithmetic, not a second condition.
 				//	Faces the occlusion gate skipped count as culled here.
-				//	A light with at least one gated face is attributed to the gate's
-				//	census, not to the camera cull's `lights fully culled`.
 				if (point_faces_cam_culled + point_faces_gated == 6 && point_faces_failed == 0)
-				{
 					point_light_all_culled = TRUE;
-					if (RenderDebug::Enabled())
-					{
-						if (point_faces_gated)
-							++g_occq_gated_lights;
-						else
-							++g_point_light_cull_all;
-					}
-				}
 
 				if (RenderDebug::Enabled())
 				{
@@ -6519,12 +6399,6 @@ void CRenderTarget::phase_accumulate()
 				r5_accum_draw_volume(pass, R5_LV_SPHERE, marker);
 			}
 			++n_point;
-			//	Still proves the six per-face transforms build correctly for
-			//	every shadowing point light - see r5_point_xform_census's own
-			//	comment. Read-only CPU math, harmless alongside the real walk
-			//	above.
-			if (RenderDebug::Enabled() && L->is_shadowing())
-				r5_point_xform_census(L);
 		}
 
 		//	Every arm above draws its OWN light volume - spot's du_cone,
@@ -7078,14 +6952,8 @@ void CRenderTarget::phase_accumulate()
 
 		//	One row per spot light rendered this frame, up to
 		//	R5_SPOT_SMAP_CENSUS_ROWS - the per-light CPU/ring/caster breakdown.
-		//	GPU for the SAME rows prints separately below, in r5_report_sentinels(TRUE)'s
-		//	PassCost table, under the "spot smap begin N" rows
-		//	VK_SpotSmapSlotName (vkRenderTarget.cpp) gives each row its own row
-		//	for - see that function's header comment in vkRenderTarget.h for
-		//	why GPU needed a different mechanism than CPU/ring did (the gpu1st
-		//	per-frame-first-open-only limit). This loop is the periodic
-		//	RenderDebug::Enabled() heartbeat, NOT r5_sentinels/ shutdown's on-demand full
-		//	census. Every row IS a light that rendered; there is no cap to
+		//	This loop is the periodic RenderDebug::Enabled() heartbeat.
+		//	Every row IS a light that rendered; there is no cap to
 		//	report against.
 		for (u32 i = 0; i < n_smap_rendered && i < R5_SPOT_SMAP_CENSUS_ROWS; ++i)
 		{
@@ -7590,7 +7458,6 @@ static STextureList* g_ss_final_tex = nullptr;
 //	source differs would silently leave one of the two draws sampling the
 //	other's texture.
 static STextureList* g_ss_copy_from_scratch = nullptr;
-static STextureList* g_ss_copy_from_shafts = nullptr;
 
 BOOL CRenderTarget::sunshafts_init()
 {
@@ -7687,12 +7554,8 @@ BOOL CRenderTarget::sunshafts_init()
 		return FALSE;
 
 	xr_delete(g_ss_copy_from_scratch);
-	xr_delete(g_ss_copy_from_shafts);
 	g_ss_copy_from_scratch = r5_ssfx_copy_list(rt_ssfx_generic_temp->pTexture);
-	//	Visualiser source: the blur chain's own output, unsmoothed and
-	//	unscaled, replacing the LDR rather than composing with it.
-	g_ss_copy_from_shafts = r5_ssfx_copy_list(rt_sunshafts_1->pTexture);
-	if (!g_ss_copy_from_scratch || !g_ss_copy_from_shafts)
+	if (!g_ss_copy_from_scratch)
 	{
 		VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
 		    "VK sunshafts: copy-back source lists unavailable");
@@ -7823,15 +7686,12 @@ void CRenderTarget::phase_sunshafts()
 	r5_screen_quad_draw_kd(w, h, Fvector2().set(0.5f / w, 0.5f / h),
 	                       Fvector2().set((w + 0.5f) / w, (h + 0.5f) / h));
 
-	//	6: R4's copy back into the LDR. The visualiser substitutes the raw
-	//	shaft buffer for the composed scratch here, which is why it needs no
-	//	state of its own: a blown-out frame cannot tell a mask that is 1
-	//	everywhere from a radial fade that never attenuates, and this can.
-	if (!r5_ssfx_copy_direct(r__vk_sunshafts_debug ? rt_sunshafts_1 : rt_ssfx_generic_temp, rt_scene))
+	//	6: R4's copy back into the LDR.
+	if (!r5_ssfx_copy_direct(rt_ssfx_generic_temp, rt_scene))
 	{
 		r5_set_single_RT(rt_scene->pRT, nullptr);
 		r5_open_overwrite(rt_scene, "sunshafts copy back");
-		r5_ssfx_copy_blit(r__vk_sunshafts_debug ? g_ss_copy_from_shafts : g_ss_copy_from_scratch);
+		r5_ssfx_copy_blit(g_ss_copy_from_scratch);
 	}
 }
 
@@ -7935,7 +7795,6 @@ void r5_sunshafts_shutdown()
 	r5_release_state(g_ss_blur_state);
 	r5_release_state(g_ss_final_state);
 	xr_delete(g_ss_copy_from_scratch);
-	xr_delete(g_ss_copy_from_shafts);
 }
 
 //	Stands up one variant. `required` is FALSE for the min/max twin: an
@@ -8081,7 +7940,7 @@ void CRenderTarget::phase_volumetric_sun()
 		return;
 	if (0 == ps_r_sun_shafts)
 		return;
-	if (!rt_smap[2] || !RImplementation.m_bSUN || !r__vkdebug_smap)
+	if (!rt_smap[2] || !RImplementation.m_bSUN)
 		return;
 	const auto& env = *g_pGamePersistent->Environment().CurrentEnv;
 	if (env.m_fSunShaftsIntensity <= 0.001f)
@@ -8680,8 +8539,6 @@ void CRenderTarget::phase_rain()
 {
 	if (!Valid() || !rt_rain_patch || !rt_Depth)
 		return;
-	if (r__vkdebug_rainpasses < 1)
-		return;
 	if (!ps_r2_ls_flags.test(R3FLAG_DYN_WET_SURF))
 		return;
 	//	R4's own selector: rain density when the gloss method is the base one,
@@ -8790,12 +8647,8 @@ void CRenderTarget::phase_rain()
 
 	draw_element(rt_rain_patch, g_rain_patch_state, g_rain_patch_vs, g_rain_patch_ps,
 	             "r5_rain_patch", g_rain_patch_table, g_rain_patch_tex);
-	if (r__vkdebug_rainpasses < 2)
-		return;
 	draw_element(rt_Position, g_rain_applyn_state, g_rain_applyn_vs, g_rain_applyn_ps,
 	             "r5_rain_apply_n", g_rain_applyn_table, g_rain_applyn_tex);
-	if (r__vkdebug_rainpasses < 3)
-		return;
 	draw_element(rt_Color, g_rain_applyg_state, g_rain_applyg_vs, g_rain_applyg_ps,
 	             "r5_rain_apply_g", g_rain_applyg_table, g_rain_applyg_tex);
 }
