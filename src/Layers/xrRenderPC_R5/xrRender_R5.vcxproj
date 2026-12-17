@@ -44,8 +44,9 @@
       <EnableEnhancedInstructionSet Condition="'$(Configuration)|$(Platform)'=='ReleaseR5-AVX2|x64'">AdvancedVectorExtensions2</EnableEnhancedInstructionSet>
       <EnableEnhancedInstructionSet Condition="'$(Configuration)|$(Platform)'!='ReleaseR5-AVX2|x64'">NotSet</EnableEnhancedInstructionSet>
       <PrecompiledHeader>Use</PrecompiledHeader>
-      <AdditionalOptions Condition="'$(Configuration)|$(Platform)'=='ReleaseR5-AVX2|x64'">-Zm113 /Qvec-report:2 %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalOptions Condition="'$(Configuration)|$(Platform)'!='ReleaseR5-AVX2|x64'">-Zm113 %(AdditionalOptions)</AdditionalOptions>
+      <!-- /Gw used to come from Common.props; kept here so R5 codegen is unchanged. The cl.xml schema has no OptimizeGlobalData tag. -->
+      <AdditionalOptions Condition="'$(Configuration)|$(Platform)'=='ReleaseR5-AVX2|x64'">-Zm113 /Qvec-report:2 /Gw %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions Condition="'$(Configuration)|$(Platform)'!='ReleaseR5-AVX2|x64'">-Zm113 /Gw %(AdditionalOptions)</AdditionalOptions>
       <UndefinePreprocessorDefinitions>USE_LUAJIT_ONE</UndefinePreprocessorDefinitions>
       <DisableSpecificWarnings>4005;4099</DisableSpecificWarnings>
       <ExceptionHandling>false</ExceptionHandling>

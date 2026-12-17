@@ -32,10 +32,8 @@
       <StringPooling>true</StringPooling>
       <OmitFramePointers>true</OmitFramePointers>
       <IntrinsicFunctions>true</IntrinsicFunctions>
-      <!-- /Gw via AdditionalOptions: the MSBuild cl.xml schema has no OptimizeGlobalData property tag. -->
       <!-- /Ob3 is deliberately NOT used: aggressive inlining can raise
            `fatal error C1001: Internal compiler error` on large translation units. -->
-      <AdditionalOptions>/Gw %(AdditionalOptions)</AdditionalOptions>
       <DebugInformationFormat>None</DebugInformationFormat>
     </ClCompile>
     <Link>
