@@ -97,6 +97,12 @@ extern u32 g_sector_admission_not_visible;
 //	The moving cloud/dust mask: a plain registry asset, so one create() and no
 //	per-frame repoint, unlike the cubes above.
 static ref_texture g_sunmask;
+//	The cookie every spot light without its own texture projects. File scope so
+//	r5_accum_release_textures can drop it: a function-local static would keep
+//	the registry texture alive past device teardown and never re-create it
+//	after a device rebuild.
+static ref_texture g_default_spot_cookie;
+static bool g_default_spot_cookie_dirty = true;
 
 
 //	One pass per R4 shader ELEMENT, never one per light type. R4's unshadowed
@@ -5576,15 +5582,13 @@ void CRenderTarget::phase_accumulate()
 			//	"lights\\lights_spot01")`. R4 therefore samples a projected
 			//	cookie for EVERY spot, custom-textured or not - "no texture
 			//	set" was never R5's analytic-smoothstep case on R4, only a
-			//	genuine resource failure is. A plain function-local static
-			//	created on first use: every spot shares the ONE default,
+			//	genuine resource failure is. A file-scope ref created on first
+			//	use (released with the other textures): every spot shares the ONE default,
 			//	unlike the per-light m_texture CLight_R5 owns.
-			static ref_texture s_default_spot_cookie;
-			static bool s_default_spot_cookie_dirty = true;
-			if (s_default_spot_cookie_dirty)
+			if (g_default_spot_cookie_dirty)
 			{
-				s_default_spot_cookie.create("lights\\lights_spot01");
-				s_default_spot_cookie_dirty = false;
+				g_default_spot_cookie.create("lights\\lights_spot01");
+				g_default_spot_cookie_dirty = false;
 			}
 			//	Cookie source: this light's own cookie when it has one, else
 			//	the default cookie above for a light that never configured
@@ -5603,7 +5607,7 @@ void CRenderTarget::phase_accumulate()
 			//	window to zero - a straight-edged dark quad no shadow bias can
 			//	lift, sitting inside the omni-lit pool.
 			const bool has_custom_texture = L->get_texture();
-			const ref_texture& lmap_source = has_custom_texture ? L->get_texture() : s_default_spot_cookie;
+			const ref_texture& lmap_source = has_custom_texture ? L->get_texture() : g_default_spot_cookie;
 			const bool lmap_bound = lmap_source && lmap_source->surface_get_for_bind();
 			//	R4 samples the projected cookie for EVERY
 			//	spot with a texture, shadowed AND unshadowed - the deployed
@@ -6628,7 +6632,16 @@ void CRenderTarget::phase_accumulate()
 				//	left exactly as selected.
 				slices = _min(slices, int(R5_VOLUMETRIC_SLICE_CAPACITY));
 				if (slices <= 0)
+				{
+					//	The volumetric accumulator and its depth attachment were
+					//	bound above; the rest of the light loop expects the light
+					//	accumulator, exactly as the tail of this block restores it.
+					r5_set_single_RT(rt_Accumulator->pRT, rt_Depth->pZRT);
+					RCache.set_RT_apply();
+					if (have_rect)
+						RCache.set_Scissor(&rect, "r5_light_scissor(vol restore)");
 					continue;
+				}
 
 				//	Attenuation reach: the light's own range, shortened by its
 				//	volumetric distance and by the same margin the surface pass
@@ -8610,6 +8623,8 @@ void r5_accum_release_textures()
 	g_sunmask = 0;
 	g_sun_jitter = 0;
 	g_material_lut = 0;
+	g_default_spot_cookie = 0;
+	g_default_spot_cookie_dirty = true;
 }
 
 //	Chunk of r5_composite_shutdown, called from it at the same point in the order.

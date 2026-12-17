@@ -1574,10 +1574,11 @@ void VK_PipelineManager::Invalidate()
 
 // ---------------------------------------------------------------------------
 // Disk round-trip. Same directory as the SPIR-V cache; the two age together.
-// The blob's validity is the driver's problem - VkPipelineCache data carries a
-// header with vendor / device / driver UUID and vkCreatePipelineCache ignores
-// anything that does not match, so a driver update degrades to a cold start
-// rather than an error.
+// The file is named after vendor / device / pipelineCacheUUID, so a second GPU
+// or a driver update gets its own file instead of overwriting the other's, and
+// the blob's own header is checked here before the driver sees it: not every
+// driver rejects a foreign or truncated blob gracefully. A mismatch degrades
+// to a cold start.
 // ---------------------------------------------------------------------------
 //	Latched when even the cold vkCreatePipelineCache failed: GetGraphics /
 //	GetCompute call LoadDiskCache whenever m_pipeline_cache is null, so without
@@ -1587,18 +1588,52 @@ void VK_PipelineManager::Invalidate()
 //	than a member because it is only ever read and written by this singleton's
 //	LoadDiskCache/Destroy; Destroy clears it so a recreated device retries.
 static std::atomic<bool> s_disk_cache_load_failed{false};
+//	Serialises LoadDiskCache (file read + vkCreatePipelineCache) without holding
+//	m_guard: the read of a multi-MB blob must not stall every GetGraphics /
+//	GetCompute lookup. Concurrent first-touch callers queue here, and all but
+//	the first find the cache created on re-check.
+static std::mutex s_disk_cache_load_mutex;
+
+//	Current device's cache file. Keyed on vendor / device / pipelineCacheUUID.
+static void r5_pipeline_cache_path(string_path& path)
+{
+	const VkPhysicalDeviceProperties& p = HWVK.physical_device_props;
+	char name[96];
+	xr_sprintf(name, sizeof(name), "pipeline_%04x_%04x_", p.vendorID, p.deviceID);
+	for (u32 i = 0; i < VK_UUID_SIZE; ++i)
+		xr_sprintf(name + xr_strlen(name), sizeof(name) - xr_strlen(name), "%02x", p.pipelineCacheUUID[i]);
+	xr_strcat(name, sizeof(name), ".cache");
+
+	FS.update_path(path, "$app_data_root$", "shaders_cache\\vk\\");
+	xr_strcat(path, name);
+}
+
+//	True when `blob` opens with a VkPipelineCacheHeaderVersionOne naming this
+//	exact device and driver build. Layout per the Vulkan spec: headerSize,
+//	headerVersion, vendorID, deviceID, pipelineCacheUUID[VK_UUID_SIZE].
+static bool r5_pipeline_cache_header_ok(const xr_vector<u8>& blob)
+{
+	if (blob.size() < sizeof(VkPipelineCacheHeaderVersionOne))
+		return false;
+	VkPipelineCacheHeaderVersionOne h;
+	memcpy(&h, blob.data(), sizeof(h));
+	const VkPhysicalDeviceProperties& p = HWVK.physical_device_props;
+	return h.headerSize >= sizeof(h) && h.headerSize <= blob.size()
+	    && VK_PIPELINE_CACHE_HEADER_VERSION_ONE == h.headerVersion
+	    && h.vendorID == p.vendorID && h.deviceID == p.deviceID
+	    && 0 == memcmp(h.pipelineCacheUUID, p.pipelineCacheUUID, VK_UUID_SIZE);
+}
 
 void VK_PipelineManager::LoadDiskCache()
 {
 	if (s_disk_cache_load_failed.load(std::memory_order_relaxed))
 		return;
-	xrCriticalSectionGuard guard(m_guard);
+	std::lock_guard<std::mutex> load_guard(s_disk_cache_load_mutex);
 	if (m_pipeline_cache.load() || s_disk_cache_load_failed.load(std::memory_order_relaxed))
 		return;
 
 	string_path path;
-	FS.update_path(path, "$app_data_root$", "shaders_cache\\vk\\");
-	xr_strcat(path, "pipeline.cache");
+	r5_pipeline_cache_path(path);
 
 	xr_vector<u8> blob;
 	if (FILE* f = fopen(path, "rb"))
@@ -1613,6 +1648,13 @@ void VK_PipelineManager::LoadDiskCache()
 				blob.clear();
 		}
 		fclose(f);
+	}
+	if (!blob.empty() && !r5_pipeline_cache_header_ok(blob))
+	{
+		if (RenderDebug::Enabled())
+			VkLog(ELogCategory::Pipeline, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
+			    "VK pipelines: ignoring %s (header does not match this device/driver)", path);
+		blob.clear();
 	}
 
 	VkPipelineCacheCreateInfo pcci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
@@ -1699,8 +1741,7 @@ void VK_PipelineManager::SaveDiskCache()
 	//	previous pipeline.cache survives a kill mid-write instead of being
 	//	truncated. The driver validates the blob's own header on load.
 	string_path path;
-	FS.update_path(path, "$app_data_root$", "shaders_cache\\vk\\");
-	xr_strcat(path, "pipeline.cache");
+	r5_pipeline_cache_path(path);
 	if (VK_ShaderCache::WriteFileAtomic(path, nullptr, 0, blob.data(), u32(blob.size()), true))
 	{
 		//	The count read BEFORE the blob: builds that landed during the read may

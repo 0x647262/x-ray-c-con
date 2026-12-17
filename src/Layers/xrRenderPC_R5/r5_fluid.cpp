@@ -563,6 +563,14 @@ namespace
 		s_small_w = _max(small_w, 1u);
 		s_small_h = _max(small_h, 1u);
 
+		//	_CreateRT answers a name that is still registered with the existing
+		//	target whatever extent is asked for, so a resize has to drop the
+		//	old ones first or it keeps rendering at the previous size.
+		s_rt_raydata.destroy();
+		s_rt_raydata_small.destroy();
+		s_rt_raycast.destroy();
+		s_rt_edge.destroy();
+
 		s_rt_raydata.create("$user$fluid_raydata", w, h, D3DFMT_A32B32G32R32F);
 		s_rt_raydata_small.create("$user$fluid_raydata_small", s_small_w, s_small_h, D3DFMT_A32B32G32R32F);
 		s_rt_raycast.create("$user$fluid_raycast", s_small_w, s_small_h, D3DFMT_A32B32G32R32F);

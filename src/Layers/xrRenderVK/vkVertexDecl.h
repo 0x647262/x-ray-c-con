@@ -8,7 +8,13 @@
 
 #pragma once
 
-// element count up to but not including the D3DDECL_END marker
-u32 r5_decl_length(const D3DVERTEXELEMENT9* dcl);
-// widest element end offset in `stream`, i.e. the vertex stride
-u32 r5_decl_vertex_size(const D3DVERTEXELEMENT9* dcl, u32 stream);
+// Elements a declaration array holds, D3DDECL_END included.
+constexpr u32 R5_DECL_CAPACITY = MAXD3DDECLLENGTH + 1;
+
+// element count up to but not including the D3DDECL_END marker. Scans at most
+// `capacity` elements and returns `capacity` when none of them is the marker,
+// so a caller handling untrusted data tests `< capacity` instead of running off
+// the end of its buffer.
+u32 r5_decl_length(const D3DVERTEXELEMENT9* dcl, u32 capacity = R5_DECL_CAPACITY);
+// widest element end offset in `stream`, i.e. the vertex stride. Same cap.
+u32 r5_decl_vertex_size(const D3DVERTEXELEMENT9* dcl, u32 stream, u32 capacity = R5_DECL_CAPACITY);
