@@ -335,9 +335,7 @@ namespace
 		//	`fmt` is the raw DXGI_FORMAT, not just the bucket name: several
 		//	formats sharing one bucket (eDxTexOther in particular) carry
 		//	DIFFERENT block_bytes, so the bucket name alone cannot verify
-		//	which entry in dx10_dxdebug_format_info priced this row. Same
-		//	"fmt dxgi:%u" convention the paired texture mip/LOD diagnostic
-		//	(R_Backend_Runtime.cpp's "tex lod auto" lines) already uses.
+		//	which entry in dx10_dxdebug_format_info priced this row.
 		struct SDxDumpRow { EDxTexFormatBucket bucket; shared_str name; SDxSurfaceShape surface; u64 bytes; };
 		xr_vector<SDxDumpRow> rows;
 
@@ -1314,8 +1312,7 @@ void CTexture::Load()
 		// Normal texture
 		u32 mem = 0;
 		//pSurface = ::RImplementation.texture_load	(*cName,mem);
-		pSurface = ::RImplementation.texture_load(*cName, mem, true,
-		    &src_lod_width, &src_lod_height, &src_lod_mips, &src_lod_format, &src_lod_format_known);
+		pSurface = ::RImplementation.texture_load(*cName, mem, true);
 
 		if (GetUsage() == D3D_USAGE_STAGING)
 		{
@@ -1336,19 +1333,6 @@ void CTexture::Load()
 		
 		if (pSurface && bCreateView)
 			CHK_DX(HW.pDevice->CreateShaderResourceView(pSurface, NULL, &m_pSRView));
-		//	Free: the same D3DX*_IMAGE_INFO texture_load already parsed out
-		//	of the file header above, handed back through its out-params
-		//	rather than making this Load() reopen and reparse the same file
-		//	a second time (SH_Texture.h's src_lod_* comment). Populated on
-		//	every load, unconditionally - never gated on a debug switch,
-		//	because there is no incremental cost left to gate.
-		//	src_lod_format_known is FALSE, not just Width/Height/Mips left
-		//	stale, whenever texture_load fell back to the missing-texture
-		//	stand-in (ed_not_existing_texture) - that header must never be
-		//	reported as this name's source (dx10Texture.cpp). ANDing it in
-		//	here is what keeps a "not found" load from reporting a fake
-		//	source instead of n/a.
-		src_lod_known = (nullptr != pSurface) && src_lod_format_known;
 	}
 	PostLoad();
 	flags.bLoading = false;
@@ -1366,14 +1350,6 @@ void CTexture::Unload()
 	// Already unloaded or never loaded: nothing to do.
 	if (!flags.bLoaded)
 		return;
-	//	A reload may read a different file (texture_lod / reduce_lod_
-	//	texture_list, or the asset itself changed on disk) - stale source
-	//	facts from the previous load must not survive into the next one.
-	//	Both reset together: R_Backend_Runtime.cpp's DX emit path also
-	//	gates the format field on src_lod_known directly (never trusting
-	//	this field alone), but a stale TRUE here must not linger regardless.
-	src_lod_known = FALSE;
-	src_lod_format_known = FALSE;
 #ifdef DEBUG
 	string_path				msg_buff;
 	xr_sprintf				(msg_buff,sizeof(msg_buff),"* Unloading texture [%s] pSurface RefCount=",cName.c_str());
