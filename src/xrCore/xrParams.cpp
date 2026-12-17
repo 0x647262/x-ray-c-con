@@ -29,6 +29,8 @@ void xrParams::LoadParams()
 		else if (Command == "gpu-markers") Command = "gpu_markers";
 		// -vkvalidate is the Vulkan spelling of the validation switch: the same bit as -dxgi-dbg.
 		else if (Command == "dxgi-dbg" || Command == "vkvalidate") Command = "dxgi_dbg";
+		// -vkdebug is the Vulkan spelling of the renderer telemetry switch: the same bit as -dxdebug.
+		else if (Command == "vkdebug") Command = "dxdebug";
 
 		auto EnumData = magic_enum::enum_cast<ECoreParams>(Command);
 		if (EnumData.has_value())
