@@ -492,8 +492,9 @@ public:
 	void Invalidate();
 
 	// VkPipelineCache disk round-trip: the canonical Vulkan warm start. The
-	// driver validates the header (UUID, vendor) itself and ignores a stale
-	// blob, so there is no versioning to manage here beyond writing the file.
+	// file name carries vendor / device / pipelineCacheUUID and the blob header
+	// is checked against them before vkCreatePipelineCache, so a stale or foreign
+	// blob is a cold start. The file read runs outside m_guard.
 	void LoadDiskCache();
 	// Writes pipeline.cache through a temp file and an atomic rename, so a kill
 	// mid-write keeps the previous file. A no-op when nothing was built since the
@@ -709,7 +710,8 @@ private:
 	//	allocated-set fallback cannot hold the signature (logged). Caller holds
 	//	m_guard.
 	const SigLayout* GetSigLayout(const xr_vector<VkDescriptorSetLayoutBinding>& bindings, bool graphics);
-	//	Created once by LoadDiskCache() (under m_guard) and destroyed by Destroy();
+	//	Created once by LoadDiskCache() (serialised by its own mutex, not m_guard)
+	//	and destroyed by Destroy();
 	//	read lock-free by worker-thread builds and the first-touch null checks,
 	//	hence atomic - no extra lock on the build path.
 	std::atomic<VkPipelineCache> m_pipeline_cache{VK_NULL_HANDLE};
