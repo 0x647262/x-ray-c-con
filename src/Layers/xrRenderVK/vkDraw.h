@@ -27,6 +27,7 @@ class R_constant_table;
 class CTexture;
 class vkState;
 class VK_ConstantBufferShadow;
+class CResourceManager;
 
 // indexed = TRUE  -> count is an index count, first is the first index,
 //                    baseVertex is added to each fetched index
@@ -36,6 +37,10 @@ class VK_ConstantBufferShadow;
 // non-indexed overload) - required, not defaulted, so a caller added later
 // without them fails to compile instead of silently zeroing per-pass verts.
 void vk_submit_draw(u32 count, u32 first, u32 baseVertex, BOOL indexed, u32 verts, u32 polys);
+
+// The resource manager PrepareDrawVK resolves unbound texture slots through (name lookup, registry
+// generation). Owned by the renderer layer above: set once it exists, nullptr before it is destroyed.
+void VK_SetResourceManager(CResourceManager* rm);
 
 // 5B: n >= 1 indexed TRIANGLELIST draws that share one (SPass*, SGeometry*) and
 // one RenderScopeVK. One PrepareDrawVK, then one vkCmdDrawIndexedIndirect per

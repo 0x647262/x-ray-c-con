@@ -4,7 +4,7 @@
 #include "../xrRender/RenderDebug.h"
 #include "vkDraw.h"
 #include "vkStats.h"
-//	r5_resources() + CResourceManager::FindTexture, for the name-driven
+//	The injected CResourceManager (VK_SetResourceManager) + FindTexture, for the name-driven
 //	unbound-slot resolution below.
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/dxRenderDeviceRender.h"
@@ -28,6 +28,13 @@ float r5_vp_depth_max = 1.f;
 #include "vkLog.h"
 
 VK_DrawStats DrawStatsVK;
+
+static CResourceManager* s_resource_manager = nullptr;
+
+void VK_SetResourceManager(CResourceManager* rm)
+{
+	s_resource_manager = rm;
+}
 
 
 // ---------------------------------------------------------------------------
@@ -596,8 +603,8 @@ static u32 s_view_cache_audits = 0, s_view_cache_audit_bad = 0;
 //                                         has to agree with it, not
 //                                         duplicate it).
 //   8. The two name-driven fallbacks   - find_texture returning null and
-//      (r5_resources()->FindTexture,     falling back to
-//      the s_tonemap hack)               r5_resources()->FindTexture(s.name)
+//      (s_resource_manager->FindTexture,     falling back to
+//      the s_tonemap hack)               s_resource_manager->FindTexture(s.name)
 //                                         / "$user$tonemap". Both consult
 //                                         the resource manager's registry.
 //                                         A texture can register under a
@@ -780,7 +787,7 @@ struct VK_DescAssemblyCache
 		//	is folded in at build time (assemble), so only a later write mismatches.
 		u32 view_token = 0;
 		BOOL name_fallback = FALSE;       // dependency 8 fired for this entry (slot was null at build; see below)
-		//	r5_resources()->TextureRegistryGen() read BEFORE the name lookup that
+		//	s_resource_manager->TextureRegistryGen() read BEFORE the name lookup that
 		//	produced `texture`/`surface` (only meaningful when name_fallback). The
 		//	fallback result stays valid while the CBackend slot is still null AND the
 		//	registry generation still matches this AND the resolved texture's surface
@@ -1949,15 +1956,15 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 						//	Generation FIRST, lookup second: an insert/erase landing between
 						//	the two leaves fp_reg_gen behind the live value, so the cached
 						//	result fails its next check instead of being trusted.
-						fp_reg_gen = r5_resources()->TextureRegistryGen();
-						t = r5_resources()->FindTexture(s.name.c_str());
+						fp_reg_gen = s_resource_manager->TextureRegistryGen();
+						t = s_resource_manager->FindTexture(s.name.c_str());
 						//	A shader-bus lane declared `Texture2D bus_<id>` that no
 						//	blender list bound reads its `$user$bus_<id>` alias.
 						if (!t)
 							t = r5_bus_alias_texture(s.name.c_str());
 					}
 					if (!t && 0 == xr_strcmp(s.name.c_str(), "s_tonemap"))
-						t = r5_resources()->FindTexture("$user$tonemap");
+						t = s_resource_manager->FindTexture("$user$tonemap");
 					fp_texture = t;
 					//	Token before the surface read: a surface write landing after it leaves
 					//	the fingerprint behind the live token, so it can only read as stale.
@@ -2308,7 +2315,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 				//	texture's surface is unchanged.
 				if (!reg_gen_read)
 				{
-					reg_gen = r5_resources()->TextureRegistryGen();
+					reg_gen = s_resource_manager->TextureRegistryGen();
 					reg_gen_read = true;
 				}
 				if (slot_t || e.name_fallback_reg_gen != reg_gen)
@@ -3707,7 +3714,7 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 					(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE == s.type) ? uav_cs : textures_cs;
 				CTexture* t = (s.slot < CBackend::mtMaxPixelShaderTextures) ? from[s.slot] : nullptr;
 				if (!t)
-					t = r5_resources()->FindTexture(s.name.c_str());
+					t = s_resource_manager->FindTexture(s.name.c_str());
 				if (!t && VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE == s.type)
 					t = r5_bus_alias_texture(s.name.c_str());
 				if (t)
