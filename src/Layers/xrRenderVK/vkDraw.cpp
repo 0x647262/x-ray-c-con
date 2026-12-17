@@ -337,6 +337,13 @@ struct VK_DrawStateCache
 
 static VK_DrawStateCache s_draw_cache;
 
+//	Declared in vkDraw.h. Forgets the command buffer the memo describes, so the next draw takes the
+//	cmd_changed arm of PrepareDrawVK and re-records pipeline, dynamic state, vertex/index and descriptor bindings.
+void vk_draw_state_invalidate()
+{
+	s_draw_cache.cmd = VK_NULL_HANDLE;
+}
+
 // ---------------------------------------------------------------------------
 // CTexture's resolved-view cache (SH_Texture.h m_vk_view*), as used by the
 // descriptor walk. A view type satisfies a slot's declared dim the way
