@@ -69,6 +69,8 @@
     <ClInclude Include="r5_rendertarget.h" />
     <ClInclude Include="..\xrRenderVK\vkVertexDecl.h" />
     <ClInclude Include="r5_stubs.h" />
+    <ClInclude Include="r5_stubs_internal.h" />
+    <ClInclude Include="r5_bus_lifecycle.h" />
     <ClInclude Include="r5_debug_render.h" />
     <ClInclude Include="r5_output_grade.h" />
     <ClInclude Include="r5_hdr10.h" />
@@ -130,6 +132,12 @@
     <ClCompile Include="xrRender_R5.cpp" />
     <ClCompile Include="r5.cpp" />
     <ClCompile Include="r5_stubs.cpp" />
+    <ClCompile Include="r5_device_render.cpp" />
+    <ClCompile Include="r5_screenshot.cpp" />
+    <ClCompile Include="r5_selftest.cpp" />
+    <ClCompile Include="r5_shader_options.cpp" />
+    <ClCompile Include="r5_corpus_shader.cpp" />
+    <ClCompile Include="r5_bus_lifecycle.cpp" />
     <ClCompile Include="..\xrRender\SH_Atomic.cpp" />
     <ClCompile Include="..\xrRenderVK\vkHW.cpp" />
     <ClCompile Include="..\xrRenderVK\vkLog.cpp" />
@@ -272,7 +280,6 @@
     <ClCompile Include="..\xrRender\R_Backend_hemi.cpp" />
     <ClCompile Include="..\xrRender\R_Backend_tree.cpp" />
     <ClCompile Include="..\xrRender\Shader.cpp" />
-    <ClCompile Include="r5_resmgr_stubs.cpp" />
     <ClCompile Include="..\xrRenderVK\vkSamplerCache.cpp" />
     <ClCompile Include="..\xrRenderVK\vkVertexLayout.cpp" />
     <ClCompile Include="..\xrRenderVK\vkShaderCache.cpp" />
