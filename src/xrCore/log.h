@@ -74,10 +74,6 @@ void XRCORE_API RendererLogV(ELogCategory category, ELogSeverity severity,
 void XRCORE_API RendererLog(ELogCategory category, ELogSeverity severity,
     ERendererLogVisibility visibility, LPCSTR format, ...);
 
-// Forwarding shim for RendererLog, kept while call sites migrate.
-void XRCORE_API DxLog(ELogCategory category, ELogSeverity severity,
-    ERendererLogVisibility visibility, LPCSTR format, ...);
-
 constexpr ELogTarget operator|(ELogTarget lhs, ELogTarget rhs)
 {
 	return static_cast<ELogTarget>(static_cast<u8>(lhs) | static_cast<u8>(rhs));

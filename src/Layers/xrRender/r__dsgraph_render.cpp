@@ -872,40 +872,6 @@ void CDSGraphManager::r_dsgraph_render_water()
         return;
 
     std::sort(RGraph.mapWater.begin(), RGraph.mapWater.end());
-
-	// Matched periodic R4/R5 water census. Throttling skips misleading
-	// main-menu values; -dxdebug is the DirectX diagnostics gate.
-#if RENDER==R_R4
-	if (Core.ParamsData.test(ECoreParams::dxdebug))
-	{
-		static CTimer throttle;
-		if (throttle.GetElapsed_sec() > 1.0f)
-		{
-			throttle.Start();
-			LPCSTR shader_name = "none";
-			if (!RGraph.mapWater.empty())
-			{
-#ifdef USE_DX11
-				if (RImplementation.o.ssfx_water)
-					shader_name = "ssfx_water";
-				else
-#endif
-				{
-					const auto& first = RGraph.mapWater[0];
-					if (first.pSE && !first.pSE->passes.empty() && first.pSE->passes[0]->ps)
-						shader_name = first.pSE->passes[0]->ps->cName.c_str();
-				}
-			}
-			DxLog(ELogCategory::Stats, ELogSeverity::Info,
-			    ERendererLogVisibility::MainAndDedicated,
-			    "R4 water: %u surfaces | ssfx_water %s | shader '%s'",
-			    u32(RGraph.mapWater.size()),
-			    RImplementation.o.ssfx_water ? "yes" : "no",
-			    shader_name);
-		}
-	}
-#endif
-
     for (auto& N : RGraph.mapWater)
 	{
 		dxRender_Visual* V = N.pVisual;

@@ -159,47 +159,6 @@ void CRenderTarget::phase_luminance()
 		RCache.set_Geometry(g_bloom_filter);
 		RCache.set_c("MiddleGray", _result.x, _result.y, _result.z, f_luminance_adapt);
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
-
-		// R4's converged exposure record, paired field-for-field with R5.
-		// adapt_w is the running 0.9/0.1 blend weight; dt and adapt_rate name
-		// this frame's input and its steady-state target, not enough to
-		// reconstruct the accumulated value. Only scale compares directly.
-		if (Core.ParamsData.test(ECoreParams::dxdebug))
-		{
-			static u32 next_log = 0;
-			if (Device.dwTimeGlobal >= next_log)
-			{
-				next_log = Device.dwTimeGlobal + 1000;
-				ID3DTexture2D* src = (ID3DTexture2D*)rt_LUM_pool[1]->pSurface;
-				D3D_TEXTURE2D_DESC desc;
-				src->GetDesc(&desc);
-				desc.Usage = D3D_USAGE_STAGING;
-				desc.BindFlags = 0;
-				desc.CPUAccessFlags = D3D_CPU_ACCESS_READ;
-				ID3DTexture2D* staging = nullptr;
-				if (SUCCEEDED(HW.pDevice->CreateTexture2D(&desc, nullptr, &staging)))
-				{
-					HW.pContext->CopyResource(staging, src);
-					D3D_MAPPED_TEXTURE2D mapped;
-					if (SUCCEEDED(HW.pContext->Map(staging, 0, D3D_MAP_READ, 0, &mapped)))
-					{
-						const CEnvDescriptorMixer& E = *g_pGamePersistent->Environment().CurrentEnv;
-						DxLog(ELogCategory::Stats, ELogSeverity::Info,
-						    ERendererLogVisibility::DedicatedOnly,
-						    "R4 exposure: scale %.4f | adapt_w %.4f dt %.4f adapt_rate %.2f"
-						    " | mg %.2f lowlum %.2f amount %.2f"
-						    " | fog near %.1f far %.1f color %.3f %.3f %.3f",
-						    *(const float*)mapped.pData, f_luminance_adapt,
-						    Device.fTimeDelta, ps_r2_tonemap_adaptation,
-						    _result.x, _result.z,
-						    amount, E.fog_near, E.fog_far,
-						    E.fog_color.x, E.fog_color.y, E.fog_color.z);
-						HW.pContext->Unmap(staging, 0);
-					}
-					staging->Release();
-				}
-			}
-		}
 	}
 
 	// Cleanup states

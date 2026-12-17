@@ -4,46 +4,6 @@
 
 //extern Fvector du_cone_vertices[DU_CONE_NUMVERTEX];
 
-//	Paired local point/spot volumetric evidence lane - user-requested, R5
-//	side is the matching VkLog "VK vol local:" in xrRenderPC_R5/
-//	r5_rendertarget.cpp. Accumulated across every accum_volumetric/
-//	accum_volumetric_lv call since the last throttled flush (same window
-//	shape r4_R_render.cpp's own "R4 lights:" line uses), then reset -
-//	these functions are only ever entered for a light the caller
-//	(lights_render.cpp) already gated on L->flags.bVolumetric &&
-//	R2FLAG_VOLUMETRIC_LIGHTS, so "admitted" here IS "drawn": nothing
-//	after entry returns without drawing except accum_volumetric_lv's own
-//	redundant bVolumetric re-check, which the caller's gate already
-//	makes unreachable. "considered" (every light the walk looked at
-//	before that gate) is not visible at this call site - reported n/a
-//	rather than guessed. "shadowed" reads L->flags.bShadow, the light's
-//	own shadow-cast configuration - the same real field the paired torch
-//	line (lights_render.cpp) uses for its own shadowed=1.
-static u32 s_r4vol_spot_admitted = 0, s_r4vol_spot_shadowed = 0;
-static u32 s_r4vol_point_admitted = 0, s_r4vol_point_shadowed = 0;
-
-//	Shared flush, called from BOTH accum_volumetric AND accum_volumetric_lv:
-//	ps_pfx_volumetric_mode (lights_render.cpp's dispatch) selects exactly
-//	ONE of the two per frame for the whole session, so a flush living in
-//	only one of them would never fire under the other mode - this is the
-//	fix for that gap.
-static void r4_vol_local_flush()
-{
-	if (!Core.ParamsData.test(ECoreParams::dxdebug))
-		return;
-	static u32 s_r4vol_logged = 0;
-	if (s_r4vol_logged + 1000 >= Device.dwTimeGlobal)
-		return;
-	s_r4vol_logged = Device.dwTimeGlobal;
-	DxLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
-	    "R4 vol local: spot considered=n/a admitted=%u drawn=%u shadowed=%u degraded=n/a | "
-	    "point considered=n/a admitted=%u drawn=%u shadowed=%u degraded=n/a",
-	    s_r4vol_spot_admitted, s_r4vol_spot_admitted, s_r4vol_spot_shadowed,
-	    s_r4vol_point_admitted, s_r4vol_point_admitted, s_r4vol_point_shadowed);
-	s_r4vol_spot_admitted = s_r4vol_spot_shadowed = 0;
-	s_r4vol_point_admitted = s_r4vol_point_shadowed = 0;
-}
-
 void CRenderTarget::accum_spot(light* L)
 {
 	PROF_EVENT("CRenderTarget::accum_spot", PROF_CAT(Rendering));
@@ -420,51 +380,6 @@ void CRenderTarget::accum_volumetric_lv(light* L)
 
 	//Render, no IB/VB - geometry in VS
 	draw_volume(L);
-	//	Past both early-return gates above (L==nullptr, !bVolumetric) and the
-	//	draw call - a real admitted+drawn light. NOT spot-only despite this
-	//	function's own "Point lights will be fixed later" note above: this
-	//	function performs no L->flags.type check anywhere in its body (the
-	//	shader/geometry math IS spot-shaped, a separate pre-existing
-	//	behaviour this telemetry-only pass does not touch), and its caller
-	//	(lights_render.cpp's L_spot_s dispatch) can hand it an OMNIPART
-	//	child of a shadowed point light exactly as it does for
-	//	accum_volumetric - classify by the light's REAL type, matching that
-	//	sibling function's own classification, not by this function's name.
-	//	Shares the file-top counters/flush with accum_volumetric (its own
-	//	comment) rather than a second throttle window. shadowed reads the
-	//	light's own L->flags.bShadow configuration - degraded is reported
-	//	n/a rather than guessed: this call site cannot cheaply tell
-	//	"configured shadowing but this frame's atlas allocation came up
-	//	empty" apart from "reached here at all", and R4's own admission walk
-	//	(lights_render.cpp) already keeps a light with no real allocation
-	//	out of this path in the common case, so a size-based guess here
-	//	would not be a verified signal.
-	//	Gated. These four counters are census-only: nothing but the -dxdebug
-	//	log inside r4_vol_local_flush ever reads them, so on a default launch
-	//	they must not run at all. R4 is the frozen functional authority and
-	//	the contract permits added diagnostics only where they are provably
-	//	inert on the DX path - unconditional bookkeeping on a per-light path
-	//	does not meet that bar even when the values never reach a pixel.
-	//	One flag test now replaces four increments, two branches and a call.
-	//	Tested dynamically, NOT cached in a process-lifetime static:
-	//	ParamsData is runtime state the console can still change, so a cache
-	//	would silently miss every later enable/disable transition.
-	if (Core.ParamsData.test(ECoreParams::dxdebug))
-	{
-		if (IRender_Light::OMNIPART == L->flags.type)
-		{
-			++s_r4vol_point_admitted;
-			if (L->flags.bShadow)
-				++s_r4vol_point_shadowed;
-		}
-		else
-		{
-			++s_r4vol_spot_admitted;
-			if (L->flags.bShadow)
-				++s_r4vol_spot_shadowed;
-		}
-		r4_vol_local_flush();
-	}
 }
 
 void CRenderTarget::accum_volumetric(light* L)
@@ -878,27 +793,4 @@ void CRenderTarget::accum_volumetric(light* L)
 	/*if (RImplementation.o.ssfx_volumetric)
 		set_viewport_size(HW.pContext, w, h);*/
 
-	//	Counted here (function exit) - matching the "vanilla" DU_CONE path -
-	//	see accum_volumetric_lv's own comment for the admitted==drawn/
-	//	considered=n/a/shadowed(bShadow)/degraded=n/a reasoning, shared
-	//	verbatim by both light types here.
-	//	Gated for the same reason as the sibling site in
-	//	accum_volumetric_lv - see that comment. Census-only counters must
-	//	not accumulate on a default DX launch.
-	if (Core.ParamsData.test(ECoreParams::dxdebug))
-	{
-		if (IRender_Light::OMNIPART == L->flags.type)
-		{
-			++s_r4vol_point_admitted;
-			if (L->flags.bShadow)
-				++s_r4vol_point_shadowed;
-		}
-		else
-		{
-			++s_r4vol_spot_admitted;
-			if (L->flags.bShadow)
-				++s_r4vol_spot_shadowed;
-		}
-		r4_vol_local_flush();
-	}
 }

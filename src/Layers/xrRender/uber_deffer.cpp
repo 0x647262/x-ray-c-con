@@ -131,27 +131,10 @@ void uber_deffer(CBlender_Compile& C, bool hq, LPCSTR _vspec, LPCSTR _pspec, BOO
 	//	Blender compilation is load-time work, so the set stays small and this
 	//	cannot reach a frame path. Gated per backend; emits nothing on a
 	//	default launch.
-	{
 #if defined(USE_VK)
+	{
 		const bool dbg = RenderDebug::Enabled();
 		LPCSTR who = "VK";
-#else
-		const bool dbg = !!Core.ParamsData.test(ECoreParams::dxdebug);
-		//	This file compiles into xrRender_R2, _R3 and _R4: the DX arm must
-		//	select the label from RENDER, not assume R4, or a non-R4 build's
-		//	blender-variant decisions get attributed to the wrong generation
-		//	in the paired log. #error rather than a silent default - an
-		//	unhandled generation must fail the build, not emit a wrong name.
-#	if RENDER == R_R4
-		LPCSTR who = "R4";
-#	elif RENDER == R_R3
-		LPCSTR who = "R3";
-#	elif RENDER == R_R2
-		LPCSTR who = "R2";
-#	else
-#		error "uber_deffer.cpp variant census: unhandled RENDER generation"
-#	endif
-#endif
 		if (dbg)
 		{
 			//	Load-time only and single-threaded in practice; a plain static
@@ -169,11 +152,7 @@ void uber_deffer(CBlender_Compile& C, bool hq, LPCSTR _vspec, LPCSTR _pspec, BOO
 			key += "|";
 			key += ps;
 			if (s_seen.insert(key).second)
-#if defined(USE_VK)
 				VkLog(ELogCategory::Pipeline, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-#else
-				DxLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-#endif
 				    "%s variant: tex '%s' vs '%s' ps '%s' | inputs - bump %d, hq %d, aref %d, lmap %d | "
 				    "detail_diffuse %d, detail_bump %d, has_detail_bump %d, steep_parallax %d",
 				    who, base_tex, vs, ps, int(!!bump), int(!!hq), int(!!_aref), int(lmap),
@@ -181,6 +160,7 @@ void uber_deffer(CBlender_Compile& C, bool hq, LPCSTR _vspec, LPCSTR _pspec, BOO
 				    int(!!C.bUseSteepParallax));
 		}
 	}
+#endif
 
 	// Uber-construct
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
