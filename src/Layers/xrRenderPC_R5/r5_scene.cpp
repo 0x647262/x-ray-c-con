@@ -108,12 +108,6 @@ namespace
 	}
 }
 
-//	Ticks CRender::Render spends in r5_vk_demand_touch_details inside the R5P_details bracket, and the number of calls,
-//	accumulated under RenderDebug::Enabled() only. Defined in r5_detail_manager_vs.cpp, which converts them to milliseconds and
-//	prints/resets them on its 'VK details split:' window line.
-extern u64 g_vk_details_touch_ticks;
-extern u64 g_vk_details_touch_calls;
-
 //	CDetailManager (grass/details) draws through its own hw_Render_dump batches in r5_detail_manager_vs.cpp, never through a
 //	`->Render(` site, so it would have no demand coverage - the only category in this renderer that could coast to "no demand
 //	signal at all" (vkResidency.cpp's r5_vk_residency_auto_wanted) while its textures are visibly on screen. This walks the SAME
@@ -4312,13 +4306,7 @@ void CRender::Render()
 			//	Render, not pre-: Render() itself runs MT_CALC (cache_Update +
 			//	UpdateVisibleM), so m_visibles here is the SAME data hw_Render
 			//	just drew from, not last frame's.
-			const u64 touch_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 			r5_vk_demand_touch_details(Details);
-			if (RenderDebug::Enabled())
-			{
-				g_vk_details_touch_ticks += CPU::QPC() - touch_t0;
-				++g_vk_details_touch_calls;
-			}
 		}
 
 		//	3DSS (3D Shader Scopes) producer 1 of 2 - R4's own depth snapshot:

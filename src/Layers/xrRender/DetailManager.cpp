@@ -504,43 +504,6 @@ void CDetailManager::UpdateVisibleM()
 	RDEVICE.Statistic->RenderDUMP_DT_VIS.End();
 }
 
-#if defined(USE_VK)
-//	W5-D3 details-split probe (-vkdebug only; see SVkDetailsD3 in DetailManager.h).
-//	Render() sets s_vk_mt_from_render around its own MT_CALC() call so the
-//	worker-thread call of the same function (seqParallelRender) is never
-//	sampled, and MT_CALC hands its classification back through s_vk_mt_class:
-//	0 = worker_hit (worker already did the frame's work, lock free),
-//	1 = guard_wait (main blocked on m_mt_calc_guard while the worker ran, and
-//	    the worker had done the work by the time main got the lock),
-//	2 = ran_inline_on_main (the compute branch executed on main),
-//	3 = skipped (frame_calc != current but (frame_rendered + 1) != current,
-//	    so NOBODY computed this frame), 4 = MT_CALC returned before the lock.
-//	Exclusive, priority inline > wait > hit.
-static thread_local bool s_vk_mt_from_render = false;
-static thread_local u32 s_vk_mt_class = 4;
-
-//	Same Enter/Leave as xrCriticalSectionGuard; with the probe on it tries
-//	first so a contended acquire is observable. Blocking behaviour is identical.
-struct SVkMtGuard
-{
-	xrCriticalSection& cs;
-	SVkMtGuard(xrCriticalSection& c, bool probe, bool& waited) : cs(c)
-	{
-		if (probe)
-		{
-			if (!cs.TryEnter())
-			{
-				waited = true;
-				cs.Enter();
-			}
-		}
-		else
-			cs.Enter();
-	}
-	~SVkMtGuard() { cs.Leave(); }
-};
-#endif
-
 void CDetailManager::Render()
 {
 	PROF_EVENT("Render details", PROF_CAT(Rendering));
@@ -552,26 +515,7 @@ void CDetailManager::Render()
 
 	// Always ensure per-frame detail visibility/cache are prepared before drawing.
 	// In MT mode this acts as a synchronization point with the worker task.
-#if defined(USE_VK)
-	const bool d3_probe = RenderDebug::Enabled();
-	const u64 d3_t0 = d3_probe ? CPU::QPC() : 0;
-	if (d3_probe)
-	{
-		s_vk_mt_from_render = true;
-		s_vk_mt_class = 4;
-	}
-#endif
 	MT_CALC();
-#if defined(USE_VK)
-	u64 d3_mt_ticks = 0;
-	u32 d3_mt_class = 4;
-	if (d3_probe)
-	{
-		s_vk_mt_from_render = false;
-		d3_mt_ticks = CPU::QPC() - d3_t0;
-		d3_mt_class = s_vk_mt_class;
-	}
-#endif
 
 	RDEVICE.Statistic->RenderDUMP_DT_Render.Begin();
 	g_pGamePersistent->m_pGShaderConstants->m_blender_mode.w = 1.0f; //--#SM+#-- Флaa нaчaлa ?aндa?a o?aвu [begin of grass render]
@@ -593,24 +537,6 @@ void CDetailManager::Render()
 	
 	RDEVICE.Statistic->RenderDUMP_DT_Render.End();
 	m_frame_rendered.store(RDEVICE.dwFrame, std::memory_order_release);
-#if defined(USE_VK)
-	//	Folded in at the END of Render, after hw_Render's own window flush could
-	//	have run, so a flushed window only ever holds whole frames' mt samples.
-	if (d3_probe)
-	{
-		SVkDetailsD3& d3 = g_vk_details_d3;
-		d3.mt_ticks += d3_mt_ticks;
-		++d3.frames;
-		switch (d3_mt_class)
-		{
-		case 0: ++d3.mt_hit; break;
-		case 1: ++d3.mt_wait; break;
-		case 2: ++d3.mt_inline; break;
-		case 3: ++d3.mt_skip; break;
-		default: break;
-		}
-	}
-#endif
 }
 
 void __stdcall CDetailManager::MT_CALC()
@@ -623,13 +549,7 @@ void __stdcall CDetailManager::MT_CALC()
 	if (!psDeviceFlags.is(rsDetails)) return;
 #endif
 
-#if defined(USE_VK)
-	const bool d3_probe = RenderDebug::Enabled() && s_vk_mt_from_render;
-	bool d3_waited = false;
-	SVkMtGuard guard(m_mt_calc_guard, d3_probe, d3_waited);
-#else
 	xrCriticalSectionGuard guard(m_mt_calc_guard);
-#endif
 	const u32 current_frame = RDEVICE.dwFrame;
     const u32 frame_calc = m_frame_calc;
 	const u32 frame_rendered = m_frame_rendered.load(std::memory_order_acquire);
@@ -642,21 +562,6 @@ void __stdcall CDetailManager::MT_CALC()
 		int s_x = iFloor(EYE.x / dm_slot_size + .5f);
 		int s_z = iFloor(EYE.z / dm_slot_size + .5f);
 
-#if defined(USE_VK)
-		if (RenderDebug::Enabled())
-		{
-			//	Counted on whichever thread runs the compute (worker or main): the
-			//	branch is serialised by m_mt_calc_guard, so there is one writer at
-			//	a time. Same cell test cache_Update's bNeedMegaUpdate makes, taken
-			//	before it shifts the cache.
-			if (s_x == cache_cx && s_z == cache_cz)
-				++g_vk_details_d3.cell_stay;
-			else
-				++g_vk_details_d3.cell_move;
-			if (d3_probe)
-				s_vk_mt_class = 2;
-		}
-#endif
 		RDEVICE.Statistic->RenderDUMP_DT_Cache.Begin();
 		cache_Update(s_x, s_z, EYE, dm_max_decompress);
 		RDEVICE.Statistic->RenderDUMP_DT_Cache.End();
@@ -664,10 +569,6 @@ void __stdcall CDetailManager::MT_CALC()
 		UpdateVisibleM();
 		m_frame_calc = current_frame;
 	}
-#if defined(USE_VK)
-	else if (d3_probe)
-		s_vk_mt_class = (frame_calc == current_frame) ? (d3_waited ? 1u : 0u) : 3u;
-#endif
 }
 
 void CDetailManager::details_clear()
