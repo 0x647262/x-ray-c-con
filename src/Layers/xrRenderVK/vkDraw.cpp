@@ -1009,112 +1009,59 @@ static VK_PipelineManager::Entry r5_pso_l1_get(const VK_PipelineKey& key, u64 pu
 	return slot.entry;
 }
 
-BOOL CBackend::PrepareDrawVK(BOOL indexed)
+//	One draw's locals that PrepareDrawVK hands between its steps. A friend of CBackend
+//	(R_Backend.h) so the steps can read the recorded draw state; the steps are static,
+//	forced inline, and move no data - they only split the function.
+struct R5_DescWaySel
 {
-	//	A palette set by vk_skin_bones_begin is for this draw only: cleared on every
-	//	return path, so it can never reach the draw after this one.
-	struct R5_SkinPendingGuard
-	{
-		~R5_SkinPendingGuard() { vk_skin_clear_pending(); }
-	} skin_pending_guard;
-	r5_sync_sampler_generation();
+	u32 way_index;
+	BOOL restored;
+	BOOL same_shader;
+	VK_DescWayHeader& dh;
+	VK_DescAssemblyCache& dc;
+};
 
-	//	The scope object is the authority now, not the frame-loop flag: u_setrt
-	//	can legitimately leave no scope open (all targets unbound), and a draw
-	//	recorded outside one is invalid.
-	//	BeginFrame no longer opens the frame-target scope: a draw that never switched
-	//	targets (menu, loading, UI-only frames) opens the deferred one here.
-	if (!RenderScopeVK.IsOpen() && !FrameLoopVK.OpenPendingFrameScope())
-	{
-		++DrawStatsVK.draws_no_scope;
-		r5_report_gap("draw reached the backend with no rendering scope open - skipped");
-		//	WHICH draw. The tally above proves skipped draws are recurring but
-		//	not what they are, and "a draw was skipped" is only actionable once
-		//	the pass is named - a skipped post-process blit is harmless, a
-		//	skipped light accumulation is a light missing for that frame.
-		//	Deduped per distinct shader name, so one line per offender rather
-		//	than one per occurrence.
-		{
-			LPCSTR who = ps_name ? ps_name : (vs_name ? vs_name : "?");
-			if (RenderDebug::Enabled() && r5_slot_once(who))
-				RendererLog(ELogCategory::Gap, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-					"VK: skipped-draw shader was '%s'", who);
-		}
-		return FALSE;
-	}
+struct R5_DrawPrep
+{
+	CBackend& be;
+	VK_DrawStateCache& c;
+	VkCommandBuffer cmd;
+	u64 purge_epoch;
+	VK_PipelineManager::Entry pso;
+	bool tessellated;
 
-	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
+	static ICF BOOL ResolveGraphicsPipeline(R5_DrawPrep& p);
+	static ICF void RecordDynamicState(R5_DrawPrep& p);
+	static ICF R5_DescWaySel SelectDescriptorWay(const R5_DrawPrep& p, const vkState* draw_state, u32 frame_now);
+	static ICF void BindGeometry(R5_DrawPrep& p, BOOL indexed);
+};
 
-	//	Everything below is recorded against what this command buffer already
-	//	holds; a different buffer or a scope switch means it holds something
-	//	else. See the note on VK_DrawStateCache.
-	VK_DrawStateCache& c = s_draw_cache;
-	//	Split rather than one OR'd counter: proves or refutes "the cache
-	//	resets on nearly every draw" (candidate mechanism, DynStateChurn
-	//	assignment) by naming which half of the condition fires. cmd only
-	//	changes at most once a frame (FrameLoopVK.current() is keyed by
-	//	frame_index, bumped once per frame) - a cmd-reset rate anywhere near
-	//	draws/second would itself be the finding. scope only changes on a
-	//	VK_RenderScope::Set/End/SetFrameTarget that actually altered the bound
-	//	targets (both guard redundant rebinds - vkRenderTarget.cpp's
-	//	VK_RenderScope::Set,
-	//	SetFrameTarget has no such guard, see the note there) - compare this
-	//	against RenderScopeVK.Opens() deltas in the same window to see which
-	//	scope-open sites are doing the bumping.
-	const u64 record_serial = FrameLoopVK.record_serial;
-	const bool cmd_changed = (c.cmd != cmd) || (c.record_serial != record_serial);
-	const bool scope_changed = (c.scope_generation != RenderScopeVK.Generation());
-	if (cmd_changed)
-		++DrawStatsVK.dynstate_cache_reset_cmd;
-	if (scope_changed)
-		++DrawStatsVK.dynstate_cache_reset_scope;
-	//	A scope switch on the same command buffer keeps everything the cache
-	//	holds (Vulkan 1.3 dynamic rendering does not touch pipeline, dynamic
-	//	state, vertex/index or push-descriptor bindings); only the full-record
-	//	bisect path (r__vkdebug_elision 0) keeps the old reset-on-scope
-	//	behaviour. What the new scope can change is recomputed per draw from the
-	//	live scope below (extent, depth format, key attachment formats).
-	if (cmd_changed || (scope_changed && !r__vkdebug_elision))
-		c.Reset(cmd, RenderScopeVK.Generation(), record_serial);
-	else if (scope_changed)
-		c.scope_generation = RenderScopeVK.Generation();
-	//	Pipelines/modules retired since this memo last looked: the key, entry,
-	//	bound pipeline and pushed descriptors may name freed objects, and a
-	//	recycled module or pipeline handle would still compare equal.
-	const u64 purge_epoch = PipelineManagerVK.PurgeEpoch();
-	if (c.purge_epoch != purge_epoch)
-	{
-		c.purge_epoch = purge_epoch;
-		c.key_valid = FALSE;
-		c.entry = VK_PipelineManager::Entry();
-		c.pipeline = VK_NULL_HANDLE;
-		c.desc_valid = FALSE;
-		//	Rebinding the canonical set is free insurance across a purge (the
-		//	layouts it was bound through may have been destroyed).
-		c.canon_set = VK_NULL_HANDLE;
-	}
-	//	Bisect switch: 0 forces every draw down the full-record path, turning
-	//	"is the elision cache lying" from a theory into one console toggle.
-	//	The cache is the only state between a healthy walk and a draw, so a
-	//	defect that heals under 0 is convicted, and one that survives 0 has
-	//	exonerated the whole cache in a single run.
-	//	The same switch also disables the descriptor-ASSEMBLY cache
-	//	(VK_DescAssemblyCache above) and the descriptor-push elision below,
-	//	so 0 takes the whole CPU-saving layer out at once; the descriptor
-	//	counts on the elision line below are what separate them afterwards.
-	if (!r__vkdebug_elision)
-	{
-		++DrawStatsVK.dynstate_cache_reset_bisect;
-		c.primed = FALSE;
-		c.stencil_primed = FALSE;
-		c.key_valid = FALSE;
-		c.desc_valid = FALSE;
-		c.canon_set = VK_NULL_HANDLE;
-		r5_desc_ways_invalidate();
-	}
 
-	// --- pipeline ----------------------------------------------------------
+// Pipeline for the recorded state: memo / L1 / manager lookup, then bind. FALSE = skip the draw.
+BOOL R5_DrawPrep::ResolveGraphicsPipeline(R5_DrawPrep& p)
+{
+	VK_DrawStateCache& c = p.c;
+	const VkCommandBuffer cmd = p.cmd;
+	const u64 purge_epoch = p.purge_epoch;
+	VK_PipelineManager::Entry& pso = p.pso;
+	const auto& hs = p.be.hs;
+	const auto& ds = p.be.ds;
+	const auto& gs = p.be.gs;
+	const auto& vs = p.be.vs;
+	const auto& ps = p.be.ps;
+	const auto& state = p.be.state;
+	const auto& decl = p.be.decl;
+	const auto& ctable = p.be.ctable;
+	const auto& ps_compile_failed = p.be.ps_compile_failed;
+	const auto& vs_name = p.be.vs_name;
+	const auto& ps_name = p.be.ps_name;
+	const auto& colorwrite_mask = p.be.colorwrite_mask;
+	const auto& colorwrite_override = p.be.colorwrite_override;
+	const auto& fill_mode = p.be.fill_mode;
+	const auto& m_PrimitiveTopology = p.be.m_PrimitiveTopology;
+	const auto& m_pVSSignature = p.be.m_pVSSignature;
 	const bool tessellated = hs != nullptr && ds != nullptr;
+	p.tessellated = tessellated;
 	if ((hs != nullptr) != (ds != nullptr))
 	{
 		++DrawStatsVK.draws_bad_tess;
@@ -1250,8 +1197,32 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	}
 	else
 		++DrawStatsVK.pipeline_binds_skipped;
+	return TRUE;
+}
 
-	// --- dynamic state -----------------------------------------------------
+// All dynamic state, recorded only where it differs from what the command buffer holds.
+void R5_DrawPrep::RecordDynamicState(R5_DrawPrep& p)
+{
+	VK_DrawStateCache& c = p.c;
+	const VkCommandBuffer cmd = p.cmd;
+	const bool tessellated = p.tessellated;
+	const auto& state = p.be.state;
+	const auto& cull_mode = p.be.cull_mode;
+	const auto& z_enable = p.be.z_enable;
+	const auto& z_func = p.be.z_func;
+	const auto& stencil_enable = p.be.stencil_enable;
+	const auto& stencil_func = p.be.stencil_func;
+	const auto& stencil_ref = p.be.stencil_ref;
+	const auto& stencil_mask = p.be.stencil_mask;
+	const auto& stencil_writemask = p.be.stencil_writemask;
+	const auto& stencil_fail = p.be.stencil_fail;
+	const auto& stencil_pass = p.be.stencil_pass;
+	const auto& stencil_zfail = p.be.stencil_zfail;
+	const auto& m_PrimitiveTopology = p.be.m_PrimitiveTopology;
+	const auto& m_viewport_size_override = p.be.m_viewport_size_override;
+	const auto& m_scissor = p.be.m_scissor;
+	const auto& m_scissor_enabled = p.be.m_scissor_enabled;
+	const auto& m_scissor_who = p.be.m_scissor_who;
 	//	c.primed here is the same value every Changed()/ChangedBytes() call
 	//	below will see: entering this block unprimed means none of the 14 can
 	//	elide this draw no matter how unchanged the values are (both gate on
@@ -1498,17 +1469,14 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	//	Last statement of the block on purpose: every Changed() above has to see
 	//	the pre-record value of this flag.
 	c.primed = TRUE;
+}
 
-	// --- descriptor assembly (constants + textures/samplers) ---------------
-	//	See VK_DescAssemblyCache above (declared next to VK_DrawStateCache,
-	//	with the full dependency list and dxdebug verification contract) for
-	//	the correctness argument this section rests on. Short version: `dc`
-	//	remembers the list assembled for whichever shader last built one. A
-	//	draw whose shader is unchanged (`same_shader`) validates each entry
-	//	independently below - a buffer entry is refreshed from its live
-	//	shadow unconditionally, an image/sampler entry is reused untouched
-	//	when its fingerprint still matches - and falls back to the full walks
-	//	only when the shader changed or an image/sampler entry did not validate.
+// Way of the descriptor assembly cache this draw reads and rewrites.
+R5_DescWaySel R5_DrawPrep::SelectDescriptorWay(const R5_DrawPrep& p, const vkState* draw_state, u32 frame_now)
+{
+	const u64 purge_epoch = p.purge_epoch;
+	const VK_PipelineManager::Entry& pso = p.pso;
+	const auto& ctable = p.be.ctable;
 	//	Way selection (see "4 WAYS" in the cache's comment). `mru_hit` is the old
 	//	single-slot `same_shader`; `restored` is a key hit on a different way.
 	//	Retired pipeline layouts/modules (level unload) invalidate every way: the
@@ -1518,8 +1486,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 		s_desc_ways_purge_epoch = purge_epoch;
 		r5_desc_ways_invalidate();
 	}
-	const vkState* draw_state = (const vkState*)state;
-	const u32 frame_now = Device.dwFrame;
 	auto way_usable = [frame_now](const VK_DescWayHeader& w) -> bool
 	{
 		return w.valid && (frame_now - w.last_frame) <= R5_DescWayMaxAgeFrames;
@@ -1580,6 +1546,192 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	dh.last_frame = frame_now;
 	VK_DescAssemblyCache& dc = s_desc_ways[way_index];
 	const BOOL same_shader = mru_hit || restored;
+	return R5_DescWaySel{way_index, restored, same_shader, dh, dc};
+}
+
+// Vertex and index buffer binds.
+void R5_DrawPrep::BindGeometry(R5_DrawPrep& p, BOOL indexed)
+{
+	VK_DrawStateCache& c = p.c;
+	const VkCommandBuffer cmd = p.cmd;
+	const auto& vb = p.be.vb;
+	const auto& ib = p.be.ib;
+	auto& Vertex = p.be.Vertex;
+	auto& Index = p.be.Index;
+
+	//	The dynamic streams slice their allocation per frame in flight and hand
+	//	out offsets relative to the current slice, so the slice base goes on the
+	//	bind. It cannot be folded into the base-vertex value instead: a byte
+	//	base is not generally a multiple of the stride.
+	if (vb)
+	{
+		VkBuffer buf = (VkBuffer)vb->handle;
+		VkDeviceSize offset = (vb == Vertex.vk.Buffer()) ? Vertex.vk.FrameBase() : 0;
+		//	A batch draws out of one buffer at one slice base, so this is the
+		//	same handle and offset draw after draw. A draw with no vertex buffer
+		//	rebinds nothing and leaves the cache alone, which stays true because
+		//	the binding it describes is still what the buffer holds.
+		if (buf != c.vb || offset != c.vb_offset)
+		{
+			c.vb = buf;
+			c.vb_offset = offset;
+			vkCmdBindVertexBuffers(cmd, 0, 1, &buf, &offset);
+			++DrawStatsVK.buffer_binds_issued;
+		}
+		else
+			++DrawStatsVK.buffer_binds_skipped;
+	}
+
+	if (indexed && ib)
+	{
+		VkBuffer buf = (VkBuffer)ib->handle;
+		VkDeviceSize offset = (ib == Index.vk.Buffer()) ? Index.vk.FrameBase() : 0;
+		//	16-bit throughout: _IndexStream and every static index buffer the
+		//	engine builds are u16 - so the index type is not part of the
+		//	identity, the handle and offset are the whole binding.
+		if (buf != c.ib || offset != c.ib_offset)
+		{
+			c.ib = buf;
+			c.ib_offset = offset;
+			vkCmdBindIndexBuffer(cmd, buf, offset, VK_INDEX_TYPE_UINT16);
+			++DrawStatsVK.buffer_binds_issued;
+		}
+		else
+			++DrawStatsVK.buffer_binds_skipped;
+	}
+}
+
+BOOL CBackend::PrepareDrawVK(BOOL indexed)
+{
+	//	A palette set by vk_skin_bones_begin is for this draw only: cleared on every
+	//	return path, so it can never reach the draw after this one.
+	struct R5_SkinPendingGuard
+	{
+		~R5_SkinPendingGuard() { vk_skin_clear_pending(); }
+	} skin_pending_guard;
+	r5_sync_sampler_generation();
+
+	//	The scope object is the authority now, not the frame-loop flag: u_setrt
+	//	can legitimately leave no scope open (all targets unbound), and a draw
+	//	recorded outside one is invalid.
+	//	BeginFrame no longer opens the frame-target scope: a draw that never switched
+	//	targets (menu, loading, UI-only frames) opens the deferred one here.
+	if (!RenderScopeVK.IsOpen() && !FrameLoopVK.OpenPendingFrameScope())
+	{
+		++DrawStatsVK.draws_no_scope;
+		r5_report_gap("draw reached the backend with no rendering scope open - skipped");
+		//	WHICH draw. The tally above proves skipped draws are recurring but
+		//	not what they are, and "a draw was skipped" is only actionable once
+		//	the pass is named - a skipped post-process blit is harmless, a
+		//	skipped light accumulation is a light missing for that frame.
+		//	Deduped per distinct shader name, so one line per offender rather
+		//	than one per occurrence.
+		{
+			LPCSTR who = ps_name ? ps_name : (vs_name ? vs_name : "?");
+			if (RenderDebug::Enabled() && r5_slot_once(who))
+				RendererLog(ELogCategory::Gap, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+					"VK: skipped-draw shader was '%s'", who);
+		}
+		return FALSE;
+	}
+
+	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
+
+	//	Everything below is recorded against what this command buffer already
+	//	holds; a different buffer or a scope switch means it holds something
+	//	else. See the note on VK_DrawStateCache.
+	VK_DrawStateCache& c = s_draw_cache;
+	//	Split rather than one OR'd counter: proves or refutes "the cache
+	//	resets on nearly every draw" (candidate mechanism, DynStateChurn
+	//	assignment) by naming which half of the condition fires. cmd only
+	//	changes at most once a frame (FrameLoopVK.current() is keyed by
+	//	frame_index, bumped once per frame) - a cmd-reset rate anywhere near
+	//	draws/second would itself be the finding. scope only changes on a
+	//	VK_RenderScope::Set/End/SetFrameTarget that actually altered the bound
+	//	targets (both guard redundant rebinds - vkRenderTarget.cpp's
+	//	VK_RenderScope::Set,
+	//	SetFrameTarget has no such guard, see the note there) - compare this
+	//	against RenderScopeVK.Opens() deltas in the same window to see which
+	//	scope-open sites are doing the bumping.
+	const u64 record_serial = FrameLoopVK.record_serial;
+	const bool cmd_changed = (c.cmd != cmd) || (c.record_serial != record_serial);
+	const bool scope_changed = (c.scope_generation != RenderScopeVK.Generation());
+	if (cmd_changed)
+		++DrawStatsVK.dynstate_cache_reset_cmd;
+	if (scope_changed)
+		++DrawStatsVK.dynstate_cache_reset_scope;
+	//	A scope switch on the same command buffer keeps everything the cache
+	//	holds (Vulkan 1.3 dynamic rendering does not touch pipeline, dynamic
+	//	state, vertex/index or push-descriptor bindings); only the full-record
+	//	bisect path (r__vkdebug_elision 0) keeps the old reset-on-scope
+	//	behaviour. What the new scope can change is recomputed per draw from the
+	//	live scope below (extent, depth format, key attachment formats).
+	if (cmd_changed || (scope_changed && !r__vkdebug_elision))
+		c.Reset(cmd, RenderScopeVK.Generation(), record_serial);
+	else if (scope_changed)
+		c.scope_generation = RenderScopeVK.Generation();
+	//	Pipelines/modules retired since this memo last looked: the key, entry,
+	//	bound pipeline and pushed descriptors may name freed objects, and a
+	//	recycled module or pipeline handle would still compare equal.
+	const u64 purge_epoch = PipelineManagerVK.PurgeEpoch();
+	if (c.purge_epoch != purge_epoch)
+	{
+		c.purge_epoch = purge_epoch;
+		c.key_valid = FALSE;
+		c.entry = VK_PipelineManager::Entry();
+		c.pipeline = VK_NULL_HANDLE;
+		c.desc_valid = FALSE;
+		//	Rebinding the canonical set is free insurance across a purge (the
+		//	layouts it was bound through may have been destroyed).
+		c.canon_set = VK_NULL_HANDLE;
+	}
+	//	Bisect switch: 0 forces every draw down the full-record path, turning
+	//	"is the elision cache lying" from a theory into one console toggle.
+	//	The cache is the only state between a healthy walk and a draw, so a
+	//	defect that heals under 0 is convicted, and one that survives 0 has
+	//	exonerated the whole cache in a single run.
+	//	The same switch also disables the descriptor-ASSEMBLY cache
+	//	(VK_DescAssemblyCache above) and the descriptor-push elision below,
+	//	so 0 takes the whole CPU-saving layer out at once; the descriptor
+	//	counts on the elision line below are what separate them afterwards.
+	if (!r__vkdebug_elision)
+	{
+		++DrawStatsVK.dynstate_cache_reset_bisect;
+		c.primed = FALSE;
+		c.stencil_primed = FALSE;
+		c.key_valid = FALSE;
+		c.desc_valid = FALSE;
+		c.canon_set = VK_NULL_HANDLE;
+		r5_desc_ways_invalidate();
+	}
+
+	// --- pipeline ----------------------------------------------------------
+	R5_DrawPrep dp{*this, c, cmd, purge_epoch, {}, false};
+	if (!R5_DrawPrep::ResolveGraphicsPipeline(dp))
+		return FALSE;
+	VK_PipelineManager::Entry& pso = dp.pso;
+
+	// --- dynamic state -----------------------------------------------------
+	R5_DrawPrep::RecordDynamicState(dp);
+
+	// --- descriptor assembly (constants + textures/samplers) ---------------
+	//	See VK_DescAssemblyCache above (declared next to VK_DrawStateCache,
+	//	with the full dependency list and dxdebug verification contract) for
+	//	the correctness argument this section rests on. Short version: `dc`
+	//	remembers the list assembled for whichever shader last built one. A
+	//	draw whose shader is unchanged (`same_shader`) validates each entry
+	//	independently below - a buffer entry is refreshed from its live
+	//	shadow unconditionally, an image/sampler entry is reused untouched
+	//	when its fingerprint still matches - and falls back to the full walks
+	//	only when the shader changed or an image/sampler entry did not validate.
+	const vkState* draw_state = (const vkState*)state;
+	const u32 frame_now = Device.dwFrame;
+	const R5_DescWaySel way = R5_DrawPrep::SelectDescriptorWay(dp, draw_state, frame_now);
+	VK_DescWayHeader& dh = way.dh;
+	VK_DescAssemblyCache& dc = way.dc;
+	const BOOL restored = way.restored;
+	const BOOL same_shader = way.same_shader;
+	const u32 way_index = way.way_index;
 
 	//	Resolves one binding's raw inputs off CBackend - shared by the real
 	//	walk below and the clean-check, which is the whole point: both must
@@ -2652,46 +2804,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	//	the buffer holds and is deliberately left alone here.
 
 	// --- geometry ----------------------------------------------------------
-	//	The dynamic streams slice their allocation per frame in flight and hand
-	//	out offsets relative to the current slice, so the slice base goes on the
-	//	bind. It cannot be folded into the base-vertex value instead: a byte
-	//	base is not generally a multiple of the stride.
-	if (vb)
-	{
-		VkBuffer buf = (VkBuffer)vb->handle;
-		VkDeviceSize offset = (vb == Vertex.vk.Buffer()) ? Vertex.vk.FrameBase() : 0;
-		//	A batch draws out of one buffer at one slice base, so this is the
-		//	same handle and offset draw after draw. A draw with no vertex buffer
-		//	rebinds nothing and leaves the cache alone, which stays true because
-		//	the binding it describes is still what the buffer holds.
-		if (buf != c.vb || offset != c.vb_offset)
-		{
-			c.vb = buf;
-			c.vb_offset = offset;
-			vkCmdBindVertexBuffers(cmd, 0, 1, &buf, &offset);
-			++DrawStatsVK.buffer_binds_issued;
-		}
-		else
-			++DrawStatsVK.buffer_binds_skipped;
-	}
-
-	if (indexed && ib)
-	{
-		VkBuffer buf = (VkBuffer)ib->handle;
-		VkDeviceSize offset = (ib == Index.vk.Buffer()) ? Index.vk.FrameBase() : 0;
-		//	16-bit throughout: _IndexStream and every static index buffer the
-		//	engine builds are u16 - so the index type is not part of the
-		//	identity, the handle and offset are the whole binding.
-		if (buf != c.ib || offset != c.ib_offset)
-		{
-			c.ib = buf;
-			c.ib_offset = offset;
-			vkCmdBindIndexBuffer(cmd, buf, offset, VK_INDEX_TYPE_UINT16);
-			++DrawStatsVK.buffer_binds_issued;
-		}
-		else
-			++DrawStatsVK.buffer_binds_skipped;
-	}
+	R5_DrawPrep::BindGeometry(dp, indexed);
 
 	return TRUE;
 }
