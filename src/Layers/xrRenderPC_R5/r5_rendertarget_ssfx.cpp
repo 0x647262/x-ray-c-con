@@ -2884,10 +2884,7 @@ void CRenderTarget::ssfx_sss_ext_clear()
 //////////////////////////////////////////////////////////////////////////
 s8 r5_ssfxsssext_slot_of(CLight_R5* light)
 {
-	//	R__vkdebug_ssfx_mask bit 16 zeroes the CONSUMER, not just the producer
-	//	skip in r5.cpp: a bare producer skip would leave accum multiplying by
-	//	stale prior-frame masks from the slot table.
-	if (!light || !RImplementation.o.ssfx_sss || ps_ssfx_sss_quality.w <= 0.f || (r__vkdebug_ssfx_mask & 16))
+	if (!light || !RImplementation.o.ssfx_sss || ps_ssfx_sss_quality.w <= 0.f)
 		return -1;
 	for (int slot = 0; slot < 8; slot++)
 		if (g_ssfxsssext_slot[slot] == light)

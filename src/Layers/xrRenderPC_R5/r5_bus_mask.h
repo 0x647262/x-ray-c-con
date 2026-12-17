@@ -20,12 +20,7 @@
 //    target nothing drew into is cleared at r5_bus_mask_flush.
 //
 // Runs while the shader bus has masks (ShaderBus::mask_enabled and mask_drawable, which
-// OnDeviceCreate turns on when the device can blend into R32_SFLOAT). The developer cvar
-// r__vk_bus_mask_dev overrides that for testing: 0 follows the shader bus, 1 turns the masks off,
-// 2 turns them on and tags every dynamic object with the first mod bit, 3 does that and also makes
-// the bit reach forward meshes and hidden objects and builds every target, so each dynamic object
-// goes through the coverage walk and the hidden gather too. r__vk_bus_mask_dbg (with dev 3) 1 draws
-// particle masks without a depth test, 2 with the plain mask shader. With no mask bit live and
+// OnDeviceCreate turns on when the device can blend into R32_SFLOAT). With no mask bit live and
 // the HUD lane undeclared a frame creates nothing: a few shader bus queries at Begin and one
 // branch per hook.
 #pragma once

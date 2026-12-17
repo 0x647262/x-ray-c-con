@@ -1764,12 +1764,9 @@ void CRenderTarget::phase_pp_chain()
 				VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK pp_chain: blur setup failed, blur disabled");
 			}
 		}
-		//	R__vkdebug_ssfx_mask bit 4: skip the blur pyramid draws. rt_blur_*
-		//	then holds stale frames, so the SAME bit must silence every
-		//	consumer - the DoF gate below also tests bit 4 for exactly that
-		//	reason (bit 4 implies bit 8). m_ppblur_ready stays true: this is a
+		//	m_ppblur_ready stays true: this is a
 		//	draw bypass, never a latch change.
-		if (m_ppblur_ready && !(r__vkdebug_ssfx_mask & 4))
+		if (m_ppblur_ready)
 		{
 			auto blur_pass = [&](ref_rt& dst, STextureList* tex, float w_dst, float h_dst, BOOL horizontal)
 			{
@@ -1870,12 +1867,8 @@ void CRenderTarget::phase_pp_chain()
 	//	m_pp_chain never flips, and the frame is byte-identical to a build
 	//	without this stage. rt_dof's own creation latch and m_ppblur_ready
 	//	(DoF's body samples s_blur_2 unconditionally - see ppdof_init's own
-	//	header comment) both gate the draw, not just init. r__vkdebug_ssfx_mask
-	//	bits 8|4: bit 8 skips DoF's own E-pair (self-contained - the chain
-	//	never flips through rt_dof, downstream reads the untouched source); bit
-	//	4 (blur skipped) implies it, because DoF's body samples the now-stale
-	//	s_blur_2.
-	if (ps_r2_ls_flags.test(R2FLAG_DOF) && rt_dof && m_ppblur_ready && !(r__vkdebug_ssfx_mask & (8 | 4)))
+	//	header comment) both gate the draw, not just init.
+	if (ps_r2_ls_flags.test(R2FLAG_DOF) && rt_dof && m_ppblur_ready)
 	{
 		if (!m_ppdof_ready && !m_ppdof_failed)
 		{
@@ -2036,11 +2029,8 @@ void CRenderTarget::phase_pp_chain()
 	//	nested inside this SAME gate, per R4's own nesting
 	//	(r4_rendertarget_phase_combine.cpp: droplets without a mask is not a
 	//	reachable state) - its own gate, ps_r2_drops_control.x > 0, is checked
-	//	after dudv draws. r__vkdebug_ssfx_mask bit 32: skip the whole
-	//	dudv+drops block - it is self-contained (reads chain src, writes dst,
-	//	flips), so skipping is byte-identical to the shipped mask_control==0
-	//	path.
-	if (ps_r2_mask_control.x > 0.f && !(r__vkdebug_ssfx_mask & 32))
+	//	after dudv draws.
+	if (ps_r2_mask_control.x > 0.f)
 	{
 		if (!m_ppgasmask_dudv_ready && !m_ppgasmask_dudv_failed)
 		{
