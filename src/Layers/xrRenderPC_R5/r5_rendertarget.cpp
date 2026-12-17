@@ -132,15 +132,15 @@ extern u32 g_point_smap_static_considered;
 extern u32 g_point_smap_static_draws;
 extern u32 g_point_smap_static_ssa_rejected;
 extern bool g_point_smap_detail_ran;
-//	4A-3: per-face point-light camera cull (r5.cpp) - the -dxdebug window
-//	census this file's six-face loop feeds.
+//	Per-face point-light camera cull census (r5.cpp, -dxdebug window) that this
+//	file's six-face loop feeds.
 extern u32 g_point_face_cull_tested;
 extern u32 g_point_face_cull_hits;
 extern u32 g_point_light_cull_tested;
 extern u32 g_point_light_cull_all;
 extern u32 g_point_face_failed;
 extern u32 g_point_light_cull_exempt;
-//	4B-HWOCC-2 occlusion census (r5.cpp, declaration comment there has the
+//	Occlusion-query census (r5.cpp, whose declaration comment has the
 //	definitions): written by phase_occq and by phase_accumulate's two shadowed
 //	render sites below. -dxdebug only.
 extern u32 g_occq_faces_eligible;
@@ -151,7 +151,7 @@ extern u32 g_occq_would_hide;
 extern u32 g_occq_pop_resets;
 extern u32 g_occq_gated_faces;
 extern u32 g_occq_gated_lights;
-//	B2-1's five-branch sector admission census - defined and incremented in
+//	The five-branch sector admission census - defined and incremented in
 //	CRender::light_visible_from_sectors (r5_sectors.cpp); printed here
 //	alongside the admitted/rejected line the sector gate's call site
 //	already publishes, and reset each frame in this file's own admission
@@ -372,10 +372,9 @@ void r5_set_pass(ID3DState* state, VkShaderModule ps, LPCSTR name,
 //	(Blender_Recorder_StandartBinding.cpp cl_sun0_color) hands every R2+
 //	shader the RAW descriptor colour - the ps_r2_sun_lumscale adaptation
 //	lives ONLY in Ldynamic_color (Light_DB's sun_adapted). Uploading the
-//	adapted colour here was measured 2.17x too bright (RenderDoc
-//	dx_sun_shaft_working vs vk_sun_shaft_bug, 2026-09-05: DX 0.4325, VK
-//	0.9379), and SSS's SRGBToLinear turns that into ~5.5x on flora. The
-//	m_bSUN gate and the black default stay: they guard the stale-ring case
+//	adapted colour here was measured 2.17x too bright (DX 0.4325 vs VK
+//	0.9379 in a RenderDoc comparison), and SSS's SRGBToLinear turns that
+//	into ~5.5x on flora. The
 //	below, not the scale. The .w is 0: no accumulation shader reads it.
 void r5_set_accum_recon_constants(const Fmatrix& inv_view)
 {
@@ -430,8 +429,8 @@ void r5_release_state(vkState*& s)
 //	REFLECTED index and never by a guessed register: one filter on min and mag,
 //	no mip chain (these are 1 render-target fetches, there is nothing to walk),
 //	and the same address mode on U and V. Sites that also need W add that one
-//	line themselves - it is the exception, and a defaulted ADDRESSW has cost
-//	this project a run before, so it stays visible at the call site.
+//	line themselves - it is the exception, and a defaulted ADDRESSW is a
+//	known trap, so it stays visible at the call site.
 void r5_set_sampler(SimulatorStates& code, u32 slot, u32 filter,
                            u32 addr)
 {
@@ -907,9 +906,10 @@ u32 r5_minmax_sm_mode()
 	return mode;
 }
 
-//	Candidates but could not distinguish the SSFX-family ones. size+crc32 of
-//	the mounted payload, matched offline against each candidate mod's copy,
-//	pins the winner per file with zero inference. DedicatedOnly; ~a dozen small
+//	Fingerprints the mounted corpus files several mods can override, which file
+//	names alone cannot disambiguate (the SSFX-family ones). size+crc32 of the
+//	mounted payload, matched offline against each candidate mod's copy, pins
+//	the winner per file with zero inference. DedicatedOnly; ~a dozen small
 //	reads at Create() time, never per frame.
 static void r5_log_corpus_pin()
 {
@@ -1022,17 +1022,16 @@ BOOL CRenderTarget::Create()
 	//	ITS OWN registry NAME, not R4's r2_RT_generic1. Both _CreateRT and
 	//	_CreateTexture are name-keyed maps that return the EXISTING entry for a
 	//	duplicate name (ResourceManager_Resources.cpp _CreateRT/_CreateTexture),
-	//	and rt_bloom_src below asked for r2_RT_generic1 too - so the two ref_rt
-	//	resolved to ONE CRT and one VkImage. R4 can share that name because it
-	//	reuses rt_Generic_1 SEQUENTIALLY: combine_1 writes the high image, bloom
-	//	consumes it, and only then is it cleared and redrawn as the distortion
-	//	mask (r4_rendertarget_phase_combine.cpp). R5 needs both at once -
-	//	render_scene_distort writes the mask BEFORE the composite, which then
-	//	writes the high image to the same slot - so sharing made the composite
-	//	bind one image as colour attachment 1 and as s_distort in the same draw
-	//	(a feedback loop, and the descriptor's SHADER_READ_ONLY layout disagrees
-	//	with the attachment transition). Distortion has been reading the bloom
-	//	high image ever since. Nothing in the R5 build resolves "$user$generic1"
+	//	and rt_bloom_src below also asks for r2_RT_generic1, so sharing the name
+	//	would resolve both ref_rt to ONE CRT and one VkImage. R4 can share that
+	//	name because it reuses rt_Generic_1 SEQUENTIALLY: combine_1 writes the
+	//	high image, bloom consumes it, and only then is it cleared and redrawn as
+	//	the distortion mask (r4_rendertarget_phase_combine.cpp). R5 needs both at
+	//	once - render_scene_distort writes the mask BEFORE the composite, which
+	//	then writes the high image to the same slot - so one image would be bound
+	//	as colour attachment 1 and as s_distort in the same draw (a feedback
+	//	loop, and the descriptor's SHADER_READ_ONLY layout disagrees with the
+	//	attachment transition). Nothing in the R5 build resolves "$user$generic1"
 	//	by name - blender_combine.cpp is not in xrRender_R5.vcxproj and every
 	//	consumer here binds through the ref_rt - so the name is free to change.
 	rt_Distort.create("$user$distort", m_width, m_height, D3DFMT_A8R8G8B8);
@@ -1049,16 +1048,14 @@ BOOL CRenderTarget::Create()
 		VkLog(ELogCategory::Resource, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated, "VK targets: scope RT (%ux%u) unavailable, s_scope reads the stand-in", m_width, m_height);
 
 	//	Sun shadow map. UNCONDITIONAL, as R4's is: r4_rendertarget.cpp creates
-	//	it with no gate at all (HW_smap is always TRUE on DX10+). The old
-	//	R5-only console gate had no R4 analogue, and its default of 0 meant
-	//	the shipped renderer had no sun shadows at all -
-	//	an R5-only switch whose default selected non-R4 behaviour, which the
-	//	operating rules forbid. Gate and cvar both deleted.
+	//	it with no gate at all (HW_smap is always TRUE on DX10+). An R5-only
+	//	switch whose default selected non-R4 behaviour is not allowed, so there
+	//	is no gate or cvar.
 	//
-	//	Sized from o.smapsize, again as R4 does. It was hardcoded 2048 while
-	//	the SMAP_size shader define followed o.smapsize, so -smap1536/2560/
-	//	3072/4096 moved the define and not the target and every texel offset
-	//	the shader computed would have been against the wrong resolution.
+	//	Sized from o.smapsize, again as R4 does: the SMAP_size shader define
+	//	follows o.smapsize, so a hardcoded size would let -smap1536/2560/
+	//	3072/4096 move the define and not the target, and every texel offset
+	//	the shader computed would be against the wrong resolution.
 	m_smap_size = RImplementation.o.smapsize;
 	//	One map per cascade at o.smapsize. R4 reuses a SINGLE map, re-rendering it
 	//	per cascade and accumulating the sun between renders
@@ -1078,8 +1075,8 @@ BOOL CRenderTarget::Create()
 	//	maps D3DFMT_D32F_LOCKABLE to the depth-ONLY VK_FORMAT_D32_SFLOAT (32-bit
 	//	float depth, matching R4 on AMD, at 4 B/texel) wherever the device can
 	//	attach, sample and linearly filter it, and every shadow map asks for that
-	//	token: nothing samples a shadow map's stencil, so the S8 plane the old
-	//	D24S8 request bought (8 B/texel) was pure waste. Scene depth keeps
+	//	token: nothing samples a shadow map's stencil, so the S8 plane a
+	//	D24S8 request would buy (8 B/texel) is pure waste. Scene depth keeps
 	//	D24S8 (HWVK.depth_stencil_format) because the light-mask stencil needs
 	//	it. A vendor branch here would be a no-op. Do not add one.
 	for (u32 c = 0; c < R5_SMAP_CASCADES; ++c)
@@ -1122,11 +1119,9 @@ BOOL CRenderTarget::Create()
 	//	exact cap: `_min(o.smapsize, ps_r3_dyn_wet_surf_sm_res)` - the rain
 	//	shelter map never exceeds whatever the sun/spot shadow maps are
 	//	configured for, regardless of how high the console cvar (range 64-2048)
-	//	is pushed. The previous clampr(...128, 2048) ignored o.smapsize
-	//	entirely, so a -smap1024 run could still allocate a 2048 rain map
-	//	(over-budget) or a -smap256 run could still get 128 (under it, since
-	//	the fixed floor didn't track smapsize down either) - both diverge from
-	//	R4's live, smapsize-relative cap.
+	//	is pushed: a -smap1024 run never allocates a 2048 rain map (over budget)
+	//	and a -smap256 run is not floored at 128 (under it), matching R4's live,
+	//	smapsize-relative cap.
 	m_rain_smap_size = _min(RImplementation.o.smapsize, u32(ps_r3_dyn_wet_surf_sm_res));
 	rt_rain_smap.create("$user$rain_smap", m_rain_smap_size, m_rain_smap_size, D3DFMT_D32F_LOCKABLE);
 	if (!rt_rain_smap)
@@ -1145,10 +1140,9 @@ BOOL CRenderTarget::Create()
 	//	ensure_spot_smap_size's own null guard assumes this call already ran.
 	//	1024x1024 is a deliberate flat choice: this lights a torch/lamp radius,
 	//	not the sun's whole view, and nothing here scales it with o.smapsize
-	//	the way the sun cascades do. Bucket names are now size-suffixed
-	//	("$user$spot_smap_1024"), not the bare pre-bucket "$user$spot_smap" -
-	//	any external tooling keyed on the old literal name should target the
-	//	specific bucket size it wants to inspect instead.
+	//	Bucket names are size-suffixed ("$user$spot_smap_1024"); external
+	//	tooling keyed on a bare name should target the specific bucket size it
+	//	wants to inspect.
 	rt_spot_smap_bucket[1].create("$user$spot_smap_1024", 1024, 1024, D3DFMT_D32F_LOCKABLE);
 	rt_spot_smap = rt_spot_smap_bucket[1];
 	if (!rt_spot_smap)
@@ -1198,9 +1192,9 @@ BOOL CRenderTarget::Create()
 	}
 	//	R4 creates this alias beside the pool (r4_rendertarget.cpp t_LUM_dest)
 	//	and surface-sets it to the live pool every frame, so its sky VS samples
-	//	the adapted scale. R5 had it pinned to a 1x1 white by
-	//	dxEnvironmentRender, which was harmless only while the composite also
-	//	scaled sky pixels - it no longer does, so the sky had no exposure at all.
+	//	the adapted scale. Pinning it to a 1x1 white (dxEnvironmentRender's
+	//	default) only works while the composite also scales sky pixels - it no
+	//	longer does, so the sky would get no exposure at all.
 	t_LUM_dest.create(r2_RT_luminance_cur);
 	//	The AO target, one R16F channel under R4's own registry name. Created
 	//	only for the two paths that actually WRITE it: the mounted graphics
@@ -1372,8 +1366,7 @@ BOOL CRenderTarget::Create()
 	//	rt_ssfx_volumetric's own header comment (r5_rendertarget.h) for the R4
 	//	citation. Size is m_width/m_height divided by o.volsize (the volumetric
 	//	extent divisor: r4.cpp's -volumetric1/2/4 switches, derived in
-	//	r5_stubs.cpp), default 8 - identical to the flat literal this replaces
-	//	when no switch is passed.
+	//	r5_stubs.cpp), default 8 when no switch is passed.
 	rt_ssfx_volumetric.create(r2_RT_ssfx_volumetric, u32(m_width / RImplementation.o.volsize),
 	                          u32(m_height / RImplementation.o.volsize), D3DFMT_A16B16G16R16F);
 	rt_ssfx_volumetric_tmp.create(r2_RT_ssfx_volumetric_tmp, u32(m_width / RImplementation.o.volsize),
@@ -1408,17 +1401,17 @@ BOOL CRenderTarget::Create()
 	//	- see rt_prev_color's own comment (r5_rendertarget.h) for why the
 	//	source is rt_scene and not rt_Color. Registry name is R4's OWN
 	//	r2_RT_ssfx_taa_pv_frame ("$user$ssfx_taa_pv_frame", r2_types.h) rather than
-	//	an invented one - a corpus shader ported 1 from R4 that samples
+	//	an invented one - a corpus shader ported from R4 that samples
 	//	"s_previous" (blender_smaa.cpp's s_previous_depth is a DIFFERENT R4
 	//	target, r2_RT_ssfx_prevPos - not this one) resolves against this target
-	//	with zero extra plumbing when its wave lands. The WRITE trigger differs from R4's (every real scene
+	//	with zero extra plumbing. The WRITE trigger differs from R4's (every real scene
 	//	frame here, TAA-only there - see the header comment) but the registry
 	//	identity does not need to. Created unconditionally, independent of
 	//	m_bloom_ok - if bloom setup fails and rt_scene never comes to exist,
-	//	CaptureFrameHistory (r5.cpp/ below this file) already refuses to blit
+	//	CaptureFrameHistory (r5.cpp) already refuses to blit
 	//	from it (SceneComposited() gate), so an rt_prev_color with no source
-	//	just never gets written that session, same "infra with a dormant
-	//	producer" shape rt_MotionVectors already has.
+	//	just never gets written, the same "infra with a dormant
+	//	producer" shape rt_MotionVectors has.
 	rt_prev_color.create(r2_RT_ssfx_taa_pv_frame, m_width, m_height, fmt_hdr_f16);
 	if (!rt_prev_color)
 		VkLog(ELogCategory::Resource, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated, "VK targets: $user$ssfx_taa_pv_frame unavailable, Phase 6 history consumers will read stale/black previous-frame colour");
@@ -1658,19 +1651,18 @@ BOOL CRenderTarget::gbuffer_prehud_snapshot(BOOL do_depth)
 	//	Reopen the SAME G-buffer set phase_scene_begin established - LOAD, not
 	//	CLEAR, so the content this closed scope was holding (this frame's
 	//	Position/Color/Heat/MotionVectors/Depth so far) survives into the HUD
-	//	draws that immediately follow this call. invalidate_RT() is LOAD- BEARING
+	//	draws that immediately follow this call. invalidate_RT() is LOAD-BEARING
 	//	here, not belt-and-braces: the raw RenderScopeVK.End(cmd) above
 	//	bypassed RCache, so the staged pRT/pZB bindings are UNCHANGED by the
 	//	set_RT/set_ZB calls below and ApplyRTandZB()'s m_bChangedRTorZB early-
 	//	out would make set_RT_apply() a no-op - no scope reopens, and every
 	//	subsequent G-buffer draw (the HUD weapon, first in line) is silently
-	//	skipped as draws_no_scope. That was the "gun models do not render"
-	//	smoke regression on any install with r__3Dfakescope persisted on
-	//	(sentinel evidence draws no scope, of 20453 skipped). Arming the dirty
-	//	flag forces ApplyRTandZB through to VK_RenderScope::Set, whose same-set
-	//	no-op requires m_open (vkRenderTarget.cpp Set()) - scope closed, so it
-	//	performs the real reopen with LOAD. Same cache-bust idea as
-	//	set_RT_present's drop-bindings-first comment (vkR_Backend_Runtime.h).
+	//	skipped as draws_no_scope (gun models vanish on any install with
+	//	r__3Dfakescope enabled). Arming the dirty flag forces ApplyRTandZB
+	//	through to VK_RenderScope::Set, whose same-set no-op requires m_open
+	//	(vkRenderTarget.cpp Set()) - the scope is closed, so it performs the
+	//	real reopen with LOAD. Same cache-bust idea as set_RT_present's
+	//	drop-bindings-first comment (vkR_Backend_Runtime.h).
 	RCache.invalidate_RT();
 	RCache.set_RT(rt_Position->pRT, 0);
 	RCache.set_RT(rt_Color->pRT, 1);
@@ -1729,7 +1721,7 @@ void CRenderTarget::Destroy()
 	//	own header comment (r5_rendertarget.h). Runs here, inside
 	//	~CRenderTarget()/Destroy(), which reset_begin() (r5.cpp) reaches via
 	//	xr_delete(Target) BEFORE the forced RenderTargetsVK.CollectGarbage
-	//	(TRUE) call in RecreateSwapchainBracket (r5_stubs.cpp) - the M1
+	//	(TRUE) call in RecreateSwapchainBracket (r5_stubs.cpp) - the
 	//	ordering this target's lifecycle depends on. VK_FrameLoop::Destroy()
 	//	(vkHW.cpp) never touches this view; it owns only command/sync
 	//	objects, never a render target.
@@ -1803,7 +1795,7 @@ void CRenderTarget::Destroy()
 	//	The composite's two shader modules, for the same reason
 	//	r5_triangle_shutdown exists: they are deliberately process-lifetime on
 	//	the CPU side, but a surviving VkShaderModule is a validation error at
-	//	vkDestroyDevice - the "2 leaked objects" the teardown log reported.
+	//	vkDestroyDevice.
 	r5_composite_shutdown();
 	//	Same reason, same device-target lifecycle - its 12 kernel modules are
 	//	process-lifetime on the CPU side too.
@@ -2757,9 +2749,8 @@ BOOL CRenderTarget::luminance_init()
 	//	Per-stage state instead of one shared vkState: the corpus bodies name
 	//	their samplers (smp_rtlinear everywhere, plus smp_nofilter for _3's
 	//	previous-scale read) and r5_pp_prog_samplers programs each reflected
-	//	name at its own reflected slot. The old blanket r5_set_sampler(code, 0,
-	//	LINEAR) worked only because the embedded bodies declared exactly one
-	//	sampler each.
+	//	name at its own reflected slot. A blanket r5_set_sampler(code, 0,
+	//	LINEAR) would only work for bodies declaring exactly one sampler.
 	struct LumStage { R5_LumPass* pass; LPCSTR vs; LPCSTR ps; LPCSTR dbg; };
 	const LumStage stages[3] = {
 		{&g_lum_build, "stub_notransform_build", "bloom_luminance_1", "r5_lum_build"},
@@ -2793,8 +2784,8 @@ BOOL CRenderTarget::luminance_init()
 			return FALSE;
 		}
 		//	A pass whose list was never allocated is a wiring bug, not a runtime
-		//	condition - and it used to be a null dereference on the level-load
-		//	path, which is the worst place to find one. Report and fail the init
+		//	condition - and a null dereference here would hit the level-load path,
+		//	which is the worst place to find one. Report and fail the init
 		//	instead: losing the meter costs adaptation, not the frame.
 		if (!pass.tex[it])
 		{
@@ -3041,7 +3032,7 @@ void CRenderTarget::phase_scene_begin()
 	//	a non-producer frame keeps whatever the target already held. The buffer
 	//	has real consumers: CBlender_ssfx_taa - which despite the name is
 	//	defined in blender_smaa.cpp, and that class/file mismatch is what makes
-	//	this claim look false on a grep - binds it as s_mv on its TAA element
+	//	a grep for it look wrong - binds it as s_mv on its TAA element
 	//	and as s_motion_vectors on its prepare and sharpen elements, and R5's
 	//	own TAA arm samples it. R5's producer is the same block in
 	//	CRender::Render (r5.cpp): it clears its own slot before drawing, just
@@ -3371,18 +3362,16 @@ void CRenderTarget::phase_distort_begin()
 	//	render_scene_distort() (r5.cpp) has its own m_distort-empty early
 	//	return that calls this function with NO draw following it -
 	//	specifically so mode 12's raw-rt_Distort debug decode never samples
-	//	driver-undefined memory on a session with -nodistort - see that call
-	//	site's own comment for the R4 rationale (R4 skips this whole clear+bind
-	//	when its own bDistort folds to FALSE,
-	//	r4_rendertarget_phase_combine.cpp, which is exactly R5's mode-12 gap: a
-	//	debug instrument R4 never had). Without RCache.set_RT_apply() here,
-	//	that early-return caller's ClearNextOpen arm above sat latched but
-	//	never consumed (nothing ever drew to trigger the scope switch) - this
-	//	file's own established no-draw-clear idiom
-	//	(phase_accumulate/render_scene_smap/this function's own scene-begin
-	//	sibling) applied so the neutral actually lands in rt_Distort every time
-	//	this function runs, not only on frames something distortive happens to
-	//	draw afterward.
+	//	driver-undefined memory on a session with -nodistort (R4 skips this
+	//	whole clear+bind when its own bDistort folds to FALSE,
+	//	r4_rendertarget_phase_combine.cpp - a gap only R5's mode-12 debug
+	//	instrument exposes; see that call site's comment). Without
+	//	RCache.set_RT_apply() here, the ClearNextOpen arm above would sit
+	//	latched but never consumed (nothing draws to trigger the scope
+	//	switch) - this file's established no-draw-clear idiom
+	//	(phase_accumulate/render_scene_smap/phase_scene_begin) applied so the
+	//	neutral lands in rt_Distort every time this function runs, not only on
+	//	frames something distortive happens to draw afterward.
 	RCache.set_RT_apply();
 }
 
@@ -3679,12 +3668,12 @@ void CRenderTarget::phase_luminance()
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 	}
 
-	//	The pool ping-pong flips HERE, not at the end of phase_composite where it
-	//	used to: this pass is now the last consumer of the parity, and it must
-	//	write the entry the NEXT frame's phase_frame_begin and phase_composite will
-	//	read (both take [m_lum_cur ^ 1]). Flipping in the composite - which now
-	//	runs before this - would have left every frame reading a scale two frames
-	//	old and half the writes never read at all.
+	//	The pool ping-pong flips HERE, not at the end of phase_composite: this
+	//	pass is the last consumer of the parity, and it must write the entry the
+	//	NEXT frame's phase_frame_begin and phase_composite will read (both take
+	//	[m_lum_cur ^ 1]). Flipping in the composite - which runs before this -
+	//	would leave every frame reading a scale two frames old and half the
+	//	writes never read at all.
 	m_lum_cur ^= 1;
 }
 
@@ -3812,28 +3801,26 @@ void CRenderTarget::phase_composite()
 	sun_v.invert();
 	sun_v.normalize_safe();
 	RCache.set_c("L_sun_dir_v", sun_v.x, sun_v.y, sun_v.z, 0.f);
-	//	.w USED to carry R4's L_spec for the sun (u_diffuse2s of the colour)
-	//	for the combine's separate sun-specular term. That term is gone: the
-	//	winning corpus shades the sun through compute_lighting/Lit_BRDF, which
-	//	produces one finished radiance with the specular lobe already summed
-	//	in, so nothing reads L_sun_color.w now and it is uploaded as 0 rather
-	//	than left looking live. The roughpow input that DOES still need
-	//	u_diffuse2s of the adapted sun colour rides in rain_params.z, ungated -
-	//	see its own DEVIATION note below. R4 PARITY: the combine's L_sun_color
-	//	comes from the shared binder (Blender_Recorder_StandartBinding.cpp
+	//	.w is 0: R4's separate sun-specular term (L_spec = u_diffuse2s of the colour)
+	//	is gone - the winning corpus shades the sun through
+	//	compute_lighting/Lit_BRDF, which produces one finished radiance with the
+	//	specular lobe already summed in, so nothing reads L_sun_color.w and it is
+	//	uploaded as 0 rather than left looking live. The roughpow input that DOES
+	//	still need u_diffuse2s of the adapted sun colour rides in rain_params.z,
+	//	ungated - see its own DEVIATION note below. R4 PARITY: the combine's
+	//	L_sun_color comes from the shared binder (Blender_Recorder_StandartBinding.cpp
 	//	cl_sun0_color), which on R2+ uploads the RAW descriptor colour; the
 	//	r2_sun_lumscale adaptation belongs to the ADAPTED LIGHT (Light_DB.cpp)
-	//	and reaches shaders only as Ldynamic_color. An earlier revision scaled
-	//	this constant too, reasoning from the adapted light; RenderDoc
-	//	(dx_sun_shaft_working vs vk_sun_shaft_bug, 2026-09-05) measured the
-	//	combine's L_sun_color at DX 0.4325 vs VK 0.9379 - 2.17x, the lumscale.
-	//	Raw here, matching the binder. The m_bSUN zero stays (R4's binder is
-	//	ungated, a residual divergence only when the sun is off): zeroing the
-	//	colour zeroes the whole sun term (direction alone contributes nothing
-	//	at zero colour), so L_sun_dir_v above is left set. Still calling set_c
-	//	on the disabled path matters: r5_set_scene_shadow_constants's own
-	//	comment records that skipping set_c leaves the previous pass's block
-	//	live in the ring, a stale-ring bug, not a neutral one.
+	//	and reaches shaders only as Ldynamic_color. Scaling this constant too made
+	//	the combine's L_sun_color 2.17x too bright (DX 0.4325 vs VK 0.9379 in a
+	//	RenderDoc comparison - the lumscale). Raw here, matching the binder. The
+	//	m_bSUN zero stays (R4's binder is ungated, a residual divergence only when
+	//	the sun is off): zeroing the colour zeroes the whole sun term (direction
+	//	alone contributes nothing at zero colour), so L_sun_dir_v above is left
+	//	set. Still calling set_c on the disabled path matters:
+	//	r5_set_scene_shadow_constants's own comment records that skipping set_c
+	//	leaves the previous pass's block live in the ring, a stale-ring bug, not a
+	//	neutral one.
 	const float sun_x = RImplementation.m_bSUN ? E.sun_color.x : 0.f;
 	const float sun_y = RImplementation.m_bSUN ? E.sun_color.y : 0.f;
 	const float sun_z = RImplementation.m_bSUN ? E.sun_color.z : 0.f;
@@ -3842,11 +3829,10 @@ void CRenderTarget::phase_composite()
 	//	the sun accumulation, which needs the same matrix in the same frame.
 	RCache.set_c("m_sunmask", r5_sun_clouds_xform(false));
 	RCache.set_c("L_hemi_color", E.hemi_color.x, E.hemi_color.y, E.hemi_color.z, 0.f);
-	//	R4's ambclr, verbatim this time: ambient is DOUBLED and floored at
+	//	R4's ambclr, verbatim: ambient is DOUBLED and floored at
 	//	0.001 before the (lumscale_amb + nv lum_factor) multiplier
-	//	(r4_rendertarget_phase_combine.cpp). The undoubled value ran ambient
-	//	at HALF R4's - the same halving class as the sun lumscale gap, and
-	//	the remaining chunk of the VK-darker-than-DX delta.
+	//	(r4_rendertarget_phase_combine.cpp). Without the doubling ambient runs at
+	//	HALF R4's.
 	const float amb_k = ps_r2_sun_lumscale_amb + g_pGamePersistent->nv_shader_data.lum_factor;
 	RCache.set_c("L_ambient",
 	             _max(E.ambient.x * 2.f, 0.001f) * amb_k,
@@ -3872,37 +3858,33 @@ void CRenderTarget::phase_composite()
 	RCache.set_c("fog_color", E.fog_color.x, E.fog_color.y, E.fog_color.z, 0.f);
 	//	R4's rain_params constant, set by name like the other lighting terms:
 	//	(x = rain density, y = accumulated wetness). The shared binder does
-	//	reach the mounted table now, but this upload still overrides it because
+	//	reach the mounted table, but this upload still overrides it because
 	//	x and z below are NOT what that binder computes; a missing set here is
 	//	exactly the stale-ring failure class this file's constants comment
-	//	warns about. x carries
-	//	ps_ssfx_gloss_method's selection, not always raw density, and y carries
-	//	wetness_factor. NEITHER has a shader consumer any more: the winning
-	//	lmodel.h and hmodel.h never call calc_rain or terrain_apply_rain, so
-	//	wetness reaches neither the direct nor the ambient response. They stay
-	//	set as R4 declares them because .z shares the register and a partially
-	//	uploaded float4 is the stale-ring bug this comment already warns about.
-	//	z is NEW, and it is the second (and last) C++ deviation the ambient
-	//	hmodel port needs. DEVIATION, called out on purpose: ES pbr_brdf.h's
-	//	calc_rough builds its exponent as roughpow = 0.5 / max(0.001, 1 -
-	//	Ldynamic_color.w) and in r3's combine_1.ps that channel is u_diffuse2s
-	//	of the ADAPTED sun colour, uploaded with NO sun-presence test at all
-	//	(r4_rendertarget_phase_combine.cpp: L_clr from Lights.sun_adapted,
-	//	L_spec = u_diffuse2s(L_clr), straight into sunclr.w). L_sun_color.w
-	//	cannot serve as that input: above deliberately zeroes it when !m_bSUN,
-	//	because the SAME channel drives this shader's sun specular and must die
-	//	with the sun. Reusing it made roughpow collapse to 0.5 on every sunless
-	//	frame while DX11 held its value - and under the live SSFX gloss method
-	//	u_diffuse2s does not read the colour at all (r2_types.h is a pure
-	//	ps_ssfx_gloss_minmax / ps_ssfx_gloss_factor expression), so DX11's
-	//	roughpow is identical day and night. Sunless frames came out measurably
-	//	rougher than DX11. So .z carries the UNGATED scalar: the same adapted-
-	//	colour chain sun_x/sun_y/sun_z use above (E.sun_color *
-	//	ps_r2_sun_lumscale * ps_r2_sun_lumscale_color, Light_DB's adaptation),
-	//	minus the m_bSUN ternary, fed through the very same u_diffuse2s R4
-	//	calls. Not a surrogate and not a guess - the source expression,
-	//	ungated. It is a separate channel rather than an edit to L_sun_color.w
-	//	precisely so the sun terms keep their gate untouched. w remains free.
+	//	warns about. x carries ps_ssfx_gloss_method's selection, not always raw
+	//	density, and y carries wetness_factor. NEITHER has a shader consumer any
+	//	more: the winning lmodel.h and hmodel.h never call calc_rain or
+	//	terrain_apply_rain, so wetness reaches neither the direct nor the ambient
+	//	response. They stay set as R4 declares them because .z shares the
+	//	register and a partially uploaded float4 is the stale-ring bug.
+	//	z is a deliberate C++ DEVIATION from R4: ES pbr_brdf.h's calc_rough builds
+	//	its exponent as roughpow = 0.5 / max(0.001, 1 - Ldynamic_color.w) and in
+	//	r3's combine_1.ps that channel is u_diffuse2s of the ADAPTED sun colour,
+	//	uploaded with NO sun-presence test at all (r4_rendertarget_phase_combine.cpp:
+	//	L_clr from Lights.sun_adapted, L_spec = u_diffuse2s(L_clr), straight into
+	//	sunclr.w). L_sun_color.w cannot serve as that input: it is deliberately
+	//	zeroed when !m_bSUN, because the SAME channel drives this shader's sun
+	//	specular and must die with the sun, and reusing it would collapse roughpow
+	//	to 0.5 on every sunless frame while DX11 holds its value (under the live
+	//	SSFX gloss method u_diffuse2s does not read the colour at all - r2_types.h
+	//	is a pure ps_ssfx_gloss_minmax / ps_ssfx_gloss_factor expression - so
+	//	DX11's roughpow is identical day and night). So .z carries the UNGATED
+	//	scalar: the same adapted-colour chain sun_x/sun_y/sun_z use above
+	//	(E.sun_color * ps_r2_sun_lumscale * ps_r2_sun_lumscale_color, Light_DB's
+	//	adaptation), minus the m_bSUN ternary, fed through the very same
+	//	u_diffuse2s R4 calls - the source expression, ungated. It is a separate
+	//	channel rather than an edit to L_sun_color.w so the sun terms keep their
+	//	gate untouched. w remains free.
 	const float rain_params_x = (ps_ssfx_gloss_method == 0)
 	                                 ? E.rain_density
 	                                 : g_pGamePersistent->Environment().wetness_factor;
@@ -3957,11 +3939,10 @@ void CRenderTarget::phase_composite()
 	                                m_ssfxil_ready && rt_ssfx_temp2 &&
 	                                rt_MotionVectors && ps_ssfx_fog.x > 0.f;
 
-	//	The number three fixes were built on without ever being checked: if
-	//	fog_far is far beyond the objects that turn white, they are only
-	//	half-fogged and the fault is `lit` being too bright, not the fog
-	//	blend target. The white tower and trees sit at 550-600 m, so this
-	//	prints the band and what fog does to it.
+	//	Checks an assumption the fog fixes rest on: if fog_far is far beyond the
+	//	objects that turn white, they are only half-fogged and the fault is `lit`
+	//	being too bright, not the fog blend target. The white tower and trees sit
+	//	at 550-600 m, so this prints the band and what fog does to it.
 	//	Periodic, not one-shot: fog and sky colour track the weather, so a
 	//	value printed at startup says nothing about the frame in a
 	//	screenshot taken minutes later.
@@ -3969,8 +3950,8 @@ void CRenderTarget::phase_composite()
 	if (RenderDebug::Enabled() && r5_throttled(fog_logged, 1000))
 	{
 		//	Wall clock, not frames: at the framerate validation leaves, 600 frames
-		//	is a minute and a half, and the only value that ever reached the log
-		//	was the menu's - which then got compared against DX11's in-game one.
+		//	is a minute and a half, and the only value that would reach the log
+		//	is the menu's.
 		auto fog_at = [&](float z) { return (z * r - n * r < 0.f) ? 0.f : ((z * r - n * r > 1.f) ? 1.f : z * r - n * r); };
 		VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK fog: near %.1f far %.1f density %.3f | f(300m) %.2f f(575m) %.2f f(900m) %.2f",
 		    n, f, E.fog_density, fog_at(300.f), fog_at(575.f), fog_at(900.f));
@@ -3994,13 +3975,12 @@ void CRenderTarget::phase_composite()
 		    E.fog_color.x, E.fog_color.y, E.fog_color.z,
 		    E.sun_color.x, E.sun_color.y, E.sun_color.z,
 		    E.hemi_color.x, E.hemi_color.y, E.hemi_color.z, ps_r2_tonemap_middlegray);
-		//	The two ambient inputs the assignment's own brief names and the
-		//	existing lines above do not yet cover: L_ambient AFTER amb_k (the
-		//	value the shader actually reads, not E.ambient's raw form - the
-		//	'VK water-env:' line below prints the raw one for the R4-record
-		//	parity, this prints the resolved one), and Ldynamic_color/dir as
-		//	THIS pass uploads them. Ldynamic_color's stand-in test is
-		//	"all-zero": GetSunColor() (r5.cpp) returns Fcolor(0,0,0,0) when
+		//	The two ambient inputs the existing lines above do not cover:
+		//	L_ambient AFTER amb_k (the value the shader actually reads, not
+		//	E.ambient's raw form - the 'VK water-env:' line below prints the raw
+		//	one for R4-record parity, this prints the resolved one), and
+		//	Ldynamic_color/dir as THIS pass uploads them. Ldynamic_color's stand-in
+		//	test is "all-zero": GetSunColor() (r5.cpp) returns Fcolor(0,0,0,0) when
 		//	Environment().CurrentEnv is null or the environment records no
 		//	sun colour, the same zero a genuinely absent/occluded sun would
 		//	also legitimately produce, so a zero here is reported as
@@ -4008,16 +3988,15 @@ void CRenderTarget::phase_composite()
 		//	positive/negative either way. NOT the tree fault's own consumer:
 		//	combine_1.ps's only use of Ldynamic_color/Ldynamic_dir is inside
 		//	`#ifdef USE_R2_STATIC_SUN`, which the shader-permutation telemetry
-		//	upstream of this file already proved is NOT defined in the
+		//	upstream of this file shows is NOT defined in the
 		//	resolved combine variant - so THIS upload is dead for the pixel
 		//	that actually reaches the screen; accum_sun.ps's own separate
 		//	Ldynamic_color/dir upload (r5_set_scene_shadow_constants and the
 		//	sun-accumulation call sites, not here) is what actually lights the
-		//	sun term. Printed anyway because the brief asks for it by name and
-		//	a reader comparing this line against R4's identical dead upload
-		//	(r4_rendertarget_phase_combine.cpp's own sunclr/sundir, same
-		//	shader, same dead branch) should see the same zero-or-not verdict
-		//	on both sides.
+		//	sun term. Printed anyway so a reader comparing this line against R4's
+		//	identical dead upload (r4_rendertarget_phase_combine.cpp's own
+		//	sunclr/sundir, same shader, same dead branch) sees the same
+		//	zero-or-not verdict on both sides.
 		const bool ldyn_stand_in = sun_clr.r <= 0.f && sun_clr.g <= 0.f && sun_clr.b <= 0.f;
 		VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
 		    "VK ambient2: L_ambient(resolved) %.3f %.3f %.3f amb_k %.3f | Ldynamic_color %.3f %.3f %.3f w %.3f (%s) | "
@@ -4064,7 +4043,7 @@ void CRenderTarget::phase_composite()
 	    E.weight);
 	//	Distortion strength in UV, zero when nothing distortive drew. 0.05 is
 	//	the shipped value from r3/common_defines.h:def_distort, not tuned
-	//	here; 0.03 was a 40% under-refraction on every distort element.
+	//	here; 0.03 would under-refract every distort element by 40%.
 	//	Read only by the composite's R5_NO_BLOOM arm now - the normal path
 	//	applies distortion in the mounted final element, which compiles the
 	//	distortion define in. Kept because that arm is the whole fallback
@@ -4089,12 +4068,9 @@ void CRenderTarget::phase_composite()
 		//	R4's binder_pos_decompress_params formula (r4.cpp/r5.cpp
 		//	cl_pos_decompress_params), NOT 1.f/mProject._22: build_projection_HAT
 		//	(_matrix.h) sets _22 = +cot(fovY/2), the exact negation of R4's
-		//	VertTan = -tan(fovY/2). The two manual copies earlier in this file
-		//	(phase_downsamp, phase_ssao) and r5_accum_set_corpus_constants
-		//	carried the wrong (positive) sign, mirroring gbd.P.xy for every
-		//	AO/accumulation read;
-		//	this debug-arm copy is fixed to match for consistency, though it
-		//	feeds only the visualiser, not the mounted combine.
+		//	VertTan = -tan(fovY/2), and the positive sign would mirror gbd.P.xy for
+		//	every read. This copy feeds only the visualiser, not the mounted
+		//	combine.
 		const float dbg_vert_tan = -1.f * tanf(deg2rad(Device.fFOV / 2.f));
 		const float dbg_horz_tan = -dbg_vert_tan / Device.fASPECT;
 		RCache.set_c("pos_decompression_params", dbg_horz_tan, dbg_vert_tan,
@@ -4113,33 +4089,31 @@ void CRenderTarget::phase_composite()
 	//	turns black while the sky still looks correct because it is a separate
 	//	layer. That is a whole-frame failure that presents as a lighting bug,
 	//	so the binding is done here rather than once at init: a surface
-	//	captured at init goes stale on the next blend. Split into mixer-source
-	//	vs renderer-repoint state on purpose: ONLY the 'VK ambient... cubes-
-	//	prerepoint' line far above still reads g_env0/g_env1 before
-	//	this repoint runs (labelled as such, and non-authoritative). The
-	//	envcube self-check block just below (env_s0/env_s1 and water
-	//	env_s0/env_s1 rows) was relocated here, AFTER this repoint,
-	//	specifically so its img/view/DIFFERS-vs-same fields reflect THIS
-	//	frame's g_env0/g_env1, not last frame's - closing the diagnostic-vs-
-	//	binding ambiguity a pre-repoint read would leave open. dbg_mixer_e0/e1
-	//	(and their AND, dbg_env_bound) are the mixer's OWN sky_r_textures_env
-	//	surfaces, read fresh this frame BEFORE surface_set - i.e. the same
-	//	quantity the composite log below labels 'mixer_env'. The actual post-
-	//	repoint g_env0/ g_env1 state is read inline at that same log call
-	//	(AFTER surface_set has run), labelled 'env'; nothing here caches it,
-	//	the print reads the live aliases directly. Together they are the
-	//	authoritative discriminator: mixer bound with g_env MISSING pins the
-	//	renderer-side repoint (surface_set two lines below) as broken; mixer
-	//	MISSING pins the weather mixer (CEnvDescriptor::sky_texture_env /
-	//	dxEnvDescriptorMixerRender::lerp, dxEnvironmentRender.cpp) as never
-	//	having had a real cube to hand over this run.
+	//	captured at init goes stale on the next blend.
+	//	Diagnostics split mixer-source from renderer-repoint state on purpose:
+	//	ONLY the 'VK ambient... cubes-prerepoint' line far above reads
+	//	g_env0/g_env1 before this repoint runs (labelled as such, and
+	//	non-authoritative). The envcube self-check block just below (env_s0/
+	//	env_s1 and water env_s0/env_s1 rows) runs AFTER this repoint, so its
+	//	img/view/DIFFERS-vs-same fields reflect THIS frame's g_env0/g_env1.
+	//	dbg_mixer_e0/e1 (and their AND, dbg_env_bound) are the mixer's OWN
+	//	sky_r_textures_env surfaces, read fresh this frame BEFORE surface_set -
+	//	the quantity the composite log below labels 'mixer_env'. The actual
+	//	post-repoint g_env0/g_env1 state is read inline at that same log call
+	//	(AFTER surface_set has run), labelled 'env'; nothing caches it.
+	//	Together they are the authoritative discriminator: mixer bound with
+	//	g_env MISSING pins the renderer-side repoint (surface_set two lines
+	//	below) as broken; mixer MISSING pins the weather mixer
+	//	(CEnvDescriptor::sky_texture_env / dxEnvDescriptorMixerRender::lerp,
+	//	dxEnvironmentRender.cpp) as never having had a real cube to hand over
+	//	this run.
 	bool dbg_env_bound = false;
 	bool dbg_mixer_e0 = false, dbg_mixer_e1 = false;
 	if (E.m_pDescriptorMixer)
 	{
 		dxEnvDescriptorMixerRender& mixer =
 		    *(dxEnvDescriptorMixerRender*)(&*E.m_pDescriptorMixer);
-		//	Owned here now: the aliases outlived their old creator, and the
+		//	Owned here: the aliases outlive any other creator, and the
 		//	reflection pass that reads them takes whatever this repoint leaves.
 		if (!g_env0)
 			g_env0.create(r2_T_envs0);
@@ -4167,12 +4141,11 @@ void CRenderTarget::phase_composite()
 	//	samples the same cubes along the reflection vector, which at grazing
 	//	incidence lands in the cube's lower hemisphere. The sampler and the
 	//	view are what this renderer controls; the cube content is the
-	//	loader's. Wall-clock throttled like the lines above. Deliberately
-	//	placed AFTER the g_env0/g_env1 repoint just above (was before it
-	//	until this comment), so 'img'/'view' below are THIS frame's state,
-	//	not last frame's; the identity check against the mixer's own
-	//	textures is the self-check, DIFFERS means the slot is not reading
-	//	the weather cube at all, and that reading is now current-frame.
+	//	loader's. Wall-clock throttled like the lines above. Placed AFTER the
+	//	g_env0/g_env1 repoint just above, so 'img'/'view' below are THIS
+	//	frame's state; the identity check against the mixer's own textures is
+	//	the self-check, and DIFFERS means the slot is not reading the weather
+	//	cube at all.
 	static u32 envcube_logged = 0;
 	if (RenderDebug::Enabled() && r5_throttled(envcube_logged, 1000))
 	{
@@ -4262,12 +4235,10 @@ void CRenderTarget::phase_composite()
 		//	calc_envmap, water.ps's only env read) with its own smp_base
 		//	sampler - there is no separate "s_env0"/"s_env1" declaration
 		//	anywhere in the shader corpus; a lookup under that name always
-		//	misses the constant table and reads back a null texture, which
-		//	is a diagnostic bug, not a binding one (see the DIFFERS rows
-		//	this used to print unconditionally). The first live surface's
-		//	element carries both. m_water is still populated at this point
-		//	in the frame - the walk clears it next frame - and when it is
-		//	empty water_ct stays null, which dump_slot's own `if (ct)`
+		//	misses the constant table and reads back a null texture. The first
+		//	live surface's element carries both. m_water is still populated at
+		//	this point in the frame - the walk clears it next frame - and when it
+		//	is empty water_ct stays null, which dump_slot's own `if (ct)`
 		//	guard reports as 'slot-unknown' (both tex and sampler slot
 		//	stay u32(-1)), not a distinct 'no-state' string - 'no-state'
 		//	is dump_slot's OWN separate case for a resolved sampler slot
@@ -4322,7 +4293,7 @@ void CRenderTarget::phase_composite()
 			//	ssfx_water.ps, whose reflection carries NO env_s0/env_s1 at
 			//	all (it reflects via s_water_ssr/s_water_ssr_noblur) - the
 			//	rows would read a null lookup forever, a designed absence,
-			//	not a binding failure (run 063329's all-'?' spam). Rows are
+			//	not a binding failure (it would only print all-'?' rows). Rows are
 			//	emitted ONLY when the water table actually reflects env_s0
 			//	(legacy water.ps corpora); otherwise a one-time note replaces
 			//	the per-tick noise.
@@ -4353,12 +4324,12 @@ void CRenderTarget::phase_composite()
 
 	//	[m_lum_cur ^ 1], NOT [m_lum_cur]: the slot phase_frame_begin pointed
 	//	t_LUM_dest at, so the sky and the geometry are exposed by the SAME
-	//	scale. Reading the other entry left the sky one adaptation step behind
-	//	the geometry it fogs into, and the fog blend then converged geometry
-	//	onto a differently-exposed destination: a horizon seam that breathes
-	//	with the adaptation and disappears whenever the exposure is settled.
-	//	phase_luminance writes [m_lum_cur] LATER this frame - it runs after
-	//	this pass now, because it meters this pass's own output - and flips the
+	//	scale. Reading the other entry would leave the sky one adaptation step
+	//	behind the geometry it fogs into, and the fog blend would converge
+	//	geometry onto a differently-exposed destination: a horizon seam that
+	//	breathes with the adaptation and disappears whenever the exposure is
+	//	settled. phase_luminance writes [m_lum_cur] LATER this frame - it runs
+	//	after this pass, because it meters this pass's own output - and flips the
 	//	parity as its last act, so next frame both readers land on what it just
 	//	wrote. R4's arrangement exactly: sky2.vs and combine_1 read one scale,
 	//	and the luminance chain that produces the next one runs downstream of
@@ -4373,7 +4344,7 @@ void CRenderTarget::phase_composite()
 	//	renderer). mixer_env=1 with env=0 pins the repoint (surface_set just
 	//	above) itself as the failure. lum=0 the metered scale is dead and the
 	//	shader is on the fallback exposure - adaptation lost, not blackness by
-	//	itself smask=0 no sun cascade drew, so scene_shadow shadows everything
+	//	itself. smask=0 no sun cascade drew, so scene_shadow shadows everything.
 	//	Logged together because one dark frame is consistent with any of them
 	//	and each has a different fix - the distinction a screenshot cannot
 	//	make.
@@ -4477,15 +4448,14 @@ void CRenderTarget::phase_forward_begin(BOOL with_heat)
 //	would blur one axis only - and the failure costs bloom alone:
 //	phase_combine_final's no-bloom list keeps the frame.
 //
-//	MIGRATED then CORRECTED: r3\bloom_build.ps, r3\bloom_filter.ps and
-//	r3\bloom_filter_f.ps replaced the three embedded LPCSTR bodies, and both
-//	VERTEX halves are now mounted too - blender_bloom_build.cpp names
-//	stub_notransform_build for cases 0/3/4 (build and the two fast filters)
-//	and stub_notransform_filter for cases 1/2 (the separable gauss), fed by
-//	R4's own v_build/v_filter dynamic quads. The engine-written ring adapters
-//	that briefly stood in for those stubs are gone; see the R4'S
-//	BLOOM/LUMINANCE VERTEX STREAMS header for why the substitution was not
-//	acceptable even though its arithmetic matched.
+//	Mounted bodies: r3\bloom_build.ps, r3\bloom_filter.ps and
+//	r3\bloom_filter_f.ps, with both VERTEX halves mounted too -
+//	blender_bloom_build.cpp names stub_notransform_build for cases 0/3/4
+//	(build and the two fast filters) and stub_notransform_filter for cases
+//	1/2 (the separable gauss), fed by R4's own v_build/v_filter dynamic
+//	quads. An engine-written ring adapter VS is not an acceptable stand-in
+//	even when its arithmetic matches; see the R4'S BLOOM/LUMINANCE VERTEX
+//	STREAMS header.
 BOOL CRenderTarget::composite_bloom_init()
 {
 	if (!r5_bloom_geom_ensure())
@@ -4521,13 +4491,12 @@ BOOL CRenderTarget::composite_bloom_init()
 	//	FALSE /*fog*/, FALSE /*ztest*/, FALSE /*zwrite*/, FALSE /*ABlend*/,
 	//	D3DBLEND_SRCALPHA, D3DBLEND_INVSRCALPHA): the sixth positional is the
 	//	blend enable and it is FALSE, which leaves those two factors as inert
-	//	legacy. R5 had it TRUE, so the chain head accumulated over its own
-	//	previous contents and bloom read hotter and laggier than DX11's.
+	//	legacy. Blending here would accumulate the chain head over its own
+	//	previous contents and make bloom hotter and laggier than DX11's.
 	//	f_bloom_factor still rides b_params.w exactly as R4 sends it. All three
 	//	are therefore the plain no-blend fixed-function recipe, and
 	//	r5_pp_prog_samplers programs each reflected bank sampler at its own
-	//	reflected slot with R4's semantics (smp_rtlinear = LINEAR/CLAMP) - the
-	//	local make_state lambda this replaced hardcoded that one name.
+	//	reflected slot with R4's semantics (smp_rtlinear = LINEAR/CLAMP).
 	if (!r5_pp_fixed_function_state(g_bloom_build_table, "smp_rtlinear", g_bloom_build_state) ||
 	    !r5_pp_fixed_function_state(g_bloom_filter_table, "smp_rtlinear", g_bloom_filter_state) ||
 	    !r5_pp_fixed_function_state(g_bloom_fast_table, "smp_rtlinear", g_bloom_fast_state))
@@ -4651,11 +4620,11 @@ void CRenderTarget::phase_bloom()
 	//	R4's SSFX early return, verbatim: `phase_luminance(); if (o.ssfx_bloom)
 	//	return;` - the legacy FASTBLOOM/slow-gauss filters below never run when
 	//	SSFX bloom owns the effect. R5's final combine still samples rt_bloom_1
-	//	(g_final_naa tex/tex_nb above), so leaving this out was not wasted
-	//	work alone: the legacy filter's blurred result overwrote rt_bloom_1
-	//	AFTER ssfxbloom's own build/combine chain had already produced its own
-	//	pyramid, so the final composite picked up the legacy filter's output
-	//	instead of (or blended against) SSFX's.
+	//	(g_final_naa tex/tex_nb above), so the return is required: the legacy
+	//	filter's blurred result would overwrite rt_bloom_1 AFTER ssfxbloom's own
+	//	build/combine chain had produced its pyramid, and the final composite
+	//	would pick up the legacy filter's output instead of (or blended against)
+	//	SSFX's.
 	if (RImplementation.o.ssfx_bloom)
 		return;
 
@@ -4668,9 +4637,8 @@ void CRenderTarget::phase_bloom()
 		//	around the half-texel centre. Ring is
 		//	r4_rendertarget_phase_bloom.cpp verbatim - note R4 scales the
 		//	VERTICAL radius by 1/_h, i.e. by the bloom target's own aspect, NOT
-		//	by the screen's (the embedded body this replaced multiplied by
-		//	Device aspect, which is a different kernel on any non-square
-		//	target).
+		//	by the screen's (a Device-aspect scale would be a different kernel on
+		//	any non-square target).
 		//	R4 fills the quad ONCE and draws it twice - the ring does not
 		//	depend on the pass - so the fill sits outside the loop here too and
 		//	both draws share one Offset.
@@ -4700,12 +4668,12 @@ void CRenderTarget::phase_bloom()
 
 	//	SLOW FILTER, mounted bloom_filter.ps: the separable gauss, X into
 	//	bloom_2 then Y back into bloom_1, weights from CalcGauss_wave on the
-	//	console kernel exactly as R4. Two things the embedded twin got to hide
-	//	and this does not: the weights are ONE ARRAY, `float4 weight[2]`, not
-	//	two scalars named weight0/weight1. set_ca is R4's own upload for it. -
-	//	there is no f_dir. The axis IS the ring: the horizontal pass walks its
-	//	taps along .x and the vertical along .y, which is why the two rings below
-	//	are separate expressions rather than one plus a direction constant.
+	//	console kernel exactly as R4. The weights are ONE ARRAY, `float4
+	//	weight[2]`, not two scalars named weight0/weight1; set_ca is R4's own
+	//	upload for it. There is no f_dir: the axis IS the ring - the horizontal
+	//	pass walks its taps along .x and the vertical along .y, which is why the
+	//	two rings below are separate expressions rather than one plus a
+	//	direction constant.
 	//	R4's vertical kernel additionally narrows by dwHeight/dwWidth. Both
 	//	rings are r4_rendertarget_phase_bloom.cpp's horizontal and
 	//	vertical rings verbatim: centre plus taps at -1, -3, -5,... -13 texels, a
@@ -4713,8 +4681,8 @@ void CRenderTarget::phase_bloom()
 	//	halves carry R4's mirrored +i taps, which bloom_filter.ps does not read
 	//	(it samples .xy only) - kept because the ring is R4's data, not this
 	//	file's derivation of it. uv0.zw is R4's literal (0,0) here, which the
-	//	vertex-buffer fill can now honour exactly (r5_fill_filter_quad's
-	//	`zero_uv0_zw`) instead of arguing it is unread.
+	//	vertex-buffer fill honours exactly (r5_fill_filter_quad's
+	//	`zero_uv0_zw`).
 	const Fvector2 two = {2.f / bw, 2.f / bh};
 	const Fvector2 one = {1.f / bw, 1.f / bh};
 	const Fvector2 half = {0.5f / bw, 0.5f / bh};
@@ -4924,11 +4892,11 @@ void CRender::RenderToTarget(RRT target)
 
 	//	R4 copies the whole backbuffer into the selected $user$ target; the two
 	//	targets differ in name and consumer only, so one blit serves both.
-	//	rtSVP no longer needs a second, reversed restore blit: an SVP frame's
+	//	rtSVP needs no second, reversed restore blit: an SVP frame's
 	//	presentation is suppressed at Begin() (CRenderDeviceRenderR5::Begin,
 	//	r5_stubs.cpp) and recorded into the offscreen final-frame target
 	//	instead of an acquired swapchain image, so the scope camera's view
-	//	never reaches anything a player could see - there is nothing left to
+	//	never reaches anything a player could see - there is nothing to
 	//	restore afterward.
 	ref_rt& RT = (rtPDA == target) ? Target->rt_ui_pda : Target->rt_secondVP;
 	const VkImage capture_dst = (RT && RT->pRT)

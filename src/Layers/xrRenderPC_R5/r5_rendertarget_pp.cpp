@@ -372,7 +372,7 @@ static LPCSTR g_FinalCopyPS =
 	//	Corpus textures, R4's exact registry paths. Filesystem FIRST,
 	//	then .create: CResourceManager::_CreateTexture always allocates and
 	//	registers a CTexture before Preload/Load run, so a ref_texture handle
-	//	is truthy even for a name with no backing file - the same finding
+	//	is truthy even for a name with no backing file - the same fact
 	//	ppgasmask_dudv_init's own comment records. A missing lut_atlas.dds
 	//	leaves that slot on the stand-in, and ssfx_lut.x (ps_ssfx_lut, default
 	//	all-zero) makes ssfx_lut_pp's closing lerp the identity, so the LUT
@@ -385,8 +385,8 @@ static LPCSTR g_FinalCopyPS =
 	};
 
 	//	[chain][smaa]: smaa=1 is the SMAA variant - identical but for s_image,
-	//	which reads rt_smaa_out instead of the chain source (section (ii); see
-	//	g_final_naa's texture-list comment (R5FinalPass) for why smaa=1 is still built
+	//	which reads rt_smaa_out instead of the chain source (see g_final_naa's
+	//	texture-list comment (R5FinalPass) for why smaa=1 is still built
 	//	twice, once per chain value, rather than shared). Built even when the
 	//	SMAA/ chain targets are absent; phase_smaa/phase_pp_chain decide which
 	//	entry the frame uses, and neither ever reports work it did not do.
@@ -612,16 +612,16 @@ BOOL CRenderTarget::final_aa_init()
 //	not something this repo can read. CResourceManager::_CreatePS is the
 //	R4-parity name for this on paper but is NOT usable here: it fills an
 //	SVS/SPS and destroying one routes through DEV (dxRenderDeviceRender.h) into
-//	a CResourceManager R5 does not own yet - the identical finding already
-//	recorded at r5_stubs.cpp's r5_pso_load (the -dxdebug pipeline self-test
-//	helper, which has this exact shape but is `static` and file-local, so it
-//	cannot be called across the translation unit boundary). This duplicates
-//	that shape instead: read straight off $game_shaders$, compile/cache through
-//	the same ShaderCompilerVK/ VK_ShaderCache pair every embedded pass in this
-//	file already uses, reflect into the caller's own table, and pull in the
-//	normal R5 shader configuration (r5_build_shader_defines) exactly as
-//	CRender:: shader_compile does for every OTHER shader this engine compiles -
-//	a corpus .ps is not exempt from the option/quality define set.
+//	a CResourceManager R5 does not own - the same limitation r5_stubs.cpp's
+//	r5_pso_load works around (that helper has this exact shape but is `static`
+//	and file-local, so it cannot be called across the translation unit
+//	boundary). This duplicates that shape instead: read straight off
+//	$game_shaders$, compile/cache through the same ShaderCompilerVK/
+//	VK_ShaderCache pair every embedded pass in this file already uses, reflect
+//	into the caller's own table, and pull in the normal R5 shader configuration
+//	(r5_build_shader_defines) exactly as CRender:: shader_compile does for every
+//	OTHER shader this engine compiles - a corpus .ps is not exempt from the
+//	option/quality define set.
 VkShaderModule r5_pp_corpus_compile(LPCSTR ps_name, R_constant_table& table, LPCSTR debug_name)
 {
 	xr_vector<std::pair<shared_str, shared_str>> defines;
@@ -708,18 +708,16 @@ static STextureList* g_ppdof_tex[2] = {nullptr, nullptr};
 static STextureList* g_ppdofcopy_tex = nullptr;
 
 //	LUT stage globals - see lut_init's own header comment (r5_rendertarget.h)
-//	for the "unnumbered, not " note and the full R4 citation. Chain-indexed
-//	like DoF/gasmask above (0=rt_scene, 1=rt_pp_scratch), same set_Textures
-//	pointer-equality reason.
+//	for the full R4 citation. Chain-indexed like DoF/gasmask above
+//	(0=rt_scene, 1=rt_pp_scratch), same set_Textures pointer-equality reason.
 static VkShaderModule g_lut_ps = VK_NULL_HANDLE;
 static SVS* g_lut_vs = nullptr;
 static vkState* g_lut_state = nullptr;
 static R_constant_table g_lut_table;
 static STextureList* g_lut_tex[2] = {nullptr, nullptr};
-//	The LUT stage sits between /DoF and /gasmask in R4's actual order, NOT ""
-//	(already used that code for heat vision below). See lut_init's own header
-//	comment (r5_rendertarget.h) for the full R4 citation and why this stage is
-//	functionally identity on the deployed corpus.
+//	The LUT stage sits between DoF and gasmask in R4's actual order. See
+//	lut_init's own header comment (r5_rendertarget.h) for the full R4 citation
+//	and why this stage is functionally identity on the deployed corpus.
 BOOL CRenderTarget::lut_init()
 {
 	if (!pp_stage_init("stub_screen_space", "pp_lut", "r5_pp_lut", g_lut_table, g_lut_ps, g_lut_vs))
@@ -747,8 +745,8 @@ BOOL CRenderTarget::lut_init()
 
 //	The gasmask dudv stage, R4's blender_gasmask_dudv.cpp verbatim. Owns no
 //	dedicated render target - reads pp_chain_src() and writes pp_chain_dst()
-//	directly (R5's ping-pong standing in for R4's u_setrt/CopyResource pair,
-//	"(ii)"), the same shape as DoF's E[1]. Droplets (blender_gasmask_drops.cpp)
+//	directly (R5's ping-pong standing in for R4's u_setrt/CopyResource pair),
+//	the same shape as DoF's E[1]. Droplets (blender_gasmask_drops.cpp)
 //	is a separate stage, independently gated but nested inside the SAME
 //	mask_control.x gate at the draw site, matching R4's own nesting
 //	(r4_rendertarget_phase_combine.cpp: droplets without a mask is not a
@@ -793,7 +791,7 @@ static SVS* g_fakescope_vs = nullptr;
 static vkState* g_fakescope_state = nullptr;
 static R_constant_table g_fakescope_table;
 static STextureList* g_fakescope_tex[2] = {nullptr, nullptr};
-//	BLOCK finding 2: s_scope's registry alias. $user$ name, not a file asset -
+//	s_scope's registry alias. $user$ name, not a file asset -
 //	same lazy-create/never-explicitly-freed lifecycle as
 //	g_env0/g_env1/g_sunmask above (combine's own comment), because
 //	r2_RT_scopert has no R5 writer either. Create() allocates rt_ScopeRT under
@@ -1116,11 +1114,9 @@ BOOL CRenderTarget::ppbloom_init()
 //	DoF's two elements, R4's blender_dof.cpp verbatim - E[0] "depth_of_field"
 //	(s_position=r2_RT_P, s_image= r2_RT_generic0, s_blur_2=r2_RT_blur_2, writes
 //	r2_RT_dof), E[1] "post_processing" (samplero_pepero=r2_RT_dof, writes back
-//	into the scene image). Both corpus files are REAL in this deployed install
-//	(verified against.../r3/depth_of_field.ps and.../r3/post_processing.ps, not
-//	assumed from the contract "confirm before depending on it" caveat -
-//	post_processing.ps exists here, so R4's two-element shape is used rather
-//	than the single-stage fallback names for its absence). Independent of
+//	into the scene image). Both corpus files exist in the deployed install
+//	(r3/depth_of_field.ps and r3/post_processing.ps), so R4's two-element shape
+//	is used rather than a single-stage fallback. Independent of
 //	ppblur_init/ppbloom_init above for the same reason they are independent of
 //	each other; E[0]'s own draw additionally requires m_ppblur_ready (see this
 //	function's header declaration).
@@ -1187,15 +1183,15 @@ BOOL CRenderTarget::ppdof_init()
 }
 
 //	R4's blender_gasmask_dudv.cpp verbatim - s_image=r2_RT_generic0,
-//	s_mask_droplets="shaders\gasmasks\ mask_droplets",
+//	s_mask_droplets="shaders\gasmasks\mask_droplets",
 //	s_mask_nm_1..10="shaders\gasmasks\mask_nm_1..10". gasmask_dudv.ps selects
-//	among the ten normal maps by mask_control.x (1..10, verified against the
-//	deployed .ps body - NOT mask_control.y as the contract shorthand states; the
-//	constant is passed through verbatim regardless, so the shader's own branch
-//	is authoritative and R5 does not need to reproduce the selection logic CPU-
-//	side) and gates its glass-reflection arm on mask_control.z == 1
-//	(visor_reflection, SampleLevel through smp_rtlinear - reflected and
-//	programmed whenever present, same as smp_nofilter's ten Sample() taps).
+//	among the ten normal maps by mask_control.x (1..10; the deployed .ps body
+//	reads .x, not .y) - the constant is passed through verbatim regardless, so
+//	the shader's own branch is authoritative and R5 does not need to reproduce
+//	the selection logic CPU-side - and gates its glass-reflection arm on
+//	mask_control.z == 1 (visor_reflection, SampleLevel through smp_rtlinear -
+//	reflected and programmed whenever present, same as smp_nofilter's ten
+//	Sample() taps).
 BOOL CRenderTarget::ppgasmask_dudv_init()
 {
 	if (!pp_stage_init("stub_screen_space", "gasmask_dudv", "r5_gasmask_dudv", g_ppgasmask_dudv_table, g_ppgasmask_dudv_ps, g_ppgasmask_dudv_vs))
@@ -1484,11 +1480,9 @@ BOOL CRenderTarget::fakescope_init()
 
 	//	R4's remaining registration: s_scope bound to r2_RT_scopert BY REGISTRY
 	//	NAME, the same $user$ alias R4 itself resolves - not a hardcoded
-	//	handle. BLOCK finding 2 supersedes the earlier disposition's "outcome
-	//	A": that doc only argued against ALLOCATING a dedicated rt_fakescope
-	//	target (still correctly not done below), not against binding the slot -
-	//	the compiled fakescope.ps declares s_scope, so leaving it out of
-	//	reflection is the actual identity-pass bug.
+	//	handle. No dedicated rt_fakescope target is allocated for it, but the slot
+	//	must still be bound: the compiled fakescope.ps declares s_scope, so
+	//	leaving it out of reflection would be an identity-pass bug.
 	if (!g_fakescope_scope)
 		g_fakescope_scope.create(r2_RT_scopert);
 	auto bind_if = [](STextureList* list, R_constant_table& table, LPCSTR name, ref_rt& rt)
@@ -1526,8 +1520,8 @@ BOOL CRenderTarget::fakescope_init()
 }
 
 //	The menu compositor's corpus stage. R4's s_menu blender
-//	(r4_rendertarget.cpp:.create("distort")), distort.ps/.s verified against
-//	the deployed r3 corpus - a 6-line PS, `Texture2D s_distort;` declared
+//	(r4_rendertarget.cpp:.create("distort")), distort.ps/.s in
+//	the deployed r3 corpus: a 6-line PS, `Texture2D s_distort;` declared
 //	locally, `s_base` reflecting in from common_samplers.h (common.h's own
 //	include, distort.ps), both sampled through smp_rtlinear explicitly (not the
 //	smp_base its declaration comments, distort.ps samples it with its own named
@@ -1615,7 +1609,7 @@ void CRenderTarget::menu_mask_begin()
 //	on first use, same shape as every other corpus stage's ready/failed
 //	pair in this file. On shader-compile failure - the corpus distort.ps
 //	missing or failing to compile on this install - the menu content
-//	already drew into rt_menu_color at step 1, so the reviewer-driven
+//	already drew into rt_menu_color at step 1, so the
 //	degrade is a raw copy of it onto the swapchain rather than losing the
 //	menu entirely: a missing SHADER costs the warp, never the menu.
 void CRenderTarget::menu_distort_composite()
@@ -1703,9 +1697,8 @@ void CRenderTarget::menu_distort_composite()
 }
 
 //	Blur octave chain + pp-bloom source. R4's slot: after phase_bloom(), before
-//	phase_smaa() - the call site and the R5P_ppchain census slot (r5.cpp/r5.h)
-//	landed earlier; see this function's own header declaration for the call-
-//	site line.
+//	phase_smaa() - see this function's own header declaration for the call-site
+//	line.
 void CRenderTarget::phase_pp_chain()
 {
 	//	Reset first and unconditionally - every early return below has to leave
@@ -1715,21 +1708,18 @@ void CRenderTarget::phase_pp_chain()
 	if (!Valid() || !m_ppchain_ok || r__vkdebug_gbuffer)
 		return;
 
-	//	SVP gate is PER-STAGE, not whole-function - re-derived against
-	//	r4_rendertarget_phase_combine.cpp: R4 gates ONLY phase_blur on
+	//	SVP gate is PER-STAGE, not whole-function: R4 gates ONLY phase_blur on
 	//	!IsSVPFrame(); pp_bloom/DoF/LUT/gasmask below all run on an SVP frame
 	//	exactly as they do on an ordinary one - none of those blocks test
-	//	IsSVPFrame(). The one OTHER SVP-aware branch in R4's whole sequence is
-	//	the SSFX bloom arm, which has its own R4-documented clear-instead-of-
-	//	draw shape - see that arm's own comment below. The no-flash design
-	//	named the blur+pp_bloom PAIR as the minimum equivalent back when this
-	//	function still early-returned wholesale on SVP; that undershot R4
-	//	(which keeps running DoF/LUT/gasmask on SVP frames too).
+	//	IsSVPFrame() (r4_rendertarget_phase_combine.cpp). The one OTHER SVP-aware
+	//	branch in R4's whole sequence is the SSFX bloom arm, which has its own
+	//	R4-documented clear-instead-of-draw shape - see that arm's own comment
+	//	below.
 	//	An SVP frame's swapchain content is still never shown - Begin()'s own
 	//	suppression latch (r5_stubs.cpp) diverts the entire frame onto the
 	//	offscreen final-frame target before this function ever runs, so there
 	//	is no swapchain acquire for these draws to reach in the first place -
-	//	but R4 still spends the non-blur stages on it, so R5 does too - this
+	//	but R4 still spends the non-blur stages on it, so R5 does too: this
 	//	is a parity narrowing, not a performance argument either way.
 	const BOOL svp = Device.m_SecondViewport.IsSVPFrame();
 
@@ -1743,16 +1733,15 @@ void CRenderTarget::phase_pp_chain()
 	//	so passing screen dims would give a quarter-strength blur at 1/4 res.
 	//	Every "Horizontal" element reads the SAME source, r2_RT_generic0 - NOT
 	//	a cascade off the previous octave's vertical output (blender_blur.cpp
-	//	cases 0/2/4 all bind r2_RT_generic0, verified against the deployed
-	//	blender source, not assumed from the contract shorthand). The blur
-	//	chain does NOT participate in the ping-pong (plan section (ii): "do not
-	//	flip the index for it") - nothing downstream reads its output as the
-	//	scene image, so its source is always rt_scene by construction: the
-	//	reset at the top of this function runs first, and nothing before blur
-	//	in R4's fixed order ever flips m_pp_chain. Independent latch (see
-	//	ppblur_init's own comment): a blur compile failure costs blur alone,
-	//	not pp_bloom below. !svp: R4's OWN gate on this stage alone - see this
-	//	function's own header comment above.
+	//	cases 0/2/4 all bind r2_RT_generic0). The blur chain does NOT
+	//	participate in the ping-pong (the index is not flipped for it) -
+	//	nothing downstream reads its output as the scene image, so its source
+	//	is always rt_scene by construction: the reset at the top of this
+	//	function runs first, and nothing before blur in R4's fixed order ever
+	//	flips m_pp_chain. Independent latch (see ppblur_init's own comment): a
+	//	blur compile failure costs blur alone, not pp_bloom below. !svp: R4's
+	//	OWN gate on this stage alone - see this function's own header comment
+	//	above.
 	if (!svp)
 	{
 		if (!m_ppblur_ready && !m_ppblur_failed)
@@ -1775,8 +1764,7 @@ void CRenderTarget::phase_pp_chain()
 			{
 				r5_set_single_RT(dst->pRT, nullptr);
 				//	Sampled before any consumer knows whether it was written
-				//	this frame (own contract, "first-frame paths are clean") -
-				//	a CLEAR load op costs less than the LOAD it replaces and
+				//	this frame: a CLEAR load op costs less than the LOAD it replaces and
 				//	retires the question, same reasoning as phase_smaa's own
 				//	begin_pass lambda.
 				RenderScopeVK.ClearNextOpen("pp_chain blur", 0.f);
@@ -1845,8 +1833,8 @@ void CRenderTarget::phase_pp_chain()
 	{
 		//	SVP-narrowed: R4's OTHER branch verbatim: `if (o.ssfx_bloom) { if
 		//	(!SVP) phase_ssfx_bloom(); else ClearRenderTargetView(rt_ssfx_bloom1,
-		//	{0,0,0,0}); }`. This function no longer returns wholesale on SVP
-		//	(see the header comment above) - an SVP frame now reaches here and
+		//	{0,0,0,0}); }`. This function does not return wholesale on SVP
+		//	(see the header comment above) - an SVP frame reaches here and
 		//	takes R4's own SVP sub-arm: clear rt_ssfx_bloom1 to the neutral
 		//	colour instead of running the build, so every downstream reader of
 		//	rt_ssfx_bloom1 (SMAA/ combine_final on a later ordinary frame that
@@ -1869,7 +1857,7 @@ void CRenderTarget::phase_pp_chain()
 	//	CLEARED - so r2_dof_enable 0 is the shipped default and this whole
 	//	block below never runs: no shader compiles, rt_dof is never bound,
 	//	m_pp_chain never flips, and the frame is byte-identical to a build
-	//	before this landed. rt_dof's own creation latch and m_ppblur_ready
+	//	without this stage. rt_dof's own creation latch and m_ppblur_ready
 	//	(DoF's body samples s_blur_2 unconditionally - see ppdof_init's own
 	//	header comment) both gate the draw, not just init. r__vkdebug_ssfx_mask
 	//	bits 8|4: bit 8 skips DoF's own E-pair (self-contained - the chain
@@ -1920,18 +1908,15 @@ void CRenderTarget::phase_pp_chain()
 			extern float ps_ssfx_wpn_dof_2;
 			RCache.set_c("ssfx_wpn_dof_1", ps_ssfx_wpn_dof_1.x, ps_ssfx_wpn_dof_1.y, ps_ssfx_wpn_dof_1.z,
 			             ps_ssfx_wpn_dof_1.w);
-			//	Mounted E0 declares this as scalar (RC_1x1). The old four-float
+			//	Mounted E0 declares this as scalar (RC_1x1). The four-float
 			//	overload reaches VK_ConstantBufferShadow::set(Fvector4), which
 			//	rejects RC_1x1 and returns: CPU telemetry changed, GPU value did
 			//	not. R4's typed binder uses the scalar setter; match it exactly.
 			RCache.set_c(g_ppdof_table.get("ssfx_wpn_dof_2"), ps_ssfx_wpn_dof_2);
 			//	R4 binder parity: the mounted screenspace_dof.h reads
-			//	screen_res for CA and aspect-correct blur taps. added this
-			//	upload; runs 151342/152850 proved the ADS full-screen blur
-			//	persisted, so it was a real missing binder but NOT this
-			//	defect's root cause. Keep it: removing it would restore
-			//	undefined tap math. set_c is null-safe if a future corpus stops
-			//	declaring the constant.
+			//	screen_res for CA and aspect-correct blur taps; without this
+			//	upload the tap math is undefined. set_c is null-safe if a
+			//	future corpus stops declaring the constant.
 			RCache.set_c("screen_res", float(Device.dwWidth), float(Device.dwHeight),
 			             1.f / float(Device.dwWidth), 1.f / float(Device.dwHeight));
 			//	R4's own screen quad in device pixels: the mounted vertex body maps
@@ -1942,7 +1927,7 @@ void CRenderTarget::phase_pp_chain()
 			//	E[1] post_processing (blender_dof.cpp case 1):
 			//	samplero_pepero=rt_dof, writes into the chain's DESTINATION and
 			//	flips - R5's ping-pong standing in for R4's u_setrt/
-			//	CopyResource pair, "(ii)". Downstream stages
+			//	CopyResource pair. Downstream stages
 			//	(gasmask/nightvision/ smaa/combine_final) read pp_chain_src() and
 			//	see DoF's output from here on.
 			r5_set_single_RT(pp_chain_dst()->pRT, nullptr);
@@ -1958,15 +1943,13 @@ void CRenderTarget::phase_pp_chain()
 		}
 	}
 
-	//	New diagnostic (this defect's own fix): blur/DoF's per-frame ENABLE
-	//	state had no log trail before this - the "ready"/"failed" logs above
+	//	Blur/DoF per-frame ENABLE state log: the "ready"/"failed" logs above
 	//	fire once, at first shader compile, and say nothing about whether a
-	//	given frame actually draws. That silence is exactly why the
-	//	ssfx_wpn_dof_1/2 gap above went unnoticed all session: nothing in
-	//	the log correlated "blur turned on" with "player just drew a 3DSS
-	//	weapon". Edge-triggered against last frame's state (not polled every
-	//	frame) and DedicatedOnly - this is per-frame-adjacent render state,
-	//	not something the main log needs.
+	//	given frame actually draws - so a missing ssfx_wpn_dof_1/2 upload would
+	//	go unnoticed, since nothing else correlates "blur turned on" with
+	//	"player just drew a 3DSS weapon". Edge-triggered against last frame's
+	//	state (not polled every frame) and DedicatedOnly - this is
+	//	per-frame-adjacent render state, not something the main log needs.
 	{
 		const BOOL blur_active_now = !svp && m_ppblur_ready;
 		const BOOL dof_active_now = ps_r2_ls_flags.test(R2FLAG_DOF) && rt_dof && m_ppblur_ready && m_ppdof_ready;
@@ -1980,7 +1963,7 @@ void CRenderTarget::phase_pp_chain()
 			s_blur_active_last = blur_active_now;
 			s_dof_active_last = dof_active_now;
 		}
-		//	Value telemetry for the full-frame-blur regression: the mounted DoF
+		//	Value telemetry for full-frame-blur diagnosis: the mounted DoF
 		//	pair (BetterBeefs depth_of_field.ps + C190 screenspace_dof.h, per
 		//	the corpus pin) has THREE blur arms all driven by
 		//	ssfx_wpn_dof_1/_2, script-set per weapon/UI state
@@ -2038,7 +2021,7 @@ void CRenderTarget::phase_pp_chain()
 	//	ps_r2_mask_control ships all-zero - the feature is off until gameplay
 	//	writes it (equipping a gas mask) - so this block never runs by default:
 	//	no shader compiles, m_pp_chain never flips, byte-identical to a build
-	//	before this landed, same disabled-path shape as DoF above. Droplets is
+	//	without this stage, same disabled-path shape as DoF above. Droplets is
 	//	nested inside this SAME gate, per R4's own nesting
 	//	(r4_rendertarget_phase_combine.cpp: droplets without a mask is not a
 	//	reachable state) - its own gate, ps_r2_drops_control.x > 0, is checked
@@ -2205,7 +2188,7 @@ void CRenderTarget::phase_pp_chain()
 			RCache.set_VS(g_fakescope_vs);
 			r5_set_pass(g_fakescope_state, g_fakescope_ps, "r5_fakescope", &g_fakescope_table,
 			            g_fakescope_tex[m_pp_chain]);
-			//	BLOCK finding 2: the corpus reflection has no R4-style auto-
+			//	The corpus reflection has no R4-style auto-
 			//	binder (R_constant.handler stays null -
 			//	Blender_Recorder_StandartBinding.cpp's r_Constant registry has
 			//	no R5 port), so every constant fakescope.ps declares must be
@@ -2246,15 +2229,12 @@ void CRenderTarget::phase_pp_chain()
 			             s_fakescope_eye_pos_lerp.z, 1.f);
 			RCache.set_c("eye_direction_lerp", s_fakescope_eye_dir_lerp.x, s_fakescope_eye_dir_lerp.y,
 			             s_fakescope_eye_dir_lerp.z, 0.f);
-			//	screen_res and m_VP were the two fakescope.ps constants this
-			//	draw left unset (gamedata/shaders/r3/fakescope.ps -
-			//	night_vision.h's aspect_ratio_correction() and the
-			//	eye_velocity mul(m_VP, ...) pair) - garbage/stale values in
-			//	whatever pass last wrote those
-			//	slots, read back here every frame phase_pp_chain runs (menu
-			//	frames included, since R5 always runs phase_pp_chain), which is
-			//	what both the vanilla weapon-end garbage and the GAMMA blue
-			//	menu symptom trace back to. R4's exact per-frame values
+			//	screen_res and m_VP are two more fakescope.ps constants
+			//	(gamedata/shaders/r3/fakescope.ps - night_vision.h's
+			//	aspect_ratio_correction() and the eye_velocity mul(m_VP, ...) pair):
+			//	left unset they read garbage/stale values from whatever pass last wrote
+			//	those slots, every frame phase_pp_chain runs (menu frames included,
+			//	since R5 always runs phase_pp_chain). R4's exact per-frame values
 			//	(Blender_Recorder_StandartBinding.cpp): binder_screen_res
 			//	(registered) uploads (dwWidth, dwHeight, 1/dwWidth,
 			//	1/dwHeight); binder_vp (BIND_DECLARE(vp), registered) uploads
@@ -2262,7 +2242,7 @@ void CRenderTarget::phase_pp_chain()
 			//	Device.mFullTransform (xrEngine/device.cpp: mul(mProject,
 			//	mView), and CHudInitializer.cpp keeps mFullTransform synced to
 			//	whichever view/proj pair is active) - this file's own
-			//	established "set_c(\"m_VP\", Device.mFullTransform)" idiom
+			//	established set_c("m_VP", Device.mFullTransform) idiom
 			//	already used by sunshafts_render's set_common lambda above,
 			//	reused verbatim here rather than re-deriving.
 			RCache.set_c("screen_res", w, h, 1.f / w, 1.f / h);
@@ -2283,13 +2263,13 @@ void CRenderTarget::phase_pp_chain()
 	//	every stage phase_pp_chain runs; SMAA and combine_final are
 	//	separate functions with their own call sites.
 
-	//	VK chain trace instrument: m_pp_chain's FINAL value for this
+	//	Chain trace: m_pp_chain's FINAL value for this
 	//	frame - the single fact every downstream [m_pp_chain]-indexed list
 	//	selection keys off - plus both physical ping-pong images, so a log
 	//	diff shows whether this frame landed on rt_scene or rt_pp_scratch
 	//	without re-deriving it from the flip count by hand. Expected: with
-	//	DoF active m_pp_chain==0 (scene) on smear frames; without DoF,
-	//	m_pp_chain==1 (pp_scratch), never smears (parity recount).
+	//	DoF active m_pp_chain==0 (scene); without DoF,
+	//	m_pp_chain==1 (pp_scratch).
 	static u32 s_chaintrace_ppchain_next = 0;
 	if (r5_throttled(s_chaintrace_ppchain_next, 1000))
 		VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
@@ -2380,7 +2360,7 @@ BOOL CRenderTarget::smaa_init()
 		//	attachment in the post chain and both passes write every pixel
 		//	anyway - the weight shader returns zero where no edge was found -
 		//	so dropping it changes the picture not at all.
-		//	ponytail: full-screen weight pass instead of R4's stencil-masked
+		//	shortcut: full-screen weight pass instead of R4's stencil-masked
 		//	one. Attach a stencil aspect to the SMAA scope if the pass ever
 		//	shows up in a frame capture as a real cost.
 		code.set_RS(D3DRS_STENCILENABLE, FALSE);
@@ -2425,7 +2405,7 @@ BOOL CRenderTarget::smaa_init()
 		list->push_back(std::make_pair(u32(C->samp.index), ref_texture(tex)));
 		return TRUE;
 	};
-	//	(section (ii)): two immutable s_image sources, chain index 0/1 - see
+	//	two immutable s_image sources, chain index 0/1 - see
 	//	g_smaa_ed_tex's own declaration comment for why not one list mutated in
 	//	place. rt_pp_scratch may not exist (m_ppchain_ok false); degrade slot 1
 	//	to rt_scene too, matching final_init's identical guard below -
@@ -2524,7 +2504,7 @@ void CRenderTarget::phase_smaa()
 	//	clears are kept even though every pixel is written, because a CLEAR
 	//	load op costs less than the LOAD it replaces and it retires the
 	//	question of what an untouched first frame holds. s_image reads whatever
-	//	chain currently holds (section (ii)) - g_smaa_ed_tex[m_pp_chain], NOT a
+	//	chain currently holds - g_smaa_ed_tex[m_pp_chain], NOT a
 	//	hardcoded rt_scene: m_pp_chain is 0 on every frame until a stage inside
 	//	phase_pp_chain() calls pp_chain_flip(), so this is a no-op selection today
 	//	and the required wiring for later.
@@ -2622,14 +2602,14 @@ void CRenderTarget::phase_combine_final()
 	//	not be read (not ready = undefined memory, visualiser = residue).
 	//	m_smaa_drew picks the s_image source - rt_smaa_out on frames phase_smaa
 	//	actually ran; otherwise m_pp_chain picks between rt_scene and
-	//	rt_pp_scratch (section (ii)) - byte for byte the pre-SMAA binding
+	//	rt_pp_scratch - byte for byte the pre-SMAA binding
 	//	today, since m_pp_chain is still 0 every frame until a stage flips it.
 	const u32 aa = m_smaa_drew ? 1 : 0;
-	//	VK chain trace instrument: the actual [chain][aa] indices this
+	//	Chain trace: the actual [chain][aa] indices this
 	//	frame's final combine selects, plus the raw handle of the s_image
 	//	it lands on - cross-reference against the pp_chain-end and taa-
-	//	resolve trace lines (same 1 Hz window) to confirm the smear
-	//	frame's sampled image is genuinely rt_scene, not a selection bug.
+	//	resolve trace lines (same 1 Hz window) to confirm the sampled
+	//	image is genuinely rt_scene and not a selection bug.
 	static u32 s_chaintrace_final_next = 0;
 	if (r5_throttled(s_chaintrace_final_next, 1000))
 	{
@@ -2982,18 +2962,18 @@ void CRenderTarget::phase_combine_final()
 //	interpolants is reconstructed engine-side any more.
 
 //	R4's u_need_PP (r4_rendertarget_phase_PP.cpp), verbatim thresholds,
-//	INCLUDING u_need_CM now that has wired the colour-map arm back through
-//	(r5.h's R5_PPParams/CRenderTargetR5) - a .ppe that sets only colour maps
-//	must still arm the pass. R4's commented-out _menu_pp is left commented-out
-//	there too - the menu is handled by CCameraManager:: ApplyDevice, which
-//	calls ResetPP instead of the setters whenever the main menu is up, so by
-//	the time the values reach here the menu case is already the identity. R4's
-//	postprocess vertex stream, matching what the mounted postprocess vertex
-//	stub declares: a transformed position, two packed colours and three texture
-//	coordinate pairs. Declared locally because the shared vertex structures
-//	carry no specular-bearing transformed-literal variant. Stride is 48 bytes
-//	and must stay that way - a mismatch shows up as shifted geometry rather
-//	than as an error.
+//	INCLUDING u_need_CM (r5.h's R5_PPParams/CRenderTargetR5) - a .ppe that
+//	sets only colour maps must still arm the pass. R4's commented-out _menu_pp
+//	is left commented-out there too - the menu is handled by CCameraManager::
+//	ApplyDevice, which calls ResetPP instead of the setters whenever the main
+//	menu is up, so by the time the values reach here the menu case is already
+//	the identity.
+//	R4's postprocess vertex stream, matching what the mounted postprocess
+//	vertex stub declares: a transformed position, two packed colours and three
+//	texture coordinate pairs. Declared locally because the shared vertex
+//	structures carry no specular-bearing transformed-literal variant. Stride is
+//	48 bytes and must stay that way - a mismatch shows up as shifted geometry
+//	rather than as an error.
 struct R5_TL_2c3uv
 {
 	Fvector4 p;
@@ -3099,8 +3079,7 @@ BOOL CRenderTarget::pp_init()
 	//	fx\fx_noise2 across the whole frame, and that texture (unlike this
 	//	file's ~30 render-target fetches) really does carry a mip chain - R4's
 	//	common_samplers.h declares it MIN/MAG/MIP all LINEAR.
-	//	r5_pp_prog_samplers programs exactly those two recipes by name, which
-	//	is what the bespoke sampler block this replaces asked for by hand.
+	//	r5_pp_prog_samplers programs exactly those two recipes by name.
 	if (!r5_pp_fixed_function_state(g_pp_table, "smp_rtlinear", g_pp_state))
 		return FALSE;
 

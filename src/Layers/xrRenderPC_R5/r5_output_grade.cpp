@@ -436,7 +436,7 @@ void r5_output_grade_apply()
 	// irrelevant, this copy overwrites every texel that must be graded.
 	//
 	// The scratch barrier keeps the swapchain side's source stages on
-	// purpose (VK-12 proposed NONE): the scratch has been SAMPLED by the
+	// purpose (not NONE): the scratch has been SAMPLED by the
 	// previous frame's grade draw, so the UNDEFINED -> TRANSFER_DST transition
 	// is a write-after-read against that fragment read and needs the
 	// execution dependency; the image's own first-use transition is an
