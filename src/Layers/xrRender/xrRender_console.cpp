@@ -2116,7 +2116,7 @@ void xrRender_initconsole()
 		ps_r__common_flags.set(RFLAG_NO_RAM_TEXTURES, TRUE);
 #endif
 
-	CMD4(CCC_IntegerNoSave, "r__occq_debug", &occq_debug, 0, 1);
+	CMD4(CCC_Integer, "r__occq_debug", &occq_debug, 0, 1);
 
 	CMD3(CCC_Mask, "r__no_ram_textures", &ps_r__common_flags, RFLAG_NO_RAM_TEXTURES);
 	CMD3(CCC_Mask, "r__hom_dynamic", &ps_r__common_flags, RFLAG_HOM_DYNAMIC);
