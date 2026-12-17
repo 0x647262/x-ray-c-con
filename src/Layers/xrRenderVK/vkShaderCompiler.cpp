@@ -5,6 +5,7 @@
 #include "vkShaderCompiler.h"
 #include "vkShaderShim.h"
 #include "vkConstantTable.h"
+#include "vkInterfaceFill.h"
 #include "vkHW.h"
 #include "FS.h"
 #include "vkLog.h"
@@ -909,6 +910,29 @@ xr_string CShaderCompilerVK::InitFailureMessage()
 }
 
 // ---------------------------------------------------------------------------
+// Hands DXC's SPIR-V object to the caller as an xr_malloc'd buffer, adding
+// Position invariance where the module needs it (r5_spirv_invariant_position).
+// It runs here, on the bytes Compile()/CompilePrepared() return, so the module
+// the on-disk cache stores already carries it and a cache hit needs no second
+// pass; the pass's build stamp is part of OptionFingerprint() for that reason.
+static void r5_publish_spirv(IDxcBlob* blob, void** ppOutData, u32* pOutSize)
+{
+    const void* src = blob->GetBufferPointer();
+    const size_t bytes = blob->GetBufferSize();
+    xr_vector<u32> patched;
+    if (0 == (bytes & 3) && r5_spirv_invariant_position((const u32*)src, bytes / sizeof(u32), patched))
+    {
+        *pOutSize = (u32)(patched.size() * sizeof(u32));
+        *ppOutData = xr_malloc(*pOutSize);
+        CopyMemory(*ppOutData, patched.data(), *pOutSize);
+        return;
+    }
+    *pOutSize = (u32)bytes;
+    *ppOutData = xr_malloc(*pOutSize);
+    CopyMemory(*ppOutData, src, *pOutSize);
+}
+
+// ---------------------------------------------------------------------------
 HRESULT CShaderCompilerVK::Compile(
     LPCSTR shaderName,
     LPCSTR source, UINT sourceLen, LPCSTR entryPoint, LPCSTR targetProfile,
@@ -1005,21 +1029,19 @@ HRESULT CShaderCompilerVK::Compile(
     if (SUCCEEDED(compileStatus) && ppOutData && pOutSize)
     {
         IDxcBlob* pSpirv = nullptr;
-        pResult->GetOutput(DXC_OUT_OBJECT, __uuidof(IDxcBlob), (LPVOID*)&pSpirv, nullptr);
-        if (pSpirv)
+        const HRESULT outHr = pResult->GetOutput(DXC_OUT_OBJECT, __uuidof(IDxcBlob), (LPVOID*)&pSpirv, nullptr);
+        if (SUCCEEDED(outHr) && pSpirv && pSpirv->GetBufferSize() > 0)
         {
-            *pOutSize = (u32)pSpirv->GetBufferSize();
-            *ppOutData = xr_malloc(*pOutSize);
-            CopyMemory(*ppOutData, pSpirv->GetBufferPointer(), *pOutSize);
+            r5_publish_spirv(pSpirv, ppOutData, pOutSize);
             r5_disasm_dump(shaderName, targetProfile, ".spv", shimmedSource.c_str(), shimmedSource.size(),
                 *ppOutData, *pOutSize);
-            pSpirv->Release();
         }
         else
         {
             RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: DXC reported success but produced no object for %s", shaderName);
-            compileStatus = E_FAIL;
+            compileStatus = FAILED(outHr) ? outHr : E_FAIL;
         }
+        if (pSpirv) pSpirv->Release();
     }
     pResult->Release();
 
@@ -1241,9 +1263,7 @@ HRESULT CShaderCompilerVK::CompilePrepared(
         const HRESULT outHr = pResult->GetOutput(DXC_OUT_OBJECT, __uuidof(IDxcBlob), (LPVOID*)&pSpirv, nullptr);
         if (SUCCEEDED(outHr) && pSpirv && pSpirv->GetBufferSize() > 0)
         {
-            *pOutSize = (u32)pSpirv->GetBufferSize();
-            *ppOutData = xr_malloc(*pOutSize);
-            CopyMemory(*ppOutData, pSpirv->GetBufferPointer(), *pOutSize);
+            r5_publish_spirv(pSpirv, ppOutData, pOutSize);
             r5_disasm_dump(shaderName, targetProfile, ".spv", preparedSource, preparedLen,
                 *ppOutData, *pOutSize);
         }

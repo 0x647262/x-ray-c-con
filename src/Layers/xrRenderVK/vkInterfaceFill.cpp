@@ -22,13 +22,18 @@ constexpr u32 k_op_function = 54;
 constexpr u32 k_op_variable = 59;
 constexpr u32 k_op_load = 61;
 constexpr u32 k_op_decorate = 71;
+constexpr u32 k_op_member_decorate = 72, k_op_decoration_group = 73, k_op_group_decorate = 74,
+              k_op_group_member_decorate = 75, k_op_decorate_id = 332, k_op_decorate_string = 5632,
+              k_op_member_decorate_string = 5633;
 
 constexpr u32 k_dec_builtin = 11;
+constexpr u32 k_dec_invariant = 18;
+constexpr u32 k_builtin_position = 0;
 constexpr u32 k_dec_no_perspective = 13, k_dec_flat = 14, k_dec_patch = 15, k_dec_centroid = 16, k_dec_sample = 17;
 constexpr u32 k_dec_location = 30, k_dec_component = 31, k_dec_index = 32;
 
 constexpr u32 k_sc_input = 1, k_sc_output = 3, k_sc_private = 6;
-constexpr u32 k_model_vertex = 0, k_model_fragment = 4;
+constexpr u32 k_model_vertex = 0, k_model_tess_eval = 2, k_model_geometry = 3, k_model_fragment = 4;
 
 constexpr u32 k_no_location = ~0u;
 
@@ -325,6 +330,90 @@ bool r5_spirv_zero_fill_inputs(const u32* words, size_t count, u32 fill_mask, xr
     }
 
     result[3] = next_id;
+    out.swap(result);
+    return true;
+}
+
+namespace
+{
+// Instructions of the annotation section: the decorations, which the module
+// layout keeps contiguous between the debug instructions and the types.
+bool IsAnnotationOp(u32 op)
+{
+    return k_op_decorate == op || k_op_member_decorate == op || k_op_decoration_group == op ||
+           k_op_group_decorate == op || k_op_group_member_decorate == op || k_op_decorate_id == op ||
+           k_op_decorate_string == op || k_op_member_decorate_string == op;
+}
+} // namespace
+
+bool r5_spirv_invariant_position(const u32* words, size_t count, xr_vector<u32>& out)
+{
+    if (!words || count < k_header_words || k_spv_magic != words[0])
+        return false;
+    const u32 bound = words[3];
+    if (0 == bound || bound > k_max_bound)
+        return false;
+
+    constexpr unsigned char f_position = 1, f_invariant = 2, f_output_var = 4;
+    xr_vector<unsigned char> flags(bound, 0);
+    bool any_entry = false;
+    bool all_eligible = true;
+    size_t insert_at = 0; // word index just past the last annotation instruction
+
+    // Annotations and global variables both precede the first OpFunction, so
+    // the walk stops there; the tail is copied verbatim.
+    for (size_t i = k_header_words; i < count;)
+    {
+        const u32 op = words[i] & 0xFFFFu;
+        const u32 n = words[i] >> 16;
+        if (0 == n || n > count - i)
+            return false;
+        if (k_op_function == op)
+            break;
+
+        if (k_op_entry_point == op && n >= 2)
+        {
+            any_entry = true;
+            const u32 model = words[i + 1];
+            if (k_model_vertex != model && k_model_tess_eval != model && k_model_geometry != model)
+                all_eligible = false;
+        }
+        else if (k_op_decorate == op && n >= 3 && words[i + 1] < bound)
+        {
+            if (n >= 4 && k_dec_builtin == words[i + 2] && k_builtin_position == words[i + 3])
+                flags[words[i + 1]] |= f_position;
+            else if (k_dec_invariant == words[i + 2])
+                flags[words[i + 1]] |= f_invariant;
+        }
+        else if (k_op_variable == op && n >= 4 && words[i + 2] < bound && k_sc_output == words[i + 3])
+            flags[words[i + 2]] |= f_output_var;
+
+        if (IsAnnotationOp(op))
+            insert_at = i + n;
+        i += n;
+    }
+    if (!any_entry || !all_eligible || 0 == insert_at)
+        return false;
+
+    // Exactly Position + Output, no Invariant yet: the Input side of a
+    // geometry/domain stage and an already-invariant variable stay as they are.
+    xr_vector<u32> targets;
+    for (u32 id = 1; id < bound; ++id)
+        if ((f_position | f_output_var) == flags[id])
+            targets.push_back(id);
+    if (targets.empty())
+        return false;
+
+    xr_vector<u32> result;
+    result.reserve(count + 3 * targets.size());
+    result.assign(words, words + insert_at);
+    for (const u32 id : targets)
+    {
+        result.push_back((3u << 16) | k_op_decorate);
+        result.push_back(id);
+        result.push_back(k_dec_invariant);
+    }
+    result.insert(result.end(), words + insert_at, words + count);
     out.swap(result);
     return true;
 }
