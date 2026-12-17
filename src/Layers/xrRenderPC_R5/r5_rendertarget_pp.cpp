@@ -1,6 +1,6 @@
 //	r5_rendertarget_pp.cpp - CRenderTarget's post-process chain: final combine,
 //	pp stage compile helpers, blur/bloom/DOF/LUT/vision/gas-mask stages, menu
-//	compositor, SMAA, combine_final and the pp/rain-less phase_pp. Split out of
+//	compositor, SMAA, combine_final and phase_pp. Split out of
 //	r5_rendertarget.cpp; each pass keeps its shader/state/table statics here.
 //	Declarations shared with the other r5_rendertarget*.cpp files are in
 //	r5_rendertarget_internal.h.
