@@ -79,6 +79,11 @@ extern void GetMonitorPosition(int& x, int& y);
 //	or the desktop stays at the game resolution.
 static bool g_display_mode_changed = false;
 
+//	TRUE between an Alt-Tab deactivate that put the desktop mode back and the
+//	reactivate that owes the fullscreen mode again (see
+//	CRenderDeviceRenderR5::OnAppDeactivate).
+static bool g_display_mode_suspended = false;
+
 static void r5_restore_display_mode()
 {
 	if (!g_display_mode_changed)
@@ -87,8 +92,11 @@ static void r5_restore_display_mode()
 	ChangeDisplaySettings(nullptr, 0);
 }
 
-static void UpdateWindowProperties(HWND hWnd)
+//	Puts the display in the mode g_screenmode asks for: the requested
+//	resolution/refresh for fullscreen, the desktop's own mode otherwise.
+static void r5_sync_display_mode()
 {
+	g_display_mode_suspended = false;
 	//	Fullscreen is a real display-mode switch, matching what DXGI's exclusive
 	//	fullscreen does for R4; without it "fullscreen 800x600" is only a
 	//	native-res borderless. GetMonitorResolution reads live monitor info, so
@@ -176,6 +184,11 @@ static void UpdateWindowProperties(HWND hWnd)
 	}
 	else
 		r5_restore_display_mode();
+}
+
+static void UpdateWindowProperties(HWND hWnd)
+{
+	r5_sync_display_mode();
 
 	u32 dwWindowStyle = 0;
 	if (g_screenmode == 1) // borderless
@@ -497,7 +510,13 @@ static void r5_publish_device_size(u32 w, u32 h)
 // r5_loader.cpp: forgets the per-model pipeline warm memo (see its definition).
 void r5_model_warm_reset_seen();
 
-class CRenderDeviceRenderR5 : public IRenderDeviceRender
+//	pureAppActivate/pureAppDeactivate: the display-mode fullscreen is a plain
+//	ChangeDisplaySettings(CDS_FULLSCREEN) switch with no DXGI exclusive-mode
+//	machinery behind it, so nothing hands the desktop back when the player
+//	Alt-Tabs away. The engine fires these on every WM_ACTIVATE edge
+//	(CRenderDevice::OnWM_Activate); only this R5 device render listens, so the
+//	DirectX renderers (which get this from DXGI) are untouched.
+class CRenderDeviceRenderR5 : public IRenderDeviceRender, public pureAppActivate, public pureAppDeactivate
 {
 	HWND m_hwnd = nullptr;
 
@@ -822,8 +841,49 @@ public:
 	}
 	virtual void ValidateHW() {}
 
+	//	Leaving the game in display-mode fullscreen: restore the desktop's own
+	//	resolution so the other application is usable, and remember the mode is
+	//	owed. Windowed/borderless never changed the mode, and a fullscreen
+	//	request the driver rejected has nothing to give back.
+	virtual void OnAppDeactivate()
+	{
+		if (g_screenmode != 2 || !g_display_mode_changed)
+			return;
+		r5_restore_display_mode();
+		g_display_mode_suspended = true;
+	}
+
+	//	Coming back: switch to the fullscreen mode again and refit the window to
+	//	the (re-changed) monitor. Not a full UpdateWindowProperties: that also
+	//	ShowCursor(FALSE)s and takes the foreground, which the engine's own
+	//	activation handling does right after this listener returns - doing it
+	//	twice would unbalance the cursor's show counter.
+	virtual void OnAppActivate()
+	{
+		if (!g_display_mode_suspended)
+			return;
+		if (g_screenmode != 2)
+		{
+			g_display_mode_suspended = false;
+			return;
+		}
+		r5_sync_display_mode();
+		if (m_hwnd)
+		{
+			u32 monW, monH;
+			GetMonitorResolution(monW, monH);
+			int monX, monY;
+			GetMonitorPosition(monX, monY);
+			SetWindowPos(m_hwnd, HWND_NOTOPMOST, monX, monY, int(monW), int(monH),
+			             SWP_NOCOPYBITS | SWP_NOACTIVATE);
+		}
+	}
+
 	virtual void DestroyHW()
 	{
+		Device.seqAppActivate.Remove(this);
+		Device.seqAppDeactivate.Remove(this);
+		g_display_mode_suspended = false;
 		//	A retry backoff armed for the swapchain about to die must not gate the
 		//	next device's first recreate.
 		RecreateGateClear();
@@ -1003,6 +1063,8 @@ public:
 		m_hwnd = hWnd;
 		//	New device and swapchain: start with no recreate backoff.
 		RecreateGateClear();
+		Device.seqAppActivate.Add(this);
+		Device.seqAppDeactivate.Add(this);
 		r5_fill_vid_mode_list();
 		SelectResolution(hWnd, dwWidth, dwHeight);
 		//	Window BEFORE the device, for the same reason Reset resizes the
@@ -1015,7 +1077,8 @@ public:
 		//	together means any run carrying diagnostics also carries the
 		//	validation layers, which distort frame timings by roughly 10x.
 		const BOOL validation = RenderDebug::ValidationEnabled();
-		R_ASSERT(HWVK.CreateInstance(validation));
+		R_ASSERT2(HWVK.CreateInstance(validation),
+		    "Vulkan instance creation failed (vulkan-1.dll missing or no Vulkan 1.3 driver) - see the log for the exact reason");
 		//	Said loudly and unconditionally, because a timing read off a
 		//	validation run is worthless and the log is the only way to know.
 		if (validation)
