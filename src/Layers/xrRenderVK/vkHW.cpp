@@ -1350,7 +1350,9 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_ROBUSTNESS_FEATURES_EXT};
 	VkPhysicalDeviceCooperativeMatrixFeaturesKHR coop_feat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
 	VkPhysicalDeviceShaderFloat8FeaturesEXT float8_feat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT};
+	VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR csd_feat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR};
 	BOOL ffx_coop_matrix = FALSE;
+	BOOL ffx_csd = FALSE;
 	BOOL ffx_float8 = FALSE;
 	has_custom_border_color = FALSE;
 	has_custom_border_color_without_format = FALSE;
@@ -1519,6 +1521,26 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 				extensions.push_back(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
 				ffx_coop_matrix = TRUE;
 			}
+			//	The FSR 4 compute shaders declare ComputeDerivativeGroupLinearKHR and
+			//	SPV_KHR_compute_shader_derivatives (VUID-VkShaderModuleCreateInfo-pCode-08740/08742).
+			{
+				VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR csd_q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR};
+				if (advertised(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME))
+				{
+					VkPhysicalDeviceFeatures2 q2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+					q2.pNext = &csd_q;
+					vkGetPhysicalDeviceFeatures2(physical_device, &q2);
+					if (csd_q.computeDerivativeGroupQuads || csd_q.computeDerivativeGroupLinear)
+					{
+						csd_feat.computeDerivativeGroupQuads = csd_q.computeDerivativeGroupQuads;
+						csd_feat.computeDerivativeGroupLinear = csd_q.computeDerivativeGroupLinear;
+						csd_feat.pNext = f2.pNext;
+						f2.pNext = &csd_feat;
+						extensions.push_back(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME);
+						ffx_csd = TRUE;
+					}
+				}
+			}
 			if (adv_f8 && float8_q.shaderFloat8 && f12.shaderFloat16)
 			{
 				float8_feat.shaderFloat8 = VK_TRUE;
@@ -1591,14 +1613,15 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 		"VK: upscaler feature set - shaderInt16 %d, 16bit storage %d/%d, 8bit storage %d/%d, shaderFloat16 %d, "
 		"shaderInt8 %d, separateDepthStencilLayouts %d, subgroupExtendedTypes %d, memoryModel %d/%d, "
 		"bufferDeviceAddress %d, partiallyBound %d, ssboArrayNonUniform %d, subgroupSizeControl %d, "
-		"computeFullSubgroups %d, integerDotProduct %d, cooperativeMatrix %d, shaderFloat8 %d (coopmat %d)",
+		"computeFullSubgroups %d, integerDotProduct %d, cooperativeMatrix %d, shaderFloat8 %d (coopmat %d), "
+		"computeShaderDerivatives %d",
 		int(f2.features.shaderInt16), int(f11.storageBuffer16BitAccess), int(f11.uniformAndStorageBuffer16BitAccess),
 		int(f12.storageBuffer8BitAccess), int(f12.uniformAndStorageBuffer8BitAccess), int(f12.shaderFloat16),
 		int(f12.shaderInt8), int(f12.separateDepthStencilLayouts), int(f12.shaderSubgroupExtendedTypes),
 		int(f12.vulkanMemoryModel), int(f12.vulkanMemoryModelDeviceScope), int(f12.bufferDeviceAddress),
 		int(f12.descriptorBindingPartiallyBound), int(f12.shaderStorageBufferArrayNonUniformIndexing),
 		int(f13.subgroupSizeControl), int(f13.computeFullSubgroups), int(f13.shaderIntegerDotProduct),
-		int(ffx_coop_matrix), int(ffx_float8), int(float8_feat.shaderFloat8CooperativeMatrix));
+		int(ffx_coop_matrix), int(ffx_float8), int(float8_feat.shaderFloat8CooperativeMatrix), int(ffx_csd));
 
 	ext_memory_priority = want_memory_priority;
 	ext_pageable_device_local_memory = want_pageable;
