@@ -36,6 +36,7 @@
 #include "r5_bus_targets.h"
 #include "r5_bus_mask.h"
 #include "r5_bus_passes.h"
+#include "r5_bus_lifecycle.h"
 #include "../xrRenderVK/vkShaderCache.h"
 #include "../xrRenderVK/vkLog.h"
 #include "../xrRenderVK/vkConstantTable.h"
@@ -867,12 +868,7 @@ class CRenderDeviceRenderR5 : public IRenderDeviceRender
 		//	The bus passes and targets are dropped too and rebuilt, cleared, at the next
 		//	Begin(): the target CRTs are registered with the resource manager, whose
 		//	reset_begin/reset_end below would otherwise recreate them with undefined contents.
-		r5_bus_readback_release();
-		r5_bus_buffers_release();
-		r5_bus_textures_release();
-		r5_bus_passes_release();
-		r5_bus_targets_release();
-		r5_bus_mask_release();
+		r5_bus_on_device_reset();
 
 		// Both caches are about to go stale the moment reset_begin below
 		// deletes Target: RCache's raw RT/ZB/texture identity table, and
@@ -996,12 +992,7 @@ public:
 
 		//	Shader bus texture aliases and their lane-texture references, before
 		//	the resource manager they are registered in goes away.
-		r5_bus_readback_destroy();
-		r5_bus_buffers_destroy();
-		r5_bus_textures_destroy();
-		r5_bus_passes_release();
-		r5_bus_targets_release();
-		r5_bus_mask_release();
+		r5_bus_on_device_destroy();
 
 		//	Releases the scratch render target and compiled shader/pipeline
 		//	state r5_output_grade_apply() (called from End() below) lazily

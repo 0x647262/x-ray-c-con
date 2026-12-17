@@ -20,6 +20,7 @@
 
 #include "stdafx.h"
 #include "r5.h"
+#include "r5_bus_lifecycle.h"
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/FBasicVisual.h"
 #include "../xrRender/dxRenderDeviceRender.h"
@@ -1323,17 +1324,14 @@ void CRender::level_Unload()
 	//	pass list holds compiled shaders and the scene scratch, and the script and
 	//	mask targets (up to seven R32F masks) sit outside Visuals[] and Shaders,
 	//	so nothing below frees them. Same set and order as the device-destroy and
-	//	reset paths (r5_stubs.cpp): texture aliases first (an alias must not
+	//	reset paths (r5_bus_lifecycle.cpp): texture aliases first (an alias must not
 	//	outlive the target it names), then the passes that sample them, then the
 	//	targets, then the engine masks. Each is re-creatable: the next Begin()'s
 	//	update functions rebuild whatever the registry still lists (their serial /
 	//	epoch latches are reset by these calls). The readback and buffer lanes
 	//	are left alone: they hold staging buffers, not level surfaces, and look
 	//	their source target up by id at capture time.
-	r5_bus_textures_destroy();
-	r5_bus_passes_release();
-	r5_bus_targets_release();
-	r5_bus_mask_release();
+	r5_bus_on_level_unload();
 
 	//	The per-model warm names this level's shaders and declarations.
 	r5_model_warm_arm(false);
