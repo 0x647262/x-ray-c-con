@@ -474,51 +474,6 @@ void VK_TextureRegistry::AllocFailureStats(LONG& last_device_result, LONG& last_
 	last_host_result = s_texture_alloc_last_host_result;
 }
 
-// ---------------------------------------------------------------------------
-// -vkheapcheck: walk the heap after every texture create and name the last one
-// before it goes bad.
-//
-// A crash dump can prove the heap is corrupt and show where the damage was
-// *detected* - freeing the region vector at the end of UploadPayload - but the
-// detector runs long after the write, so it never names the writer. HeapValidate
-// closes that gap by checking often enough that the first failure brackets the
-// culprit to one texture.
-//
-// Deliberately off by default: this walks every block in the heap on every
-// texture, which adds minutes to a GAMMA load. It stops checking after the
-// first failure - the first one is the only informative one - and flushes the
-// log, because the process may not survive long enough to flush on exit.
-//
-// Both heaps are checked: xrCore's allocator and the CRT can sit on different
-// ones, and the dump named a heap we cannot attribute to either from here.
-// ---------------------------------------------------------------------------
-static void r5_heap_check(LPCSTR what)
-{
-	static const BOOL enabled = Core.ParamsData.test(ECoreParams::vkheapcheck);
-	if (!enabled)
-		return;
-
-	//	Loader threads race here; exactly one of them may report.
-	static std::atomic<bool> reported{false};
-	if (reported.load(std::memory_order_relaxed))
-		return;
-
-	HANDLE heaps[2] = {GetProcessHeap(), (HANDLE)_get_heap_handle()};
-	for (u32 i = 0; i < 2; ++i)
-	{
-		if (heaps[i] && !HeapValidate(heaps[i], 0, nullptr))
-		{
-			if (reported.exchange(true, std::memory_order_relaxed))
-				return;
-			RendererLog(ELogCategory::Memory, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-			    "VK heapcheck: %s heap corrupt; last texture was '%s'",
-			    0 == i ? "process" : "CRT", what ? what : "?");
-			xrLogger::FlushLog();
-			return;
-		}
-	}
-}
-
 //	One colour-aspect image barrier, single layer by default, mips
 //	[base_mip, base_mip + mips). Returned by value so callers can batch several
 //	into one vkCmdPipelineBarrier2.
@@ -2131,7 +2086,6 @@ static VkImage r5_create_prepared(VK_TextureRegistry& registry, LPCSTR debug_nam
 	const VkImage image = registry.Create(debug_name, desc, upload, upload_size);
 	if (image)
 		out_mem_usage = u32(image_bytes);
-	r5_heap_check(debug_name);
 	if (!bypass_target_admission)
 		r5_flush_admission_telemetry();
 	if (out_effective_skip)
@@ -2549,12 +2503,7 @@ void VK_TextureRegistry::StatsByFormat(u64 out_bytes[FormatBucketCount], u32 out
 	// already running for out_bytes/out_images/tier_counts.
 	//
 	// MainAndDedicated (unlike the counts-only line above, left at its
-	// existing DedicatedOnly idiom). StatsByFormat's only caller is
-	// VkStatsCloseWindow (vkDraw.cpp), reached from r5_vk_stats_end_frame,
-	// which `if (!dxdebug) return;`s first: this line prints once per stats
-	// window and ONLY under -dxdebug. A plain run does not emit it - that is
-	// intentional; nothing in the repo parses it. Its visibility stays MainAndDedicated so that when it does
-	// print it reaches the main log, not only a dedicated-server one.
+	// existing DedicatedOnly idiom).
 	if (HWVK.ext_memory_priority)
 	{
 		u32 dedicated_images = 0, shared_images = 0;

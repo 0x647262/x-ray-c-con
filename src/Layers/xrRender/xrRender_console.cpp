@@ -21,12 +21,6 @@
 #include "../xrRenderVK/vkResidency.h"
 #endif
 
-//	RenderDebug.cpp is linked into R3, R4 and R5, but only the R4 and R5
-//	console tables register r__debug_verbose (see the matching guard below).
-#if RENDER == R_R4 || defined(USE_VK)
-#include "RenderDebug.h"
-#endif
-
 u32 ps_Preset = 2;
 xr_token qpreset_token [ ] = {
 	{"Minimum", 0},
@@ -451,16 +445,8 @@ float ps_r4_hdr10_sun_dusk_end     = 21.0f; // r4-only, 24 hour format
 //	Read by r5_rendertarget.cpp (the composite's debug arm) only. Every mode
 //	suppresses bloom, SMAA and the PP tier so an instrument never ships
 //	through a grading chain.
-//	The bring-up and bisect variables below (r__vkdebug_*, r__vk_sunshafts_debug,
-//	r__vk_pressure_skip) are live only under R5_DEV_TOOLS; see vkDevTools.h.
-#ifdef R5_DEV_TOOLS
+#if defined(USE_VK)
 int r__vkdebug_gbuffer = 0;
-#endif
-//	BISECT SWITCHES. Each turns a suspicion into one console toggle instead of
-//	a build cycle. Defaults are always the SHIPPING behaviour.
-//	0 = record every draw fully, bypassing the per-command-buffer state memo.
-#ifdef R5_DEV_TOOLS
-int r__vkdebug_elision = 1;
 #endif
 // Automatic residency controller (vkResidency.cpp) - default ON.
 //
@@ -503,8 +489,7 @@ int r__vk_grade_windowed = 0;
 // VRAM even if the driver briefly over-reports. The default 0.80 leaves a fixed
 // 20% of physical VRAM for the desktop and other applications.
 //
-// Why a ceiling at all: with load-time enforcement bypassed (r__vk_pressure_skip
-// 0) a 16368 MB heap ran usage to 14276 MB against a raw budget of 14276 MB
+// Why a ceiling at all: with load-time enforcement bypassed, a 16368 MB heap ran usage to 14276 MB against a raw budget of 14276 MB
 // (raw-free 0 MB) and GPU work per frame went from 3.55-11.41 ms to 186-194 ms
 // (~5 fps). Saturating the driver's live budget costs an order of magnitude more
 // than reduced mips do. The margin is taken against PHYSICAL heap size, so it
@@ -542,51 +527,6 @@ int r__vk_prewarm_ms = 1500;
 //	texture is bound. 0 = no byte cap (the low-physical-RAM headroom guard stays
 //	active either way). Live-settable; applies from the next payload publish.
 int r__vk_ram_payload_mb = 1536;
-// r5-only sun-shaft visualiser. 0 = normal blend. 1 = write the BLURRED shaft
-// texture (rt_sunshafts_1) straight to the scene, opaque, so the mask and the
-// radial fade can be read directly instead of inferred from a blown-out frame.
-#ifdef R5_DEV_TOOLS
-int r__vk_sunshafts_debug = 0;
-#endif
-// r5-only DIAGNOSTIC for the sun shadow pass. 1 = draw it (default, R4 behaviour);
-// 0 = skip it, for measuring its cost (enabling it took the scene walk from 6.57 ms
-// to 44-68 ms, and without a switch that could not be attributed). Not a
-// correctness switch.
-#ifdef R5_DEV_TOOLS
-int r__vkdebug_smap = 1;
-#endif
-// r5-only DIAGNOSTIC. 1 (default) = VK_HW::HeapPressureSkip's load-time mip
-// degradation is active, which is shipping behaviour. 0 = bypass it entirely
-// and let the driver decide, which is only meaningful on a device advertising
-// VK_EXT_pageable_device_local_memory (there an implementation MAY page rather
-// than fail a device-local allocation - MAY, never must, and never for
-// host-local memory).
-//
-// Exists to re-test the gate's founding premise ("R5 cannot page"), which
-// predates VK_EXT_pageable_device_local_memory being enabled. Read the
-// answer from hard_failures / hard_failure_first and the once-only "refused
-// both placements" error: clean plus full-resolution textures means the driver
-// paged; any hard failure or 1x1 stand-in means the premise still holds.
-//
-// NOT a shipping toggle - on a driver that does not page this trades blur for
-// missing textures. Deliberately unpersisted.
-#ifdef R5_DEV_TOOLS
-int r__vk_pressure_skip = 1;
-#endif
-
-
-
-#ifdef R5_DEV_TOOLS
-int r__vkdebug_rainpasses = 3; // r5-only rain-pass bisect: 3 = all passes (default), 0 = off
-#endif
-//	r5-only stage-bypass bitmask for the SSFX stages - convicts/exonerates one
-//	stage per console toggle instead of a build cycle, same doctrine as the
-//	switches above.
-//	Bits SKIP a stage: 1=ssfx_ssr 2=ssfx_il 4=pp blur draws 8=dof draws
-//	16=ssfx_sss_ext 32=gasmask dudv/drops. 0 = shipping behaviour.
-#ifdef R5_DEV_TOOLS
-int r__vkdebug_ssfx_mask = 0;
-#endif
 
 float ps_r2_img_exposure = 1.0f; // r2-only
 float ps_r2_img_gamma = 1.0f; // r2-only
@@ -1083,99 +1023,20 @@ public:
 };
 
 #if !defined(USE_VK)
-//	Stands in for a VK-only command on other renderers: does nothing, but remembers
-//	its last argument so saving user.ltx here writes back the value R5 persisted.
-//	`persisted` = R5 writes the command to user.ltx (vk_stats); a command R5 never
-//	saves (vk_residency, a one-shot action) must not appear in the file either.
+//	Stands in for a VK-only command on other renderers: does nothing and is never saved.
+//	A command R5 never saves (vk_residency, a one-shot action) must not appear in
+//	the file either.
 class CCC_VkOnlyInert : public IConsole_Command
 {
-	TStatus m_last_args;
-	const bool m_persisted;
-
 public:
-	CCC_VkOnlyInert(LPCSTR N, bool persisted) : IConsole_Command(N), m_persisted(persisted)
-	{
-		bEmptyArgsHandled = TRUE;
-		xr_strcpy(m_last_args, "off");
-	}
-	virtual void Execute(LPCSTR args)
-	{
-		//	A bare `vk_stats` (empty args) must not blank the remembered value.
-		if (args && args[0])
-			xr_strcpy(m_last_args, args);
-	}
-	virtual void Status(TStatus& S) { xr_strcpy(S, m_last_args); }
-	virtual void Save(IWriter* F)
-	{
-		if (m_persisted)
-			IConsole_Command::Save(F);
-	}
+	CCC_VkOnlyInert(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR) {}
+	virtual void Status(TStatus& S) { xr_strcpy(S, "off"); }
+	virtual void Save(IWriter*) {}
 };
 #endif
 
 #if defined(USE_VK)
-class CCC_R5_Sentinels : public IConsole_Command
-{
-public:
-	CCC_R5_Sentinels(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; };
-
-	virtual void Execute(LPCSTR args)
-	{
-		r5_report_sentinels(TRUE);
-	}
-};
-
-
-
-//	`vk_stats` grammar (command contract):
-//	  vk_stats | dump   -> dump the latest completed window (equivalent forms)
-//	  vk_stats on | 1    -> enable automatic per-window output
-//	  vk_stats off | 0   -> disable automatic output only
-//	  vk_stats reset      -> request a clean baseline at the next render-frame
-//	This command only toggles output/reset requests; collection, baseline
-//	advancement and snapshot publication run on the render thread regardless
-//	(vkDraw.h/.cpp, VkStats' territory) - this file only calls its API.
-class CCC_VK_Stats : public IConsole_Command
-{
-public:
-	CCC_VK_Stats(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; };
-
-	virtual void Execute(LPCSTR args)
-	{
-		if (0 == args[0] || EQ(args, "dump"))
-		{
-			r5_vk_stats_dump();
-		}
-		else if (EQ(args, "on") || EQ(args, "1"))
-		{
-			r5_vk_stats_set_enabled(TRUE);
-			Msg("- vk_stats on");
-		}
-		else if (EQ(args, "off") || EQ(args, "0"))
-		{
-			r5_vk_stats_set_enabled(FALSE);
-			Msg("- vk_stats off");
-		}
-		else if (EQ(args, "reset"))
-		{
-			r5_vk_stats_request_reset();
-			Msg("- vk_stats: reset scheduled for the next render-frame boundary");
-		}
-		else
-			InvalidSyntax();
-	}
-
-	virtual void Status(TStatus& S)
-	{
-		xr_strcpy(S, r5_vk_stats_enabled() ? "on" : "off");
-	}
-
-	virtual void Info(TInfo& I)
-	{
-		xr_strcpy(I, "'on/off/dump/reset' or '1/0'");
-	}
-};
-
 //	Manual residency demotion/promotion, plus the automatic controller's status
 //	line (r__vk_residency_auto is the control - a cvar, not a command
 //	argument; this grammar only adds a read-only report):
@@ -1858,14 +1719,9 @@ public:
 
 //	A DIAGNOSTIC integer that must NEVER latch into user.ltx. Same no-save idiom
 //	as CCC_DofNear/CCC_DofFar above, for the opposite reason: those own their
-//	persistence elsewhere, this one must not be persisted at all.
-//
-//	Why this exists: r__vk_pressure_skip bypasses load-time mip degradation. Left
-//	at 0 it lets the texture loader run device-local memory up to the driver's
-//	live budget (usage 14332 MB against a 14331 MB budget, GPU work per frame
-//	186-194 ms against 3.55-11.41 ms healthy, desktop compositor stuttering
-//	alongside). A switch whose wrong setting is invisible in-game, costs ~30x
-//	frame time, and degrades the whole machine must not survive a restart.
+//	persistence elsewhere, this one must not be persisted at all. A switch whose
+//	wrong setting is invisible in-game and degrades the whole machine must not
+//	survive a restart.
 class CCC_IntegerNoSave : public CCC_Integer
 {
 public:
@@ -2231,33 +2087,15 @@ void xrRender_initconsole()
 	CMD2(CCC_tf_MipBias, "r__tf_mipbias", &ps_r__tf_Mipbias); // {-3 +3}
 	CMD4(CCC_Float, "r__ssao_strength", &ps_r__ssao_strength, 0.f, 2.f); // r5-only AO strength
 #if defined(USE_VK)
-	//	R5 debug / bisect switches. CCC_IntegerNoSave: a diagnostic bypass must not
-	//	survive a restart - see the class comment for the measured cost of it
-	//	latching into user.ltx. USE_VK-only: R1-R4 have no consumer for any of them.
-	//	Registered only under R5_DEV_TOOLS (vkDevTools.h).
-#ifdef R5_DEV_TOOLS
-	CMD4(CCC_IntegerNoSave, "r__vkdebug_smap", &r__vkdebug_smap, 0, 1); // r5-only: 0 = skip the sun shadow pass (cost measurement)
-	CMD4(CCC_IntegerNoSave, "r__vk_sunshafts_debug", &r__vk_sunshafts_debug, 0, 1); // r5-only: 1 = show the blurred sun-shaft texture opaque
-	CMD4(CCC_IntegerNoSave, "r__vk_pressure_skip", &r__vk_pressure_skip, 0, 1); // r5-only DIAGNOSTIC: 0 = bypass load-time mip degradation, rely on driver paging
+	//	R5 debug switch. CCC_IntegerNoSave: a diagnostic must not survive a restart.
+	//	USE_VK-only: R1-R4 have no consumer for it.
 	//	Buffer visualiser: see the mode table at r__vkdebug_gbuffer's definition.
 	CMD4(CCC_IntegerNoSave, "r__vkdebug_gbuffer", &r__vkdebug_gbuffer, 0, 15);
-	CMD4(CCC_IntegerNoSave, "r__vkdebug_elision", &r__vkdebug_elision, 0, 1); // 0 = no draw-state memo
-	CMD4(CCC_IntegerNoSave, "r__vkdebug_rainpasses", &r__vkdebug_rainpasses, 0, 3); // r5-only: 0=rain passes off, 1=E1, 2=E1+E2, 3=all
-	CMD4(CCC_IntegerNoSave, "r__vkdebug_ssfx_mask", &r__vkdebug_ssfx_mask, 0, 63); // r5-only: bit SKIPS a stage - 1=ssr 2=il 4=blur 8=dof 16=sss_ext 32=gasmask
-#endif
-	CMD1(CCC_R5_Sentinels, "r5_sentinels"); // r5-only: dump the Phase 0 failure-sentinel + validation counters on demand
-	CMD1(CCC_VK_Stats, "vk_stats"); // r5-only: one-second Vulkan draw/CPU/pipeline/ring performance window
 	CMD1(CCC_VK_Residency, "vk_residency"); // r5-only: manual mip-residency demotion/promotion proof
 #else
-	//	Inert here: the VK-only monitors below are persisted by R5 (vk_stats on) and
-	//	an R4 session sharing user.ltx would otherwise print "Unknown command" on
-	//	every launch and drop the line on save.
-	CMD2(CCC_VkOnlyInert, "vk_stats", true);
-	CMD2(CCC_VkOnlyInert, "vk_residency", false);
-#endif
-#if RENDER == R_R4 || defined(USE_VK)
-	//	Extra-heavy -dxdebug probes (RenderDebug::VerboseEnabled); never persisted.
-	CMD4(CCC_IntegerNoSave, "r__debug_verbose", &r__debug_verbose, 0, 1);
+	//	Inert here: an R4 session sharing user.ltx would otherwise print "Unknown
+	//	command" for the VK-only monitor.
+	CMD1(CCC_VkOnlyInert, "vk_residency");
 #endif
 	//	Persistent R5 tuning, registered in EVERY renderer EXE: R4 and R5 share
 	//	appdata/user.ltx, and an EXE that does not know a command prints

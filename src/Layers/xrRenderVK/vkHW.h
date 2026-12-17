@@ -10,12 +10,11 @@
 #include "vk_mem_alloc.h"
 #include <atomic>
 #include <memory>
-#include "vkLog2Hist.h"
 
 #include "../xrRender/stats_manager.h"
 
-// Diagnostics are gated by RenderDebug::Enabled() (-dxdebug; -vkdebug is a
-// deprecated alias), the single cross-renderer gate: it decides whether
+// Diagnostics are gated by RenderDebug::Enabled() (-dxdebug), the single
+// cross-renderer gate: it decides whether
 // periodic/debug producers run AND whether the dedicated *-r5-*.log sink
 // opens. VK_HW::SelectPhysicalDevice opens the sink exactly once when
 // Enabled() && !-nolog; otherwise the sink stays closed for the process.
@@ -38,36 +37,13 @@
 // scope and stalls the GPU, so it would change the very timing under study.
 enum class EGpuBreadcrumbs : u8 { Off, NvCheckpoint, AmdMarker };
 
-// Frames in flight and the GPU timestamp table's phase cap both need to be
-// visible to VK_HW (query pool sizing) and to VK_FrameLoop (frame_index), so
-// they live above both classes.
+// Frames in flight: visible to VK_HW (query pool sizing) and to VK_FrameLoop
+// (frame_index), so it lives above both classes.
 constexpr u32 R5_FRAMES_IN_FLIGHT = 2;
-// Number of PassCost rows (the first rows of VK_RenderScope's pass table)
-// that carry a GPU timestamp pair. VK_RenderScope::k_pass_table_size (128) is
-// asserted >= this there: only rows below k_max_gpu_phases get GPU timing,
-// later rows are CPU-only. A query pair per GPU row keeps the two tables
-// keyed identically.
-constexpr u32 k_max_gpu_phases = 32;
-
-// Queries per frame slot: one begin/end pair per phase row, PLUS one extra
-// pair at index k_max_gpu_phases for the whole-frame span. The per-phase pairs
-// are first-open-only (see gpu_begin_written), so they are a lower bound on a
-// pass: good for relative shape, not for totals. The frame pair brackets the
-// entire recorded command buffer exactly once, so frame_gpu_ms is a true
-// per-frame total.
-//
-// It is NOT frame latency. The span starts after the query reset and ends
-// after the last recorded command, so it excludes the acquire wait, present
-// idle and any GPU work between submits. frame_gpu_ms well below the frame
-// period only says the recorded GPU work finishes early and the limiter is
-// elsewhere (driver CPU cost, engine work, present pacing); it does not say
-// where.
-constexpr u32 k_gpu_queries_per_slot = 2 * (k_max_gpu_phases + 1);
-constexpr u32 k_gpu_frame_phase = k_max_gpu_phases;
 
 // Occlusion queries. One VK_QUERY_TYPE_OCCLUSION pool of R5_FRAMES_IN_FLIGHT *
 // R5_OCCQ_PER_SLOT queries; frame slot `s` owns [s*R5_OCCQ_PER_SLOT,
-// (s+1)*R5_OCCQ_PER_SLOT) exactly like the timestamp pool's per-slot ranges.
+// (s+1)*R5_OCCQ_PER_SLOT).
 // Non-precise (control flags 0), so no device feature is required.
 // R5_OCCQ_NONE is what VK_HW::OccqBegin returns when it did not record a query
 // (pool missing, frame not open, slot full): every consumer treats it as "no
@@ -86,20 +62,7 @@ enum class EOccqResult : u8
 	Invalid
 };
 
-// -dxdebug window counters of the occlusion primitives, drained by
-// VK_HW::OccqLogWindow. Render thread only; bumped only under
-// RenderDebug::Enabled().
-struct VK_OccqStats
-{
-	u32 issued = 0;    // OccqBegin calls that recorded a query
-	u32 harvested = 0; // entries produced by harvests (= hidden + visible + invalid)
-	u32 hidden = 0;
-	u32 visible = 0;
-	u32 invalid = 0;
-	u32 overflow = 0;  // OccqBegin calls refused because the slot's 512 were used
-};
-
-// What the last harvest read, kept for the -vkdebug flip report (r5.cpp,
+// What the last harvest read, kept for the occlusion flip report (r5.cpp,
 // CRender::occq_apply_harvest). Captured by OccqCollectSlot BEFORE
 // OccqResetSlot overwrites the slot's per-use bookkeeping for the NEW use, so
 // it describes the use whose results were read. Written unconditionally (a
@@ -112,42 +75,6 @@ struct VK_OccqHarvestInfo
 	s32 vk_result = 0;     // vkGetQueryPoolResults' VkResult (0 = SUCCESS, 1 = NOT_READY); 0 when no read happened
 	bool reset_cmd = false; // the READ use's reset was vkCmdResetQueryPool (else vkResetQueryPool on the host)
 	bool read = false;     // a vkGetQueryPoolResults call happened for this harvest
-};
-
-// Where a VK_QueueGuard acquisition of VK_HW::queue_guard happens, for the
-// -dxdebug 'VK lock:' census. Submit is the frame-end scope in
-// VK_FrameLoop::EndFrame: upload flush + vkQueueSubmit2 + vkQueuePresentKHR
-// run under ONE acquisition, so there is no separate present site. Upload is
-// VK_HW::SubmitClosedUploadBatches. Other is the queue-idle recovery after a
-// failed upload timeline wait.
-enum class EVkQueueSite : u32
-{
-	Submit = 0,
-	Upload,
-	Other,
-	Count
-};
-
-// Window counters for VK_QueueGuard, collected only under RenderDebug::Enabled(). "Main"
-// is the thread Device.main_thread_id names; everyone else (loader threads)
-// is "other" and only counted. Wait time is the blocking acquire after a
-// failed try-lock, so uncontended acquisitions cost nothing to time.
-struct VK_QueueLockStats
-{
-	std::atomic<u32> main_acquisitions{0};
-	std::atomic<u32> main_contended{0};
-	std::atomic<u32> other_contended{0};
-	std::atomic<u64> site_wait_us[u32(EVkQueueSite::Count)];
-	SLog2UsStats main_wait; // contended main-thread acquisitions only, us
-	// An array of std::atomic cannot take a `= {}` default member initializer
-	// under MSVC (copy-initialising each element needs the deleted copy
-	// ctor, C2280); zero the elements explicitly, the same way SLog2UsStats
-	// does.
-	VK_QueueLockStats()
-	{
-		for (auto& s : site_wait_us)
-			s.store(0, std::memory_order_relaxed);
-	}
 };
 
 // Reserve components folded OUT of the driver's live budget by
@@ -194,7 +121,7 @@ public:
 	// TRUE when VK_EXT_debug_utils was actually enabled on the instance. It is
 	// requested whenever RenderDebug::MarkersEnabled() (or the validation
 	// layer) wants it, independent of validation and of debug_messenger (the
-	// messenger exists only under -dxvalidate). By construction it implies
+	// messenger exists only under -dxgi-dbg). By construction it implies
 	// MarkersEnabled(): the extension is never enabled otherwise, and the
 	// marker causes are sticky for the process.
 	bool ext_debug_utils = false;
@@ -601,8 +528,6 @@ public:
 	// It does NOT cover upload recording any more (that is the upload batch
 	// guard's job); it is taken only briefly to submit a closed batch.
 	xrCriticalSection queue_guard;
-	// -dxdebug lock census fed by VK_QueueGuard, drained by the stats window.
-	VK_QueueLockStats queue_lock_stats;
 
 	// Dedicated upload timeline semaphore - separate from FrameLoopVK.timeline
 	// (per-frame, owned by the frame loop). Every submit signals its own
@@ -1045,52 +970,14 @@ public:
 	std::atomic<u32> surface_lost{0};
 	u32 other_warnings = 0;
 
-	// Upload submit/wait counters: every vkQueueSubmit2 of an upload BATCH
-	// (one per batch, not one per copy), WaitUploadCmd every host wait
-	// on the upload timeline. No host wait runs under queue_guard (WaitUploadCmd
-	// is documented to be called without it; only its rare queue-idle recovery
-	// after a FAILED wait takes the lock), so waits here are not lock-held waits.
-	// Never reset - a whole-run total. Atomic (relaxed): bumped from every
-	// loader thread that uploads and read lock-free by the -dxdebug heartbeat.
-	std::atomic<u32> upload_submits{0};
-	std::atomic<u32> upload_waits{0};
-
-	// Staging ring occupancy for the -dxdebug heartbeat: chunks currently
-	// owned (ring + one-off oversized) and the whole-run count of acquires
-	// that had to wait for the GPU. Bytes: StagingCurrentBytes()/StagingPeakBytes().
-	void StagingRingStats(u32& chunks, u32& stalls);
-
-	// Static-buffer frees, accumulated per report interval instead of announced
-	// one line at a time: a single teardown drops over ten thousand wrappers, and
-	// a per-free line would bury every other record in the -dxdebug log.
-	// R5_Buffer::Release only counts; r5_report_sentinels drains both fields and
-	// prints ONE summary on its existing cadence (the -dxdebug heartbeat plus the
-	// unconditional shutdown census, which flushes the last interval). The
-	// over-release ERROR keeps its own immediate per-event line: it reports a
-	// use-after-free and names the wrapper and VkBuffer handle.
-	//
-	// Interval fields, not whole-run totals: a drain zeroes both. Buffers die on
-	// loader threads as well as the render thread (see R5_Buffer::AddRef), so both
-	// are read and written only under buffers_freed_guard, and the PAIR moves
-	// together; draining two independent atomics one at a time would publish one
-	// free's bytes against another free's count. The guard is a leaf: nothing is
-	// called while it is held, and the drain copies out and logs after releasing
-	// it.
-	// Caller-held, like queue_guard above.
-	u32 buffers_freed_interval = 0;
-	u64 buffers_freed_bytes_interval = 0;
-	xrCriticalSection buffers_freed_guard;
-
 	// Unrecoverable resource-creation failures (render targets, pipelines,
-	// descriptor/pipeline layouts) - the whole-run total, same never-reset
-	// convention as upload_submits/upload_waits just above. This is the
+	// descriptor/pipeline layouts) - the whole-run total, never reset. This is the
 	// counter that stays live regardless of any log setting: every hard
 	// failure site pairs its own one-shot VkLog(Resource, Error,
 	// MainAndDedicated) line with an unconditional r5_note_hard_failure()
 	// call. That line names the FIRST failure of its kind and then goes
 	// quiet; this counter is how many actually happened, which a one-shot
-	// line cannot say. So r5_report_sentinels always has SOMETHING to
-	// report even when the failure text itself was never read.
+	// line cannot say.
 	// Atomic (relaxed): render-target, pipeline and shader failures are
 	// reported from loader/worker threads as well as the render thread.
 	std::atomic<u32> hard_failures{0};
@@ -1136,105 +1023,6 @@ public:
 	// present, with nothing in validation to say so.
 	std::atomic<u32> vertex_input_gaps{0}; // pipeline builds run on worker threads
 
-	// GPU phase timestamps. has_gpu_timestamps is the capability
-	// gate: FALSE (queue reports timestampValidBits == 0, vanishingly rare on
-	// real desktop hardware) makes every method below a no-op rather than
-	// asserting or writing to a pool that was never created.
-	BOOL has_gpu_timestamps = FALSE;
-	u32 queue_timestamp_valid_bits = 0;
-	float timestamp_period_ns = 0.f;
-	VkQueryPool gpu_query_pool = VK_NULL_HANDLE;
-	// One VkQueryPool of R5_FRAMES_IN_FLIGHT * 2 * k_max_gpu_phases queries;
-	// slot `frame_index` owns queries [slot*2*k_max_gpu_phases,
-	// (slot+1)*2*k_max_gpu_phases) exclusively - begin/end pairs back to back
-	// per phase index, that index being the phase's row in
-	// VK_RenderScope::PassCost.
-	//
-	// gpu_begin_written/gpu_complete are per-slot, one bit per phase index.
-	// GpuTimestampResetSlot clears both for a slot at the start of the frame
-	// that will reuse it; GpuTimestampBegin/End set the matching bit as they
-	// write, so a phase that opens its render scope more than once in a frame
-	// only gets ITS FIRST begin/end pair recorded - rewriting an unreset query
-	// is a validation error, so a repeat open this frame goes unmeasured
-	// rather than risk that. gpu_complete is read (and the phase's delta
-	// resolved) by GpuTimestampReadSlot at the one point BeginFrame already
-	// knows that slot's previous submit finished.
-	u32 gpu_begin_written[R5_FRAMES_IN_FLIGHT] = {};
-	u32 gpu_complete[R5_FRAMES_IN_FLIGHT] = {};
-	// Latched by GpuTimestampResetSlot from RenderDebug::Enabled() && has_gpu_timestamps.
-	// False = the slot's queries were not reset this use, so no timestamp
-	// method writes or reads them (queries are only recorded under -dxdebug).
-	bool gpu_ts_slot_active[R5_FRAMES_IN_FLIGHT] = {};
-
-	// Whole-frame GPU span, one pair per slot at k_gpu_frame_phase. Unlike
-	// the per-phase pairs these are written exactly once per frame (first
-	// command recorded, last command before vkEndCommandBuffer), so the delta
-	// is the full GPU execution time for the frame's command buffer.
-	// frame_gpu_ms_total/frame_gpu_samples accumulate across frames and are
-	// drained by the stats reporter; a slot that never completed a pair
-	// contributes nothing rather than a false zero.
-	bool gpu_frame_begin_written[R5_FRAMES_IN_FLIGHT] = {};
-	bool gpu_frame_complete[R5_FRAMES_IN_FLIGHT] = {};
-	double frame_gpu_ms_total = 0.0;
-	u32 frame_gpu_samples = 0;
-
-	// GPU idle gap between consecutive frames' command buffers: begin_ts[N] -
-	// end_ts[N-1] of the whole-frame pair, histogrammed in microseconds
-	// (over_a = above 1 ms, over_b = above 4 ms) and drained by the stats
-	// window with gpu_idle_skipped. One queue submit per frame, so the
-	// per-slot pairs are one per frame. Evaluated in GpuTimestampReadSlot, so
-	// it inherits the per-slot latch gpu_ts_slot_active and never reads
-	// RenderDebug::Enabled() directly.
-	//
-	// Pairing is by use number, not by slot: GpuTimestampResetSlot stamps each
-	// slot use with a monotonic gpu_ts_seq (inactive uses included) and the
-	// gpu_idle_epoch current at that moment. A gap is only formed when the
-	// previous READ frame has seq-1 and the same epoch; anything else (first
-	// frame, a frame that was never read, a use while the latch was off, a
-	// swapchain rebuild or vk_stats reset in between via GpuIdleInvalidate, a
-	// repeated read of the same use) counts into gpu_idle_skipped instead of
-	// pairing with a stale end timestamp. The last end timestamp is therefore
-	// device-global here, not per slot.
-	SLog2UsStats gpu_idle_stats{1000, 4000};
-	std::atomic<u32> gpu_idle_skipped{0};
-	u32 gpu_ts_seq[R5_FRAMES_IN_FLIGHT] = {};
-	u32 gpu_ts_epoch[R5_FRAMES_IN_FLIGHT] = {};
-	u32 gpu_ts_seq_next = 0;
-	u32 gpu_idle_epoch = 0;
-	u32 gpu_idle_last_seq = 0;   // 0 = none read yet
-	u32 gpu_idle_last_epoch = 0;
-	u64 gpu_idle_last_end_ts = 0; // masked timestamp ticks of the last read frame's end
-	bool gpu_idle_last_end_valid = false;
-	// Breaks the pairing chain: the next read frame pairs with nothing.
-	void GpuIdleInvalidate() { ++gpu_idle_epoch; }
-	void GpuIdleNote(u32 slot, bool available, u64 begin_ts, u64 end_ts, u64 valid_mask);
-
-	// Written as the first and last commands of the frame's command buffer.
-	// Separate from GpuTimestampBegin/End because those are keyed by pass row
-	// and carry the first-open-only rule; these two are unconditional.
-	void GpuTimestampFrameBegin(VkCommandBuffer cmd, u32 slot);
-	void GpuTimestampFrameEnd(VkCommandBuffer cmd, u32 slot);
-
-	// First command after vkBeginCommandBuffer for the frame reusing `slot` -
-	// resets this slot's whole query range: on the host (vkResetQueryPool) when
-	// has_host_query_reset - legal because BeginFrame has already waited out the
-	// slot's previous submit - else recorded as vkCmdResetQueryPool into cmd.
-	void GpuTimestampResetSlot(VkCommandBuffer cmd, u32 slot);
-	// Called from VK_RenderScope::Set/SetFrameTarget right after
-	// vkCmdBeginRendering, and VK_RenderScope::End right before
-	// vkCmdEndRendering. TOP_OF_PIPE (begin) / ALL_COMMANDS (end) bound the scope's span on
-	// the timeline; they do not measure the phase's true GPU occupancy within
-	// it - a note repeated at the call sites, not just here, because it is the
-	// one caveat that makes these numbers "safe" rather than "precise".
-	void GpuTimestampBegin(VkCommandBuffer cmd, u32 slot, u32 phase_index);
-	void GpuTimestampEnd(VkCommandBuffer cmd, u32 slot, u32 phase_index);
-	// Host-side read, called from VK_FrameLoop::BeginFrame immediately after
-	// it waits out slot `slot`'s previous submit - the one point a completed
-	// query is guaranteed available. Never sets VK_QUERY_RESULT_WAIT_BIT:
-	// VK_NOT_READY and a zero availability word both mean "skip this phase
-	// this read", never "report zero".
-	void GpuTimestampReadSlot(u32 slot);
-
 	// ---- Occlusion queries ------------------------------------
 	// THREADING: every method below runs on the render thread only - the
 	// thread that drives VK_FrameLoop::BeginFrame/EndFrame (Begin()/End() in
@@ -1278,7 +1066,6 @@ public:
 	u32 occq_result_count = 0;
 	u32 occq_harvest_slot = R5_OCCQ_NONE; // slot occq_result belongs to
 	u64 occq_result_epoch = 0;
-	VK_OccqStats occq_stats;
 	// Per slot, the CURRENT use: which frame its reset was recorded in and
 	// whether that reset was the GPU command (no host reset support) rather
 	// than the host call. Moved into occq_harvest_info when
@@ -1294,13 +1081,13 @@ public:
 	// Resets the slot's whole range - on the host (vkResetQueryPool) when
 	// has_host_query_reset, else by recording vkCmdResetQueryPool - and zeroes
 	// the slot's current-use bookkeeping (used, submitted, harvested, cancel marks) and
-	// stamps its epoch. Called by BeginFrame next to GpuTimestampResetSlot:
+	// stamps its epoch. Called by BeginFrame:
 	// outside any render scope, unconditional (not gated on RenderDebug::Enabled()).
 	void OccqResetSlot(VkCommandBuffer cmd, u32 slot);
 
 	// vkCmdBeginQuery on the next free query of the current slot; returns its
 	// index (0..R5_OCCQ_PER_SLOT-1) or R5_OCCQ_NONE (no pool, no open frame, or
-	// the slot's queries are used up - counted in occq_stats.overflow).
+	// the slot's queries are used up).
 	u32 OccqBegin(VkCommandBuffer cmd);
 	// vkCmdEndQuery for an index OccqBegin returned. R5_OCCQ_NONE is a no-op.
 	void OccqEnd(VkCommandBuffer cmd, u32 idx);
@@ -1352,12 +1139,7 @@ public:
 	// device teardown).
 	void OccqClearBookkeeping();
 
-	// One "VK occq: ..." line for the window and zeroes the counters. Nothing
-	// is printed when the window saw no activity. to_main routes it like the
-	// stats window's other lines (MainAndDedicated vs DedicatedOnly).
-	void OccqLogWindow(bool to_main);
-
-	// vk_stats memory section: transient load-time staging buffers
+	// Transient load-time staging buffers
 	// (VK_TextureRegistry::Upload/UploadPayload in vkTexture.cpp,
 	// r5_create_static_buffer in vkBufferUtils.cpp) each
 	// vmaCreateBuffer+vmaDestroyBuffer within a single call on whichever loader
@@ -1631,15 +1413,11 @@ private:
 };
 
 // RAII over a xrCriticalSection (same recursive CRITICAL_SECTION semantics,
-// same scope) that feeds HWVK.queue_lock_stats under -dxdebug. Without
-// RenderDebug::Enabled() the constructor is a plain Enter(). With it: try-lock first; only
-// a failed try-lock is timed around the blocking Enter(), attributed to
-// `site` when the caller is the main thread, counted when it is not. The
-// release is always one Leave(), regardless of how the lock was obtained.
+// same scope): Enter() on construction, Leave() on destruction.
 class VK_QueueGuard
 {
 public:
-	VK_QueueGuard(xrCriticalSection& cs, EVkQueueSite site);
+	explicit VK_QueueGuard(xrCriticalSection& cs) : m_cs(cs) { cs.Enter(); }
 	~VK_QueueGuard() { m_cs.Leave(); }
 	VK_QueueGuard(const VK_QueueGuard&) = delete;
 	VK_QueueGuard& operator=(const VK_QueueGuard&) = delete;
@@ -1684,9 +1462,8 @@ void r5_creation_context_close();
 // VkLog(Validation, Info, DedicatedOnly, ...) - visible in the dedicated
 // log (*-r5-*.log), not the main log (a full
 // VUID census and repeated-message summaries are routine analysis
-// evidence, not failures). Called from the sentinel report every
-// heartbeat (full_census = FALSE) and unconditionally at shutdown
-// (full_census = TRUE). No-op silently if -dxvalidate never ran (all-zero
+// evidence, not failures). Called unconditionally at shutdown
+// (full_census = TRUE). No-op silently if -dxgi-dbg never ran (all-zero
 // counters still print - a run with a clean log is exactly what should
 // show 0).
 void r5_report_validation(BOOL full_census = FALSE);
@@ -1809,12 +1586,6 @@ public:
 	// slot is unsafe for an offscreen BeginFrame too. Checked first in BeginFrame,
 	// before the presentation-only m_recreate_pending gate.
 	BOOL m_ready = FALSE;
-	// Accumulated time blocked waiting for a frame slot's previous submit, and
-	// the frames it covers. Read and reset by the R5 heartbeat: it is the one
-	// number that separates "the GPU (or WDDM paging it) is the bottleneck"
-	// from "the CPU is", which no engine-side counter answers on R5.
-	float gpu_wait_ms = 0.f;
-	u32 gpu_wait_frames = 0;
 	// The four blocking / queue calls at the frame edges, in QPC ticks, for the
 	// LAST frame only (overwritten, never accumulated, so a reader that misses a
 	// frame cannot be handed a stale sum). The R5 phase census (r5.h:eR5Phase)
@@ -1850,7 +1621,6 @@ public:
 	//    counts such reads in m_pending_reads (-dxdebug visible).
 	//  - EndFrame opens+clears+closes a still-pending frame target so the image
 	//    is defined before PRESENT_SRC.
-	// -vkeagerframe (startup option) forces the eager open instead.
 	BOOL FrameOpenPending() const { return m_frame_open_pending; }
 	// Consumes the deferred clear when `view` is the frame's active view;
 	// writes the clear colour. FALSE (outputs untouched) when nothing is
@@ -1942,7 +1712,7 @@ public:
 	[[nodiscard]] BOOL RebuildSwapchainSync();
 	// waits this slot's previous submit, begins cmd and arms the frame
 	// target's DEFERRED open with (r,g,b) as its clear (see "Lazy frame-target
-	// open" above; -vkeagerframe opens immediately). offscreen_target ==
+	// open" above). offscreen_target ==
 	// VK_NULL_HANDLE (default) acquires a swapchain image and targets it; a
 	// registered view instead skips acquire entirely and targets that view -
 	// see m_offscreen_active above for what else that suppresses. Checked against m_ready first (see that flag's own
@@ -1992,7 +1762,7 @@ public:
 	// too. Idempotent.
 	void DestroySet0Pools();
 
-	// Monotonic since process start; read by the vk_stats window (vkDraw.cpp).
+	// Monotonic since process start.
 	u32 set0_allocs = 0;         // sets allocated by the fallback
 	u32 set0_pool_creates = 0;   // pools created (first per layout and slot, and every grow)
 	u32 set0_alloc_failures = 0; // allocations that failed past pool growth - draw dropped
@@ -2012,5 +1782,3 @@ extern VK_FrameLoop FrameLoopVK;
 // recorded between the two calls.
 void vk_compute_chain_begin();
 void vk_compute_chain_end();
-
-#include "vkDevTools.h"

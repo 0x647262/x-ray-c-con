@@ -506,10 +506,8 @@ public:
 	// reset) and by CRender::PrewarmPipelines' caller once the warm-up is done.
 	void SaveDiskCache();
 
-	//	Cache-line groups: the four counters below are bumped by whichever thread
-	//	takes a lookup (prewarm workers included), the build-time histogram
-	//	(build_main_stats) only by main-thread builds, so each group starts its own
-	//	64-byte line and a worker's increment never invalidates the main thread's line.
+	//	The counters below are bumped by whichever thread takes a lookup (prewarm
+	//	workers included).
 	alignas(64) std::atomic<u32> builds{0};
 	std::atomic<u32> hits{0};
 	std::atomic<u32> failures{0};
@@ -535,19 +533,6 @@ public:
 	//	r5.cpp, r5_stubs.cpp).
 	std::atomic<u32> misses{0};
 
-	//	-dxdebug build-time census ('VK pso builds:'), drained by the stats
-	//	window. One sample per GetGraphics/GetCompute call that misses AND
-	//	reaches the build (Build/BuildCompute), measured from the miss decision
-	//	to the build's return - so first-touch LoadDiskCache and the layout
-	//	creation of that miss are inside it, because the calling thread waits
-	//	for all of them. A miss that returns without building (no layout) is
-	//	not sampled. Main-thread builds (Device.main_thread_id) get a
-	//	histogram in us with over_a = above 2 ms, over_b = above 8 ms; every
-	//	other thread (prewarm workers, loaders) is only counted.
-	alignas(64) SLog2UsStats build_main_stats{2000, 8000};
-	//	Written by the non-main build threads: its own line, apart from the histogram above.
-	alignas(64) std::atomic<u32> build_other_count{0};
-
 	//	VkPipelineCreationFeedback telemetry (core 1.3; counted only on a 1.3+
 	//	device, graphics and compute creates alike): creates for which the
 	//	driver returned a valid feedback, how many of those the VkPipelineCache
@@ -557,12 +542,6 @@ public:
 	std::atomic<u32> feedback_valid{0};
 	std::atomic<u32> feedback_cache_hits{0};
 	std::atomic<u64> feedback_duration_ns{0};
-	//	t0_qpc == 0 means "not collecting" (-dxdebug was off at the miss).
-	//	A main-thread build above 8 ms also logs one 'VK pso spike:' line naming
-	//	the shaders (vs_name/ps_name, graphics only), capped per run: the
-	//	histogram above says a hitch happened, this says which pipeline it was.
-	void NoteBuildTime(u64 t0_qpc, LPCSTR vs_name = nullptr, LPCSTR ps_name = nullptr);
-
 	//	Layout dedupe telemetry: constant-table layout entries built vs distinct
 	//	descriptor signatures (VkDescriptorSetLayout + VkPipelineLayout pairs)
 	//	they collapsed to. tables >> sigs is the dedupe working: every table

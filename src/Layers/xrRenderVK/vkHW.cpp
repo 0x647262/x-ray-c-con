@@ -29,7 +29,7 @@
 #include "vkIndirectRing.h"
 #include "vkTexture.h"
 #include "vkLog.h"
-#include "vkDraw.h" // -dxdebug auto-enables periodic vk_stats before context record
+#include "vkDraw.h"
 #include "../xrRender/RenderDebug.h"
 #include "../xrRender/xrRender_console.h" // ps_r4_hdr10_on
 //	DXGI_FEATURE_PRESENT_ALLOW_TEARING's type declarations only - the
@@ -41,10 +41,8 @@
 
 VK_HW HWVK;
 
-//	Legacy mirror of RenderDebug::Enabled(), kept defined until the transitional
-//	-vkdebug bit is retired in xrCore; nothing in this layer reads it. Every
-//	periodic `* VK ...` census gates on RenderDebug::Enabled() (-dxdebug), a
-//	cached flag, so no frame-time code path scans the command line.
+//	Every periodic `* VK ...` census gates on RenderDebug::Enabled() (-dxdebug),
+//	a cached flag, so no frame-time code path scans the command line.
 //
 //	Deliberately NOT the gate on failures or correctness-degrading fallbacks:
 //	those stay unconditional in the main log via VkLog(...,
@@ -856,13 +854,7 @@ BOOL VK_HW::SelectPhysicalDevice()
 	// physical_device_props is available for the context record and before the
 	// first device line. Without -dxdebug (or under -nolog) the dedicated sink
 	// stays closed for the process, and there is no runtime console toggle.
-	// Debug capture is one contract: producer gate, dedicated sink and periodic
-	// vk_stats output start together. Under -nolog the sink stays closed and
-	// PreferDedicated falls back to Main. A runtime `vk_stats off` can still
-	// silence periodic output afterward.
-	if (RenderDebug::Enabled())
-		r5_vk_stats_set_enabled(TRUE);
-
+	// Under -nolog the sink stays closed and PreferDedicated falls back to Main.
 	if (RenderDebug::Enabled() && !Core.ParamsData.test(ECoreParams::nolog))
 	{
 		// The sink is normally opened earlier by x_ray.cpp, so "this call
@@ -1712,43 +1704,6 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 		m_upload_dead = false;
 	}
 
-	// GPU phase timestamps. Capability first - a device that reports
-	// timestampValidBits == 0 for the graphics family (rare on real desktop
-	// hardware, but not disallowed by the spec) has no usable timestamp
-	// query at all, and the whole feature has to disable itself cleanly
-	// rather than assert or hand out garbage deltas later.
-	{
-		u32 fam_count = 0;
-		vkGetPhysicalDeviceQueueFamilyProperties(physical_device, &fam_count, nullptr);
-		xr_vector<VkQueueFamilyProperties> fam_props(fam_count);
-		vkGetPhysicalDeviceQueueFamilyProperties(physical_device, &fam_count, fam_props.data());
-		queue_timestamp_valid_bits = (queue_family_graphics < fam_count)
-			? fam_props[queue_family_graphics].timestampValidBits : 0;
-	}
-	timestamp_period_ns = physical_device_props.limits.timestampPeriod;
-	has_gpu_timestamps = (queue_timestamp_valid_bits > 0) && (timestamp_period_ns > 0.f);
-	if (has_gpu_timestamps)
-	{
-		VkQueryPoolCreateInfo qpci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-		qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
-		qpci.queryCount = R5_FRAMES_IN_FLIGHT * k_gpu_queries_per_slot;
-		if (VK_SUCCESS != vkCreateQueryPool(device, &qpci, nullptr, &gpu_query_pool))
-		{
-			VkLog(ELogCategory::Device, ELogSeverity::Warning, EVkLogVisibility::DedicatedOnly,
-				"VK: GPU timestamp query pool creation failed - PERF-04 phase timing disabled");
-			has_gpu_timestamps = FALSE;
-			gpu_query_pool = VK_NULL_HANDLE;
-		}
-		else
-			VkLog(ELogCategory::Device, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-			    "VK: GPU phase timestamps enabled, %u valid bits, %.3f ns/tick",
-			    queue_timestamp_valid_bits, timestamp_period_ns);
-	}
-	else
-		VkLog(ELogCategory::Device, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-		    "VK: GPU timestamps unsupported (validBits %u, period %.3f) - PERF-04 phase timing disabled",
-		    queue_timestamp_valid_bits, timestamp_period_ns);
-
 	//	Occlusion query pool. Non-precise occlusion queries (control
 	//	flags 0 at vkCmdBeginQuery, the default) need no device feature -
 	//	occlusionQueryPrecise is only for VK_QUERY_CONTROL_PRECISE_BIT, set only
@@ -2009,7 +1964,7 @@ void VK_HW::SubmitClosedUploadBatches()
 	//	The only place batches reach the queue. Popped and submitted under
 	//	queue_guard, so even if a later batch's thread gets here first, it
 	//	drains the earlier ones first: submit order == value order.
-	VK_QueueGuard queue_lock(queue_guard, EVkQueueSite::Upload);
+	VK_QueueGuard queue_lock(queue_guard);
 	for (;;)
 	{
 		ClosedUploadBatch b;
@@ -2190,7 +2145,7 @@ BOOL VK_HW::WaitUploadCmd(u64 value)
 	// the graphics queue and prove it idle. This may block presentation, but
 	// only after the normal timeline wait itself failed; correctness wins.
 	{
-		VK_QueueGuard guard(queue_guard, EVkQueueSite::Other);
+		VK_QueueGuard guard(queue_guard);
 		const VkResult idle = vkQueueWaitIdle(queue_graphics);
 		if (VK_SUCCESS == idle)
 		{
@@ -3971,34 +3926,6 @@ VK_HW::ResetMemorySnapshot VK_HW::SnapshotResetMemory() const
 
 u32 VK_HW::HeapPressureSkip()
 {
-	//	DIAGNOSTIC BYPASS, default off (gate active). Settles one question
-	//	empirically: this gate assumes "R5 cannot page" (vkSH_Texture.cpp), but
-	//	VK_EXT_pageable_device_local_memory is now enabled, so an implementation MAY
-	//	page instead of returning VK_ERROR_OUT_OF_DEVICE_MEMORY when device-local
-	//	looks full (MAY, not must, and never for host-local allocations). The spec
-	//	cannot say what this driver does; only a run with the gate off can.
-	//	Read the outcome from the sentinels this file keeps: hard_failures /
-	//	hard_failure_first and the once-only "refused both placements" error
-	//	(vkTexture.cpp). Zero hard failures with full-resolution textures means the
-	//	driver paged and the gate is obsolete on such devices; any hard failure or a
-	//	1x1 stand-in means the premise holds and the gate stays.
-	//	NOT a shipping option: on a driver that does not page it trades blur for
-	//	missing textures, which is strictly worse. Not persisted; logged once when
-	//	armed.
-	if (!r__vk_pressure_skip)
-	{
-		//	Atomic, not a plain static bool: this runs on the
-		//	textures_load_tasks worker threads.
-		static std::atomic<bool> s_bypass_reported{false};
-		if (!s_bypass_reported.exchange(true, std::memory_order_relaxed))
-			VkLog(ELogCategory::Memory, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
-			    "VK textures: HeapPressureSkip BYPASSED by r__vk_pressure_skip=0 - "
-			    "load-time mip degradation disabled, relying on driver paging "
-			    "(pageableDeviceLocal=%d). Watch hard_failures and the 1x1 stand-in path.",
-			    int(ext_pageable_device_local_memory));
-		return 0;
-	}
-
 	u64 target = 0, usage = 0, raw_budget = 0, physical_target = 0;
 	u64 heap_size = 0, staging_current = 0, staging_peak = 0;
 	float budget_fraction = 0.0f;
@@ -4153,7 +4080,7 @@ u32 VK_HW::HeapPressureSkip()
 void VK_HW::LogMemoryTypes()
 {
 	//	One dump per level at most; the budget lives in the shared table
-	//	(vkDraw.h) and resets at level load, so a second-level failure still
+	//	(vkLog.h) and resets at level load, so a second-level failure still
 	//	reports rather than staying silent for the rest of the process.
 	if (!r5_report_once("VK memory types"))
 		return;
@@ -4365,12 +4292,6 @@ void VK_HW::DestroyDevice()
 	//	open upload batch instead of flushing it - see the policy note there.
 	DestroyStagingRing();
 	DestroyAllStaticBuffers();
-	if (gpu_query_pool)
-	{
-		GpuIdleInvalidate(); // the pool's timestamps die with it: no gap may pair across the rebuild
-		vkDestroyQueryPool(device, gpu_query_pool, nullptr);
-		gpu_query_pool = VK_NULL_HANDLE;
-	}
 	if (upload_timeline)
 	{
 		vkDestroySemaphore(device, upload_timeline, nullptr);
@@ -4450,232 +4371,6 @@ void VK_HW::DestroyDevice()
 }
 
 //--------------------------------------------------------------------------------------------------------------
-// GPU phase timestamps. See vkHW.h for the slot/phase layout and
-// vkRenderTarget.cpp (VK_RenderScope::Set/SetFrameTarget/End) for the call
-// sites - this is the pool lifecycle plus the write/read primitives, kept
-// here because VK_HW already owns every other device-lifetime resource.
-
-void VK_HW::GpuTimestampResetSlot(VkCommandBuffer cmd, u32 slot)
-{
-	//	Latched once per slot use: every other method gates on this slot flag,
-	//	never on RenderDebug::Enabled() directly, so a mid-frame change cannot write
-	//	queries this slot never reset or read ones it never recorded. When
-	//	inactive the bookkeeping is zeroed so ReadSlot has nothing to wait for.
-	const bool active = RenderDebug::Enabled() && has_gpu_timestamps;
-	//	Use number and epoch for the GPU idle gap pairing (vkHW.h), stamped for
-	//	inactive uses too so a latch-off stretch reads as a hole, not a pair.
-	gpu_ts_seq[slot] = ++gpu_ts_seq_next;
-	gpu_ts_epoch[slot] = gpu_idle_epoch;
-	gpu_ts_slot_active[slot] = active;
-	gpu_begin_written[slot] = 0;
-	gpu_complete[slot] = 0;
-	gpu_frame_begin_written[slot] = false;
-	gpu_frame_complete[slot] = false;
-	if (!active)
-		return;
-	//	BeginFrame has already waited out this slot's previous submit and read its
-	//	results, so a host reset cannot race the GPU or lose an unread result.
-	if (has_host_query_reset)
-		vkResetQueryPool(device, gpu_query_pool, slot * k_gpu_queries_per_slot, k_gpu_queries_per_slot);
-	else
-		vkCmdResetQueryPool(cmd, gpu_query_pool, slot * k_gpu_queries_per_slot, k_gpu_queries_per_slot);
-}
-
-void VK_HW::GpuTimestampFrameBegin(VkCommandBuffer cmd, u32 slot)
-{
-	if (!gpu_ts_slot_active[slot] || gpu_frame_begin_written[slot])
-		return;
-	//	TOP_OF_PIPE: the earliest point the GPU can stamp, recorded as the
-	//	first command after the slot's reset so the span covers everything
-	//	this frame's buffer contains.
-	vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, gpu_query_pool,
-	                     slot * k_gpu_queries_per_slot + k_gpu_frame_phase * 2);
-	gpu_frame_begin_written[slot] = true;
-}
-
-void VK_HW::GpuTimestampFrameEnd(VkCommandBuffer cmd, u32 slot)
-{
-	//	Paired strictly with a begin this frame: without it the end query
-	//	would sit unreset-but-written next time this slot came round.
-	if (!gpu_ts_slot_active[slot] || !gpu_frame_begin_written[slot] || gpu_frame_complete[slot])
-		return;
-	//	ALL_COMMANDS: stamps only once all previously submitted work in this
-	//	buffer has completed, so end-minus-begin is the frame's GPU execution
-	//	time rather than a submission-order artefact. (BOTTOM_OF_PIPE is
-	//	deprecated by synchronization2 for exactly this use; ALL_COMMANDS is
-	//	the replacement the spec names.)
-	vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, gpu_query_pool,
-	                     slot * k_gpu_queries_per_slot + k_gpu_frame_phase * 2 + 1);
-	gpu_frame_complete[slot] = true;
-}
-
-void VK_HW::GpuTimestampBegin(VkCommandBuffer cmd, u32 slot, u32 phase_index)
-{
-	if (!gpu_ts_slot_active[slot] || phase_index >= k_max_gpu_phases)
-		return;
-	const u32 bit = 1u << phase_index;
-	//	Bounding, not measuring (vkHW.h): the first open of a phase this
-	//	slot's use wins the begin query. A second open of the same named pass
-	//	later in the same frame leaves this bit set and is silently
-	//	unmeasured rather than rewriting an unreset query, which validation
-	//	rejects outright.
-	if (gpu_begin_written[slot] & bit)
-		return;
-	const u32 q = slot * k_gpu_queries_per_slot + phase_index * 2;
-	vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, gpu_query_pool, q);
-	gpu_begin_written[slot] |= bit;
-}
-
-void VK_HW::GpuTimestampEnd(VkCommandBuffer cmd, u32 slot, u32 phase_index)
-{
-	if (!gpu_ts_slot_active[slot] || phase_index >= k_max_gpu_phases)
-		return;
-	const u32 bit = 1u << phase_index;
-	//	Only the close that matches this slot's one recorded begin writes the
-	//	end query - no begin bit means the table never wrote one this frame
-	//	(name was null or the row index was >= k_max_gpu_phases - the CPU
-	//	pass table, VK_RenderScope::k_pass_table_size = 128, is larger than
-	//	the 32 GPU query rows), and an already-
-	//	complete bit means a later same-named open already got skipped above.
-	if (!(gpu_begin_written[slot] & bit) || (gpu_complete[slot] & bit))
-		return;
-	const u32 q = slot * k_gpu_queries_per_slot + phase_index * 2 + 1;
-	vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, gpu_query_pool, q);
-	gpu_complete[slot] |= bit;
-}
-
-void VK_HW::GpuTimestampReadSlot(u32 slot)
-{
-	//	Either the per-phase rows or the whole-frame pair can be worth reading
-	//	independently, so this no longer early-outs on gpu_complete alone.
-	if (!gpu_ts_slot_active[slot] || (0 == gpu_complete[slot] && !gpu_frame_complete[slot]))
-		return;
-
-	const u64 vbits_mask = (queue_timestamp_valid_bits >= 64)
-		? ~0ull : ((1ull << queue_timestamp_valid_bits) - 1);
-
-	//	ONE vkGetQueryPoolResults call for the whole slot, over the smallest
-	//	contiguous query range covering every pair this frame actually wrote
-	//	(up to 33 pairs - 32 phases plus the whole-frame pair - in one call
-	//	instead of one per pair). Layout per query: value, availability - WITH_AVAILABILITY
-	//	doubles the stride to 16 bytes. No WAIT_BIT: a CPU read must never
-	//	block for query results, so VK_NOT_READY and a zero availability word
-	//	both mean "skip this pair this read", never "report zero". Queries in
-	//	the range this frame did not write (reset, never written) simply read
-	//	back unavailable.
-	u32 first_q = k_gpu_queries_per_slot, last_q = 0;
-	for (u32 phase = 0; phase < k_max_gpu_phases; ++phase)
-		if (gpu_complete[slot] & (1u << phase))
-		{
-			first_q = _min(first_q, phase * 2);
-			last_q = _max(last_q, phase * 2 + 1);
-		}
-	if (gpu_frame_complete[slot])
-	{
-		first_q = _min(first_q, k_gpu_frame_phase * 2);
-		last_q = _max(last_q, k_gpu_frame_phase * 2 + 1);
-	}
-	if (first_q > last_q)
-		return; // defensive: the early-out above already guarantees one written pair
-
-	u64 data[k_gpu_queries_per_slot * 2] = {};
-	const VkResult res = vkGetQueryPoolResults(
-		device, gpu_query_pool, slot * k_gpu_queries_per_slot + first_q, last_q - first_q + 1,
-		sizeof(data), data, sizeof(u64) * 2,
-		VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
-	if (VK_SUCCESS != res && VK_NOT_READY != res)
-		return;
-	//	value/availability words of query index q (slot-relative) in `data`.
-	auto value_of = [&](u32 q) { return data[(q - first_q) * 2]; };
-	auto avail_of = [&](u32 q) { return data[(q - first_q) * 2 + 1]; };
-
-	for (u32 phase = 0; phase < k_max_gpu_phases; ++phase)
-	{
-		if (!(gpu_complete[slot] & (1u << phase)))
-			continue;
-
-		const u32 qb = phase * 2, qe = phase * 2 + 1;
-		if (0 == avail_of(qb) || 0 == avail_of(qe))
-			continue;
-
-		const u64 begin_ts = value_of(qb) & vbits_mask;
-		const u64 end_ts = value_of(qe) & vbits_mask;
-		//	Masked-domain subtraction: correct even across a valid-bits wrap,
-		//	as long as the true elapsed time is under one full wrap period,
-		//	which the sanity ceiling below double-checks rather than assumes.
-		const u64 delta = (end_ts - begin_ts) & vbits_mask;
-		const double ms = double(delta) * double(timestamp_period_ns) / 1e6;
-		//	Sanity ceiling: a bogus or mis-wrapped delta reads as a huge span,
-		//	not a small one, so one bound catches every garbage case without
-		//	reasoning through the wrap arithmetic's edge cases.
-		if (ms > 1000.0)
-			continue;
-
-		RenderScopeVK.NoteGpuPhaseTime(phase, ms);
-	}
-
-	//	Whole-frame span. Same no-WAIT_BIT, availability-checked, masked and
-	//	sanity-ceilinged treatment as the per-phase rows above - an unavailable
-	//	or implausible pair contributes nothing rather than a false zero.
-	if (gpu_frame_complete[slot])
-	{
-		const u32 qb = k_gpu_frame_phase * 2, qe = k_gpu_frame_phase * 2 + 1;
-		const bool frame_available = 0 != avail_of(qb) && 0 != avail_of(qe);
-		if (frame_available)
-		{
-			const u64 delta = ((value_of(qe) & vbits_mask) - (value_of(qb) & vbits_mask)) & vbits_mask;
-			const double ms = double(delta) * double(timestamp_period_ns) / 1e6;
-			if (ms <= 1000.0)
-			{
-				frame_gpu_ms_total += ms;
-				++frame_gpu_samples;
-			}
-		}
-		GpuIdleNote(slot, frame_available,
-		            frame_available ? (value_of(qb) & vbits_mask) : 0,
-		            frame_available ? (value_of(qe) & vbits_mask) : 0, vbits_mask);
-	}
-}
-
-void VK_HW::GpuIdleNote(u32 slot, bool available, u64 begin_ts, u64 end_ts, u64 valid_mask)
-{
-	const u32 seq = gpu_ts_seq[slot];
-	if (seq == gpu_idle_last_seq)
-		return; // BeginFrame retry read this slot use a second time: already accounted
-
-	const bool paired = gpu_idle_last_end_valid && gpu_idle_last_seq + 1 == seq &&
-	                    gpu_idle_last_epoch == gpu_ts_epoch[slot];
-	const u64 prev_end = gpu_idle_last_end_ts;
-	gpu_idle_last_seq = seq;
-	gpu_idle_last_epoch = gpu_ts_epoch[slot];
-	gpu_idle_last_end_ts = end_ts;
-	gpu_idle_last_end_valid = available;
-
-	//	Not counted: first frame, previous frame not read (or other epoch), or
-	//	this frame's pair unavailable.
-	if (!available || !paired)
-	{
-		gpu_idle_skipped.fetch_add(1, std::memory_order_relaxed);
-		return;
-	}
-
-	//	Masked-domain difference. A begin stamped before the previous end
-	//	(TOP_OF_PIPE may overtake the previous buffer's ALL_COMMANDS stamp when
-	//	the queue never drained: no idle at all) lands in the upper half of the
-	//	domain, i.e. negative: clamped to 0.
-	u64 d = (begin_ts - prev_end) & valid_mask;
-	if (d >= (valid_mask >> 1) + 1)
-		d = 0;
-	const double us = double(d) * double(timestamp_period_ns) / 1e3;
-	if (us > 2000000.0) // above 2000 ms: level load / device event, not an idle GPU
-	{
-		gpu_idle_skipped.fetch_add(1, std::memory_order_relaxed);
-		return;
-	}
-	gpu_idle_stats.RecordUs(u64(us));
-}
-
-//--------------------------------------------------------------------------------------------------------------
 // Occlusion queries. Pool lifecycle is in CreateDevice/DestroyDevice;
 // the layout, threading and result-validity rules are documented once, at the
 // declarations in vkHW.h. The Begin/End/Cancel primitives are called by the
@@ -4741,19 +4436,13 @@ u32 VK_HW::OccqBegin(VkCommandBuffer cmd)
 	const u32 slot = FrameLoopVK.frame_index;
 	const u32 idx = occq_used[slot];
 	if (idx >= R5_OCCQ_PER_SLOT)
-	{
-		if (RenderDebug::Enabled())
-			++occq_stats.overflow;
 		return R5_OCCQ_NONE;
-	}
 	//	Re-read per query so the cvar toggles live; clamped to 0 when the device
 	//	lacks occlusionQueryPrecise (setting the bit then is a VUID violation).
 	const VkQueryControlFlags control =
 		(r__vk_light_occq_precise && has_occlusion_query_precise) ? VK_QUERY_CONTROL_PRECISE_BIT : 0;
 	vkCmdBeginQuery(cmd, occq_pool, slot * R5_OCCQ_PER_SLOT + idx, control);
 	occq_used[slot] = idx + 1;
-	if (RenderDebug::Enabled())
-		++occq_stats.issued;
 	return idx;
 }
 
@@ -4820,7 +4509,7 @@ void VK_HW::OccqCollectSlot(u32 slot)
 
 	const u32 used = occq_used[slot];
 	//	The READ use's reset provenance, before OccqResetSlot (later in BeginFrame)
-	//	overwrites it for the new use. For the -vkdebug flip report only.
+	//	overwrites it for the new use. For the occlusion flip report only.
 	occq_harvest_info = VK_OccqHarvestInfo{};
 	occq_harvest_info.reset_frame = occq_reset_frame[slot];
 	occq_harvest_info.reset_cmd = occq_reset_cmd[slot];
@@ -4848,36 +4537,19 @@ void VK_HW::OccqCollectSlot(u32 slot)
 	occq_harvest_info.read = true;
 	occq_harvest_info.vk_result = s32(res);
 
-	u32 hidden = 0, visible = 0, invalid = 0;
 	for (u32 i = 0; i < used; ++i)
 	{
 		EOccqResult r;
 		if (!usable || (occq_invalid[slot][i >> 6] & (1ull << (i & 63))) || 0 == data[i * 2 + 1])
-		{
 			r = EOccqResult::Invalid;
-			++invalid;
-		}
 		else if (0 != data[i * 2])
-		{
 			r = EOccqResult::Visible;
-			++visible;
-		}
 		else
-		{
 			r = EOccqResult::Hidden;
-			++hidden;
-		}
 		occq_result[i] = r;
 		occq_raw_samples[i] = data[i * 2];
 	}
 	occq_result_count = used;
-	if (RenderDebug::Enabled())
-	{
-		occq_stats.harvested += used;
-		occq_stats.hidden += hidden;
-		occq_stats.visible += visible;
-		occq_stats.invalid += invalid;
-	}
 }
 
 u32 VK_HW::OccqHarvest(u32 slot, EOccqResult* out, u32 n_max) const
@@ -4900,46 +4572,6 @@ u32 VK_HW::OccqRawSamples(u32 slot, u64* out, u32 n_max) const
 	for (u32 i = 0; i < n; ++i)
 		out[i] = occq_raw_samples[i];
 	return n;
-}
-
-void VK_HW::OccqLogWindow(bool to_main)
-{
-	const VK_OccqStats s = occq_stats;
-	occq_stats = VK_OccqStats{};
-	if (0 == s.issued && 0 == s.harvested && 0 == s.overflow)
-		return;
-	VkLog(ELogCategory::Stats, ELogSeverity::Info,
-	      to_main ? EVkLogVisibility::MainAndDedicated : EVkLogVisibility::DedicatedOnly,
-	      "VK occq: issued %u harvested %u hidden %u visible %u invalid %u overflow %u",
-	      s.issued, s.harvested, s.hidden, s.visible, s.invalid, s.overflow);
-}
-
-VK_QueueGuard::VK_QueueGuard(xrCriticalSection& cs, EVkQueueSite site) : m_cs(cs)
-{
-	if (!RenderDebug::Enabled())
-	{
-		cs.Enter();
-		return;
-	}
-	VK_QueueLockStats& st = HWVK.queue_lock_stats;
-	const bool is_main = GetCurrentThreadId() == Device.main_thread_id.load(std::memory_order_relaxed);
-	if (is_main)
-		st.main_acquisitions.fetch_add(1, std::memory_order_relaxed);
-	if (cs.TryEnter())
-		return;
-	//	Contended: the blocking acquire is what the caller pays.
-	const u64 t0 = CPU::QPC();
-	cs.Enter();
-	const u64 ticks = CPU::QPC() - t0;
-	if (is_main)
-	{
-		const u64 freq = CPU::qpc_freq ? CPU::qpc_freq : 1;
-		st.main_contended.fetch_add(1, std::memory_order_relaxed);
-		st.main_wait.Record(ticks);
-		st.site_wait_us[u32(site)].fetch_add(ticks * 1000000ull / freq, std::memory_order_relaxed);
-	}
-	else
-		st.other_contended.fetch_add(1, std::memory_order_relaxed);
 }
 
 //--------------------------------------------------------------------------------------------------------------
@@ -5402,21 +5034,16 @@ BOOL VK_FrameLoop::BeginFrame(float r, float g, float b, VkImageView offscreen_t
 
 	if (frame_timing)
 	{
-		gpu_wait_ms += wait_timer.GetElapsed_ms_f();
-		++gpu_wait_frames;
-		//	Same span, second consumer: the per-frame edge census. Ticks rather than
-		//	ms so the conversion happens once per report instead of once per frame.
+		//	Ticks rather than ms so the conversion happens once per report instead
+		//	of once per frame.
 		edge_wait = wait_timer.GetElapsed_ticks();
 	}
 	else
 		edge_wait = 0;
 
-	//	This slot's previous submit (if any) is now known complete -
-	//	the one point a query written two frames of this slot's use ago is
-	//	guaranteed available. Read before ResetSlot below clears the
-	//	bookkeeping that says which queries are worth reading.
-	HWVK.GpuTimestampReadSlot(frame_index);
-	//	Same proof, occlusion queries: read this slot's previous use into the
+	//	This slot's previous submit (if any) is now known complete - the one
+	//	point a query written two frames of this slot's use ago is guaranteed
+	//	available. Occlusion queries: read this slot's previous use into the
 	//	result cache now, while its pool range is still intact. The reset for
 	//	the NEW use is a GPU command recorded further down and executed only
 	//	after this frame's submit, so the host read here always precedes it;
@@ -5501,20 +5128,13 @@ BOOL VK_FrameLoop::BeginFrame(float r, float g, float b, VkImageView offscreen_t
 	// records - a query must be reset before it is written again, and this is
 	// the one point every query this slot could have written last time it was
 	// used is guaranteed both complete (waited above) and already read
-	// (GpuTimestampReadSlot above).
-	HWVK.GpuTimestampResetSlot(f.cmd, frame_index);
-	//	Occlusion range reset: also outside any render scope, also unconditional.
+	// (OccqCollectSlot above).
+	//	Occlusion range reset: outside any render scope, unconditional.
 	HWVK.OccqResetSlot(f.cmd, frame_index);
 	//	-gpu_breadcrumbs only: rewind this slot's marker ring (its previous
 	//	submit completed above) and stamp the frame start.
 	HWVK.BreadcrumbResetSlot(frame_index);
 	HWVK.Breadcrumb(f.cmd, "frame begin");
-
-	//	Immediately after the reset, so the whole-frame span brackets every command
-	//	this buffer will carry. Unconditional, so it is a true frame total rather
-	//	than a lower bound. SCOPE: recorded GPU work for this command buffer only,
-	//	not display latency; see the k_gpu_queries_per_slot comment in vkHW.h.
-	HWVK.GpuTimestampFrameBegin(f.cmd, frame_index);
 
 	// Video textures decoded during the previous frame get copied in here,
 	// before any scope opens: a buffer-to-image copy inside a rendering scope
@@ -5549,15 +5169,12 @@ BOOL VK_FrameLoop::BeginFrame(float r, float g, float b, VkImageView offscreen_t
 	//	already used for a G-buffer target applies to it too, and no manual
 	//	barrier belongs here.
 	//	The clear travels with the pending state (a deferred frame-target
-	//	open takes it as its load op); -vkeagerframe opens right now instead.
-	static const bool s_eager_frame_open = Core.ParamsData.test(ECoreParams::vkeagerframe);
+	//	open takes it as its load op).
 	m_pending_clear[0] = r;
 	m_pending_clear[1] = g;
 	m_pending_clear[2] = b;
 	m_discard_next_open = FALSE;
 	m_frame_open_pending = TRUE;
-	if (s_eager_frame_open)
-		OpenPendingFrameScope();
 	return TRUE;
 }
 
@@ -5628,15 +5245,6 @@ BOOL VK_FrameLoop::EndFrame()
 		                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
 		                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0);
 	}
-
-	//	Last recorded command before the buffer closes, so the whole-frame
-	//	span covers every command submitted this frame. ALL_COMMANDS means
-	//	it stamps only once all of that work has actually completed on the
-	//	GPU, so the delta is real GPU completion time rather than a submit
-	//	timestamp. It still measures only what this buffer recorded - see
-	//	GpuTimestampFrameBegin above for what the span excludes and for the
-	//	one comparison against frame period it does support.
-	HWVK.GpuTimestampFrameEnd(f.cmd, frame_index);
 
 	// Host-visibility flush for whatever this frame wrote into the constant
 	// ring - a CPU-side cache op, so any point before the submit below is
@@ -5748,7 +5356,7 @@ BOOL VK_FrameLoop::EndFrame()
 		//	Submit and present are queue operations, and loader threads are
 		//	uploading through the same queue while the loading screen draws.
 		//	Scoped so the lock is released before the frame bookkeeping below.
-		VK_QueueGuard queue_guard(HWVK.queue_guard, EVkQueueSite::Submit);
+		VK_QueueGuard queue_guard(HWVK.queue_guard);
 
 		//	Frame end: every upload batch that can hold a copy a draw recorded
 		//	into this frame reads is on the queue BEFORE the frame's own submit.
@@ -5806,8 +5414,7 @@ BOOL VK_FrameLoop::EndFrame()
 	//	frame's GPU work is real and complete on schedule regardless of what
 	//	presentation does with it. This function's return means "submitted",
 	//	not "presented" - its one real caller (r5_stubs.cpp's End()) reads it
-	//	as exactly that for the vk_stats heartbeat ("nothing on screen" vs
-	//	"nothing submitted") - so none of these branches may return FALSE;
+	//	as exactly that ("nothing on screen" vs "nothing submitted") - so none of these branches may return FALSE;
 	//	they all fall through to the same slot/timeline advance every
 	//	successful submit gets.
 	if (!m_offscreen_active)

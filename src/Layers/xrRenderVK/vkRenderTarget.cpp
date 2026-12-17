@@ -33,10 +33,9 @@ VK_RenderTargets RenderTargetsVK;
 VK_RenderScope RenderScopeVK;
 
 //	See this function's declaration in vkRenderTarget.h for why it exists.
-//	Static literal table, same shape as the interned
-//	PassCost table it feeds: fixed strings so each slot's PassCost row is
-//	stable across frames (a name built fresh every call would hash to a new
-//	bucket and claim a new row every frame, saturating the table in seconds).
+//	Static literal table: fixed strings, because pass names must outlive the
+//	scope (breadcrumbs keep the pointer) and a name built fresh every call
+//	would not.
 LPCSTR VK_SpotSmapSlotName(u32 slot0based)
 {
 	static const LPCSTR names[8] = {
@@ -2037,24 +2036,7 @@ void VK_RenderScope::End(VkCommandBuffer cmd)
 	if (!m_open)
 		return;
 
-	//	GpuTimestampEnd writes at ALL_COMMANDS (it waits for every earlier
-	//	command, not just the pass's own), so the span it closes bounds the pass
-	//	on the timeline without measuring its true GPU occupancy (see
-	//	VK_HW::GpuTimestampEnd). Written inside the scope, mirroring
-	//	GpuTimestampBegin at Set/SetFrameTarget's open below.
-	//
-	//	The row was interned ONCE, at this scope's open (BeginPassRow below),
-	//	so the GPU begin, this GPU end and the CPU accounting after
-	//	vkCmdEndRendering cannot disagree about which row the scope belongs
-	//	to - and neither of the two closing uses costs a lookup. Rows at or
-	//	past k_max_gpu_phases have no query pair reserved; GpuTimestampEnd
-	//	rejects those indices itself, which is exactly the first-32 contract
-	//	documented on NoteGpuPhaseTime.
-	PassCost* const row = m_pass_row_at_open;
-	if (row)
-		HWVK.GpuTimestampEnd(cmd, FrameLoopVK.frame_index, u32(row - m_pass_costs));
-
-	//	The debug label region BeginPassRow opened for this scope, closed
+	//	The debug label region BeginPassLabel opened for this scope, closed
 	//	inside the same rendering scope that carries it. Driven off
 	//	m_label_open and NEVER off the availability gate: m_label_open can
 	//	only be TRUE if HWVK.LabelBegin opened one, and an unbalanced region
@@ -2070,171 +2052,25 @@ void VK_RenderScope::End(VkCommandBuffer cmd)
 	m_open = FALSE;
 	++m_generation;
 
-	//	Coarse per-pass ring-bytes/CPU-time accounting. The row exists only
-	//	under -dxdebug (BeginPassRow) - and not when the table is saturated -
-	//	so an ordinary run reads no clock here at all.
-	if (row)
-	{
-		//	Saturating: OnFrameBegin resets the ring cursor to 0 every frame, so a
-		//	scope spanning a frame boundary would otherwise underflow the u64 delta.
-		const u64 ring_now = u64(ConstantRingVK.cursor);
-		const u64 ring_bytes = (ring_now >= m_ring_at_open) ? (ring_now - m_ring_at_open) : 0;
-		const u64 cpu_ticks = CPU::QPC() - m_qpc_at_open;
-		//	PassAttribution: DrawStatsVK.draws/draw_verts/draw_polys are
-		//	monotonic and never reset per frame (unlike ConstantRingVK.cursor
-		//	above) - a plain subtract is correct with no saturating check,
-		//	same as cpu_ticks just above.
-		const u32 draws = DrawStatsVK.draws - m_draws_at_open;
-		const u64 verts = DrawStatsVK.draw_verts - m_verts_at_open;
-		const u64 polys = DrawStatsVK.draw_polys - m_polys_at_open;
-		NotePassCost(row, ring_bytes, cpu_ticks, m_ring_at_open, draws, verts, polys);
-	}
 	m_pass_name = nullptr;
-	//	Close path: the cached row dies with the scope. Every other way out of
-	//	an open scope (Invalidate, a Set that binds nothing) clears it too, so
-	//	a scope that opens without a name can never inherit this one's row.
-	m_pass_row_at_open = nullptr;
 }
 
-VK_RenderScope::PassCost* VK_RenderScope::FindOrCreatePassCost(LPCSTR name)
-{
-	//	One hash of the name, then a linear probe over the fixed bucket table.
-	//	Cost is O(name length + probes), independent of k_pass_table_size: the
-	//	old linear xr_strcmp scan is gone, which is what let the CPU table grow
-	//	from 32 to 128 rows without widening the 327,984-scope-opens/second
-	//	path the plan's invariant 9 protects. No allocation, no lock, no
-	//	rehash - render-thread-only, same as every other member here.
-	const u32 hash = PassNameHash(name);
-	u32 slot = hash & (k_pass_bucket_count - 1);
-	//	Bounded by the bucket count purely as a belt-and-braces stop: the
-	//	0.5 load factor asserted in the header guarantees a free bucket, so
-	//	the loop always exits through one of the two returns below.
-	for (u32 probe = 0; probe < k_pass_bucket_count; ++probe)
-	{
-		PassBucket& b = m_pass_buckets[slot];
-		if (k_pass_row_none == b.row)
-		{
-			//	First sight of this name: claim the next row, first-come
-			//	first-served, exactly as the linear table did - so row 0..31
-			//	still go to the first 32 names the run opens, and those are
-			//	the rows that carry GPU timings.
-			if (m_pass_rows_used >= k_pass_table_size)
-			{
-				//	vk_stats PassCost baselines: the one thing NOT silent -
-				//	a monotonic saturation counter vk_stats baselines and
-				//	windows, so a full table shows up as pass_row_drops
-				//	instead of a quietly missing pass.
-				++m_pass_row_saturations;
-				return nullptr;
-			}
-			const u32 row = m_pass_rows_used++;
-			m_pass_costs[row].name = name;
-			b.hash = hash;
-			b.row = row;
-			return &m_pass_costs[row];
-		}
-		//	Hash first: a non-matching bucket costs a u32 compare, never an
-		//	xr_strcmp. On a hash match the strings must still be compared -
-		//	two different pass names sharing a hash would otherwise merge
-		//	their rows. The pointer test in front of it is the common case
-		//	(every call site passes a string literal or a VK_SpotSmapSlotName
-		//	static), not a substitute for it.
-		if (b.hash == hash)
-		{
-			PassCost& e = m_pass_costs[b.row];
-			if (e.name == name || 0 == xr_strcmp(e.name, name))
-				return &e;
-		}
-		slot = (slot + 1) & (k_pass_bucket_count - 1);
-	}
-	//	Unreachable while the load factor holds; counted rather than asserted
-	//	so a future constant change degrades into a visible drop, not a hang.
-	++m_pass_row_saturations;
-	return nullptr;
-}
-
-void VK_RenderScope::NotePassCost(PassCost* e, u64 ring_bytes, u64 cpu_ticks, u64 entry_cursor, u32 draws, u64 verts, u64 polys)
-{
-	//	Takes the row, not the name: End() already has the row this scope was
-	//	interned to at open, so there is nothing left to look up here.
-	if (!e)
-		return;
-	e->ring_bytes += ring_bytes;
-	e->cpu_ticks += cpu_ticks;
-	++e->opens;
-	e->entry_cursor_last = entry_cursor;
-	if (entry_cursor > e->entry_cursor_max)
-		e->entry_cursor_max = entry_cursor;
-	e->draws += draws;
-	e->verts += verts;
-	e->polys += polys;
-}
-
-void VK_RenderScope::BeginPassRow(VkCommandBuffer cmd)
+void VK_RenderScope::BeginPassLabel(VkCommandBuffer cmd)
 {
 	//	The scope's name: an explicit SetPassName override, else whoever
-	//	armed the clear. Interned
-	//	ONCE here - the GPU end and the CPU accounting in End() both read the
-	//	cached row instead of repeating this.
+	//	armed the clear.
 	LPCSTR name = PassName();
 	//	Draw-time validation attribution: the layer reports the active label
 	//	region with every message recorded inside it, so a complaint about a
-	//	draw names this pass. The label string is the pass name itself, so it
-	//	joins the per-pass cost table and every census line keyed on the same
-	//	name. Both entry points are required before opening one - closing is
-	//	not optional, so a loader that resolved only the begin must not open.
-	//	Closed by End(), the one site that closes a scope.
+	//	draw names this pass. Both entry points are required before opening
+	//	one - closing is not optional, so a loader that resolved only the
+	//	begin must not open. Closed by End(), the one site that closes a scope.
 	if (name && HWVK.LabelBegin(cmd, name))
 		m_label_open = TRUE;
-	//	-gpu_breadcrumbs only: pass names are the same static literals the
-	//	pass-cost table interns, which is the lifetime Breadcrumb requires.
+	//	-gpu_breadcrumbs only: pass names are static literals, which is the
+	//	lifetime Breadcrumb requires.
 	if (name)
 		HWVK.Breadcrumb(cmd, name);
-	//	The pass-cost row (a name hash, a probe and, at close, two clock reads)
-	//	is -dxdebug telemetry; the label above is independent of it and only
-	//	needs the extension. No-name, gate-off and table-saturated all land on
-	//	nullptr, so an unnamed scope can never inherit the previous scope's row.
-	m_pass_row_at_open = (name && RenderDebug::Enabled()) ? FindOrCreatePassCost(name) : nullptr;
-	if (!m_pass_row_at_open)
-		return;
-	//	GpuTimestampBegin bounds the open of this pass's span; see End()
-	//	for the ALL_COMMANDS close. Rows >= k_max_gpu_phases get no pair -
-	//	GpuTimestampBegin bounds-checks the index itself and returns, leaving
-	//	that row's gpu_samples at 0 (reported as ABSENT, not as zero cost).
-	HWVK.GpuTimestampBegin(cmd, FrameLoopVK.frame_index, u32(m_pass_row_at_open - m_pass_costs));
-}
-
-void VK_RenderScope::NoteGpuPhaseTime(u32 phase_index, double ms)
-{
-	//	First-32 contract (see NoteGpuPhaseTime in the header): only rows
-	//	below k_max_gpu_phases can ever have had a begin/end pair written,
-	//	because VK_HW::GpuTimestampBegin/End reject anything above that. A
-	//	higher index here means VK_HW and this table have drifted apart -
-	//	drop it rather than credit a row that never ran a query.
-	if (phase_index >= k_max_gpu_phases)
-		return;
-	PassCost& e = m_pass_costs[phase_index];
-	if (!e.name)
-		return; // row was never claimed - VK_HW should not have this index at all
-	e.gpu_ms_total += ms;
-	++e.gpu_samples;
-}
-
-void VK_RenderScope::NoteBudgetBreak(LPCSTR name, VkDeviceSize allowance, VkDeviceSize cursor_at_break)
-{
-	if (!name)
-		return;
-	//	cursor_at_break is not stored separately: entry_cursor_last/_max
-	//	(set by NotePassCost from the pass's own scope-open cursor) already
-	//	answer "where in the slice did this pass start" for the report.
-	//	The break-time cursor within an already-open pass has no field of its
-	//	own, because no caller passes a real value for it.
-	(void)cursor_at_break;
-	PassCost* e = FindOrCreatePassCost(name);
-	if (!e)
-		return;
-	++e->budget_breaks;
-	e->allowance_last = allowance;
 }
 
 void VK_RenderScope::SetFrameTarget(VkCommandBuffer cmd, VkImageView view, VkExtent2D extent,
@@ -2329,23 +2165,16 @@ void VK_RenderScope::SetFrameTarget(VkCommandBuffer cmd, VkImageView view, VkExt
 	m_open = TRUE;
 	++m_generation;
 	++m_opens;
-	m_ring_at_open = u64(ConstantRingVK.cursor);
-	m_qpc_at_open = RenderDebug::Enabled() ? CPU::QPC() : 0;
-	m_draws_at_open = DrawStatsVK.draws;
-	m_verts_at_open = DrawStatsVK.draw_verts;
-	m_polys_at_open = DrawStatsVK.draw_polys;
 
 	//	Same leak guard as Set(): this open consumes no armed latch (its clear
 	//	is the `clear` load op above), so it must not report whoever armed an
-	//	EARLIER scope's - PassName() and the per-pass table fall back to
+	//	EARLIER scope's - PassName() falls back to
 	//	m_clear_armed_by while a scope is open. A latch still armed for a
-	//	later Set() keeps its name. Before BeginPassRow, which interns the name.
+	//	later Set() keeps its name. Before BeginPassLabel, which reads the name.
 	if (!(m_clear_next || m_clear_depth_next || m_use_color_mask))
 		m_clear_armed_by = nullptr;
 
-	//	One interning lookup for this scope, cached for
-	//	End()'s GPU close and CPU accounting.
-	BeginPassRow(cmd);
+	BeginPassLabel(cmd);
 }
 
 void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageView zb, u32 width, u32 height,
@@ -2569,7 +2398,7 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 		m_last_color_clear_view = color[0].imageView;
 	}
 	//	A scope that consumes no armed clear must not inherit whoever armed an
-	//	EARLIER scope's: PassName() and the per-pass table fall back to
+	//	EARLIER scope's: PassName() falls back to
 	//	m_clear_armed_by while a scope is open, and nothing else clears it, so
 	//	an unnamed scope would otherwise report the prior pass's name.
 	if (!(m_clear_next || m_clear_depth_next || m_use_color_mask))
@@ -2629,13 +2458,6 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 		m_last_depth_clear_view = zb;
 		m_last_depth_clear_who = m_clear_armed_by;
 	}
-	m_ring_at_open = u64(ConstantRingVK.cursor);
-	m_qpc_at_open = RenderDebug::Enabled() ? CPU::QPC() : 0;
-	m_draws_at_open = DrawStatsVK.draws;
-	m_verts_at_open = DrawStatsVK.draw_verts;
-	m_polys_at_open = DrawStatsVK.draw_polys;
 
-	//	One interning lookup for this scope, cached for
-	//	End()'s GPU close and CPU accounting.
-	BeginPassRow(cmd);
+	BeginPassLabel(cmd);
 }

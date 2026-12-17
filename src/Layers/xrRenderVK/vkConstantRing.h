@@ -109,12 +109,8 @@ public:
 	// Bumps budget_drops (this frame) and budget_drops_total (this run),
 	// naming which renderer-side walk hit its budget. r5.cpp's five
 	// smap/rain/spot/flat budget breaks call this instead of incrementing
-	// budget_drops directly. `allowance`/`cursor_at_break` are optional; when
-	// given, they route the break into the PassCost row for `pass`
-	// (vkRenderTarget.h) so the report can say which pass broke its budget and
-	// at what allowance, not just that a drop happened somewhere. Defined
-	// out-of-line because the routing needs VK_RenderScope, which this header
-	// cannot see without pulling vkRenderTarget.h into every ring includer.
+	// budget_drops directly. `allowance`/`cursor_at_break` are accepted for the
+	// callers' benefit and not used.
 	void NoteBudgetDrop(LPCSTR pass, VkDeviceSize allowance = 0, VkDeviceSize cursor_at_break = 0);
 
 	//	One authority for the growth cap, shared by Grow and the frame-begin

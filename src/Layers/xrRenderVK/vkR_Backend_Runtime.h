@@ -549,7 +549,7 @@ IC void CBackend::Render(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, 
 	// also where the descriptor that names that slice is pushed. Splitting the
 	// upload from the push would let a draw bind a slice written by the next
 	// draw's constants.
-	vk_submit_draw(iIndexCount, startI, baseV, TRUE, countV, PC);
+	vk_submit_draw(iIndexCount, startI, baseV, TRUE);
 }
 
 IC void CBackend::RenderGroupVK(const VkDrawArgs* a, u32 n)
@@ -584,7 +584,7 @@ IC void CBackend::Render(D3DPRIMITIVETYPE T, u32 startV, u32 PC)
 
 	ApplyPrimitieTopology(Topology);
 	ApplyRTandZB();
-	vk_submit_draw(iVertexCount, startV, 0, FALSE, 3 * PC, PC);
+	vk_submit_draw(iVertexCount, startV, 0, FALSE);
 }
 
 IC void CBackend::Compute(UINT ThreadGroupCountX, UINT ThreadGroupCountY, UINT ThreadGroupCountZ)

@@ -653,15 +653,6 @@ public:
 			return;
 		constants.seta_rows(C, start_row, rows, row_count);
 	}
-	//	-vkdebug verify of set_ca_rows (1-in-64 frames, CSkeletonX::_Render): compares
-	//	the shadow bytes with `legacy_rows` as the per-row path would have left them.
-	//	Returns the number of mismatching rows; read-only.
-	ICF u32 vk_verify_ca_rows(R_constant* C, u32 start_row, const Fvector4* legacy_rows, u32 row_count)
-	{
-		if (!C || !legacy_rows || !row_count)
-			return 0;
-		return constants.verify_seta_rows(C, start_row, legacy_rows, row_count);
-	}
 #else
 	ICF void set_ca_rows(R_constant* C, u32 start_row, const Fvector4* rows, u32 row_count)
 	{

@@ -321,14 +321,6 @@ void dxUIRender::FlushPrimitive()
 		NODEFAULT;
 	}
 
-#if defined(USE_VK)
-	++DrawStatsVK.ui_flushes;
-	if (0 == primCount)
-		++DrawStatsVK.ui_empty_flushes;
-	else if (!RenderScopeVK.IsOpen())
-		++DrawStatsVK.ui_flushes_no_scope;
-#endif
-
 	if (primCount > 0)
 		RCache.Render(d3dPrimType, vOffset, primCount);
 

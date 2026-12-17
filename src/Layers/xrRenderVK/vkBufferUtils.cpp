@@ -296,17 +296,8 @@ void R5_Buffer::Release()
 		return;
 	}
 
-	//	Normal frees are counted, not announced: a teardown drops over ten
-	//	thousand of them and one line each drowned the rest of the log. Count
-	//	and bytes move under one guard so r5_report_sentinels can drain a pair
-	//	that describes the same set of frees. A free is a load/teardown event,
-	//	not a per-draw path, so an uncontended lock costs less here than the
-	//	line it replaced.
-	{
-		xrCriticalSectionGuard guard(HWVK.buffers_freed_guard);
-		++HWVK.buffers_freed_interval;
-		HWVK.buffers_freed_bytes_interval += size;
-	}
+	//	Normal frees are not announced: a teardown drops over ten thousand of
+	//	them and one line each drowned the rest of the log.
 
 	//	Not ours: the wrapper a dynamic stream embeds shares the stream's
 	//	lifetime and its allocation is freed by VK_DynBuffer::Destroy.
@@ -582,15 +573,6 @@ BOOL VK_HW::StagingAcquire(VkDeviceSize bytes, StagingSlice& out)
 				return FALSE;
 		}
 	}
-}
-
-void VK_HW::StagingRingStats(u32& chunks, u32& stalls)
-{
-	{
-		xrCriticalSectionGuard guard(m_staging_ring_guard);
-		chunks = u32(m_staging_chunks.size());
-	}
-	stalls = u32(_InterlockedCompareExchange(&s_staging_stalls, 0, 0));
 }
 
 void VK_HW::StagingFlush(const StagingSlice& slice)

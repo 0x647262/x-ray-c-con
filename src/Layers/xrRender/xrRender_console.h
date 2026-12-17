@@ -417,6 +417,11 @@ extern ECORE_API int ps_r__tex_evict_age_frames;
 extern ECORE_API int ps_r__tex_evict_batch_size;
 extern ECORE_API int ps_r__tex_evict_interval;
 
+#if defined(USE_VK)
+// R5 buffer visualiser mode, 0 = the lit scene; read by the composite (r5_rendertarget*.cpp), no-save console variable.
+extern int r__vkdebug_gbuffer;
+#endif
+
 extern void xrRender_initconsole();
 extern BOOL xrRender_test_hw();
 
