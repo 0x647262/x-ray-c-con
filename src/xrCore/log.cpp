@@ -7,6 +7,7 @@
 #include "profiler.h"
 #include "string_concatenations.h"
 
+#include <mutex>
 #include <bcrypt.h>
 #pragma comment(lib, "bcrypt.lib")
 
@@ -272,7 +273,7 @@ void xrLogger::InitLog()
 	{
 		theLogger = new xrLogger;
 		xrLogger::logData = new xr_queue <xrLogger::LogRecord>;
-		theLogger->InternalCaptureLaunchIdentity();
+		theLogger->InternalCaptureLaunchTime();
 		thread_spawn(LogThreadEntryStartup, "X-Ray Log Thread", 0, nullptr);
 	}	
 }
@@ -801,7 +802,7 @@ namespace
 	}
 }
 
-void xrLogger::InternalCaptureLaunchIdentity()
+void xrLogger::InternalCaptureLaunchTime()
 {
     if (launchUtcFileTime != 0)
         return;
@@ -819,12 +820,20 @@ void xrLogger::InternalCaptureLaunchIdentity()
     const SYSTEMTIME launchTime = FileTimeU64ToSystemTimeUtc(launchUtcFileTime);
     FormatCompactUtc(launchTime, launchTimestampCompact, sizeof(launchTimestampCompact));
 
-    if (!HashExecutable(executableHash, sizeof(executableHash),
-            executableHashShort, sizeof(executableHashShort)))
+void xrLogger::InternalCaptureExecutableIdentity()
+{
+    // Hashing reads the whole executable, so only the renderer log (file name
+    // and header) pays for it, once; normal launches never reach this.
+    static std::once_flag hashOnce;
+    std::call_once(hashOnce, [this]()
     {
-        xr_strcpy(executableHash, "unavailable");
-        xr_sprintf(executableHashShort, "build%u", build_id);
-    }
+        if (!HashExecutable(executableHash, sizeof(executableHash),
+                executableHashShort, sizeof(executableHashShort)))
+        {
+            xr_strcpy(executableHash, "unavailable");
+            xr_sprintf(executableHashShort, "build%u", build_id);
+        }
+    });
 }
 
 bool xrLogger::InternalResolveUniqueLogPath(LPCSTR producer, string_path& outResolved)
@@ -949,6 +958,7 @@ bool xrLogger::InternalOpenRendererLogFile()
 
 void xrLogger::InternalAssignRendererMetadata_NoLock(LogRecord& record)
 {
+}
 	// Called with logDataGuard held, so sequence and monotonic timestamps
 	// preserve queue/file order.
 	record.Sequence = ++rendererSequenceCounter;
@@ -1039,6 +1049,9 @@ void xrLogger::InternalCloseRendererSink()
 bool xrLogger::RendererSinkEnable(LPCSTR producer, LPCSTR rendererDisplayName)
 {
 	if (theLogger == nullptr || producer == nullptr || producer[0] == 0 ||
+    // First (and only) consumer of the executable hash: file name + header.
+    InternalCaptureExecutableIdentity();
+
 		rendererDisplayName == nullptr || rendererDisplayName[0] == 0)
 		return false;
 
@@ -1058,7 +1071,6 @@ bool xrLogger::RendererSinkEnable(LPCSTR producer, LPCSTR rendererDisplayName)
 	if (theLogger->rendererLogFile != nullptr)
 		return false;
 
-	theLogger->InternalCaptureLaunchIdentity();
 	xr_strcpy(theLogger->rendererProducer, producer);
 	xr_strcpy(theLogger->rendererName, rendererDisplayName);
 	if (!theLogger->InternalOpenRendererLogFile())
