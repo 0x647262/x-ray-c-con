@@ -21,8 +21,9 @@ namespace
 //	capture shows vertical shimmer or sub-pixel judder that only the y axis explains.
 constexpr float kJitterYSign = -1.f;
 
-//	After this many consecutive failed dispatches the feature disables itself (r5_fsr_available() turns
-//	false, so the caller's gate falls back to TAA for good) until r5_fsr_shutdown().
+//	After this many consecutive failed frames the feature disables itself (r5_fsr_ensure_ready() turns
+//	false, so the caller's gate falls back to TAA for good) until r5_fsr_shutdown(). This is the only
+//	failure latch of the feature; the caller mirrors it instead of counting on its own.
 constexpr int kMaxDispatchFailures = 3;
 
 struct FsrState
@@ -37,14 +38,17 @@ struct FsrState
 
 	ffxContext ctx = nullptr;
 	unsigned ctx_w = 0, ctx_h = 0;
+	bool ctx_hdr = false;   //	the colour encoding the context was created for (see create_context)
 	bool ctx_fresh = false; //	the next dispatch must carry reset: history of a new context is empty
 
-	//	One failed creation per (w,h) is logged and latched; a different size retries.
+	//	One failed creation per (w,h,hdr) is logged and latched; a different key retries.
 	unsigned fail_w = 0, fail_h = 0;
+	bool fail_hdr = false;
 
 	int dispatch_failures = 0;
 	bool disabled = false;
 	bool bad_input_logged = false;
+	bool bad_depth_logged = false;
 };
 
 FsrState g;
@@ -59,6 +63,23 @@ void ffx_message(uint32_t type, const wchar_t* message)
 	buf[sizeof(buf) - 1] = 0;
 	VkLog(ELogCategory::Pipeline, FFX_API_MESSAGE_TYPE_ERROR == type ? ELogSeverity::Error : ELogSeverity::Warning,
 	    EVkLogVisibility::MainAndDedicated, "FSR native AA: runtime: %s", buf);
+}
+
+//	One failed frame toward the latch (kMaxDispatchFailures); the last one disables the feature.
+void count_failure()
+{
+	if (++g.dispatch_failures >= kMaxDispatchFailures && !g.disabled)
+	{
+		g.disabled = true;
+		VkLog(ELogCategory::Pipeline, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+		    "FSR native AA: disabled after %d consecutive failed dispatches", kMaxDispatchFailures);
+	}
+}
+
+//	With o.dx11_hdr10 the scene chain is the unclamped extended-gamma FP16 one (r5_rendertarget.cpp, fmt_hdr_f16).
+bool scene_is_hdr()
+{
+	return 0 != RImplementation.o.dx11_hdr10;
 }
 
 const char* rc_name(ffxReturnCode_t rc)
@@ -206,20 +227,25 @@ void destroy_context()
 	if (g.ctx)
 	{
 		//	Frames still in flight reference the context's internal images and pipelines; the callers that
-		//	reach here (size change, shutdown) accept the stall.
+		//	reach here (size change, shutdown) accept the stall. Loader/residency threads submit on the same
+		//	queue, so the idle wait runs under queue_guard (vkHW.h); the upload wait stays outside it and the
+		//	flush inside it keeps the queue_guard -> upload batch guard order.
 		if (HWVK.device)
 		{
 			(void)HWVK.DrainUploads();
+			VK_QueueGuard guard(HWVK.queue_guard);
+			HWVK.FlushUploadBatch();
 			vkDeviceWaitIdle(HWVK.device);
 		}
 		g.destroy_fn(&g.ctx, nullptr);
 		g.ctx = nullptr;
 	}
 	g.ctx_w = g.ctx_h = 0;
+	g.ctx_hdr = false;
 	g.ctx_fresh = false;
 }
 
-bool create_context(unsigned w, unsigned h)
+bool create_context(unsigned w, unsigned h, bool hdr)
 {
 	VkDeviceContext dc = device_context();
 	std::vector<Provider> providers;
@@ -234,9 +260,12 @@ bool create_context(unsigned w, unsigned h)
 
 	ffxCreateContextDescUpscale cd{};
 	cd.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
-	//	Auto exposure: no exposure resource is fed. Non-linear colour: see r5_fsr.h. No HDR flag, no inverted
-	//	or infinite depth, no jitter cancellation, render-resolution motion vectors (all default).
+	//	Auto exposure: no exposure resource is fed. Non-linear colour: see r5_fsr.h. HDR only for the FP16
+	//	extended-gamma scene (o.dx11_hdr10). No inverted or infinite depth, no jitter cancellation,
+	//	render-resolution motion vectors (all default).
 	cd.flags = FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
+	if (hdr)
+		cd.flags |= FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE;
 	if (GetEnvironmentVariableA("R5_FSR_DEBUG", nullptr, 0) > 0)
 		cd.flags |= FFX_UPSCALE_ENABLE_DEBUG_CHECKING;
 	cd.maxRenderSize = {w, h};
@@ -301,6 +330,7 @@ bool create_context(unsigned w, unsigned h)
 			g.ctx = ctx;
 			g.ctx_w = w;
 			g.ctx_h = h;
+			g.ctx_hdr = hdr;
 			g.ctx_fresh = true;
 
 			ffxQueryGetProviderVersion pv{};
@@ -335,25 +365,36 @@ bool create_context(unsigned w, unsigned h)
 	return false;
 }
 
-//	True when a context for exactly (w,h) exists afterwards. A size change destroys the old one first.
-bool ensure_context(unsigned w, unsigned h)
+//	True when a context for exactly (w,h,hdr) exists afterwards. A size or encoding change destroys the old one first.
+bool ensure_context(unsigned w, unsigned h, bool hdr)
 {
-	if (g.ctx && g.ctx_w == w && g.ctx_h == h)
+	if (g.ctx && g.ctx_w == w && g.ctx_h == h && g.ctx_hdr == hdr)
 		return true;
-	if (w == g.fail_w && h == g.fail_h && w != 0)
-		return false; //	already failed (and logged) for this size
+	if (w == g.fail_w && h == g.fail_h && hdr == g.fail_hdr && w != 0)
+		return false; //	already failed (and logged) for this key
 	destroy_context();
-	if (create_context(w, h))
+	if (create_context(w, h, hdr))
 	{
 		g.fail_w = g.fail_h = 0;
+		g.fail_hdr = false;
 		return true;
 	}
 	g.fail_w = w;
 	g.fail_h = h;
+	g.fail_hdr = hdr;
 	return false;
 }
 
-FfxApiResource make_image(VkImage image, VkFormat format, unsigned w, unsigned h, bool storage, bool depth_only, uint32_t state)
+//	FFX consumes depth as floating point; D24 maps to an integer surface format that bad_format() accepts.
+bool depth_format_ok(VkFormat f)
+{
+	return VK_FORMAT_D32_SFLOAT_S8_UINT == f || VK_FORMAT_D32_SFLOAT == f || VK_FORMAT_D16_UNORM == f;
+}
+
+//	The description comes from the SDK helper unmodified: for a depth-stencil image it carries DEPTHTARGET and
+//	STENCILTARGET, which is what the backend reconstructs the image format from (and it picks the depth aspect
+//	for the sampled view itself).
+FfxApiResource make_image(VkImage image, VkFormat format, unsigned w, unsigned h, bool storage, uint32_t state)
 {
 	VkImageCreateInfo ci{};
 	ci.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -364,10 +405,7 @@ FfxApiResource make_image(VkImage image, VkFormat format, unsigned w, unsigned h
 	ci.arrayLayers = 1;
 	ci.samples = VK_SAMPLE_COUNT_1_BIT;
 	ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | (storage ? VK_IMAGE_USAGE_STORAGE_BIT : 0u);
-	FfxApiResourceDescription d = ffxApiGetImageResourceDescriptionVK(image, ci, 0);
-	if (depth_only)
-		d.usage &= ~uint32_t(FFX_API_RESOURCE_USAGE_STENCILTARGET); //	a sampled view must be one aspect
-	return ffxApiGetResourceVK((void*)image, d, state);
+	return ffxApiGetResourceVK((void*)image, ffxApiGetImageResourceDescriptionVK(image, ci, 0), state);
 }
 
 bool bad_format(VkFormat f)
@@ -376,7 +414,7 @@ bool bad_format(VkFormat f)
 }
 } // namespace
 
-bool r5_fsr_available()
+bool r5_fsr_ensure_ready()
 {
 	if (g.disabled)
 		return false;
@@ -384,7 +422,7 @@ bool r5_fsr_available()
 		return false;
 	if (VK_NULL_HANDLE == HWVK.device || VK_NULL_HANDLE == HWVK.physical_device)
 		return false;
-	return ensure_context(Device.dwWidth, Device.dwHeight);
+	return ensure_context(Device.dwWidth, Device.dwHeight, scene_is_hdr());
 }
 
 bool r5_fsr_dispatch(const R5FsrFrame& f)
@@ -407,26 +445,41 @@ bool r5_fsr_dispatch(const R5FsrFrame& f)
 			    (void*)f.cmd, (void*)f.color, int(f.color_fmt), (void*)f.depth, int(f.depth_fmt), (void*)f.motion,
 			    int(f.motion_fmt), (void*)f.output, int(f.output_fmt), f.width, f.height);
 		}
+		count_failure();
+		return false;
+	}
+	if (!depth_format_ok(f.depth_fmt))
+	{
+		if (!g.bad_depth_logged)
+		{
+			g.bad_depth_logged = true;
+			VkLog(ELogCategory::Pipeline, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+			    "FSR native AA: dispatch refused, depth format %d is not floating point (need D32_SFLOAT[_S8_UINT] or D16_UNORM); "
+			    "falling back to SSFX TAA",
+			    int(f.depth_fmt));
+		}
+		count_failure();
 		return false;
 	}
 
-	if (!ensure_context(f.width, f.height))
+	if (!ensure_context(f.width, f.height, scene_is_hdr()))
 		return false;
 
 	ffxDispatchDescUpscale d{};
 	d.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
 	d.commandList = f.cmd;
-	d.color = make_image(f.color, f.color_fmt, f.width, f.height, false, false, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-	d.depth = make_image(f.depth, f.depth_fmt, f.width, f.height, false, true, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-	d.motionVectors = make_image(f.motion, f.motion_fmt, f.width, f.height, false, false, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-	d.output = make_image(f.output, f.output_fmt, f.width, f.height, true, false, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+	d.color = make_image(f.color, f.color_fmt, f.width, f.height, false, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+	d.depth = make_image(f.depth, f.depth_fmt, f.width, f.height, false, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+	d.motionVectors = make_image(f.motion, f.motion_fmt, f.width, f.height, false, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+	d.output = make_image(f.output, f.output_fmt, f.width, f.height, true, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
 	d.jitterOffset = {f.jitter_x, kJitterYSign * f.jitter_y};
 	d.motionVectorScale = {f.motion_scale_x, f.motion_scale_y};
 	d.renderSize = {f.width, f.height};
 	d.upscaleSize = {f.width, f.height};
 	d.enableSharpening = f.sharpness > 0.f;
 	d.sharpness = f.sharpness < 0.f ? 0.f : (f.sharpness > 1.f ? 1.f : f.sharpness);
-	d.frameTimeDelta = f.frame_time_ms > 0.f ? f.frame_time_ms : 16.6f;
+	//	The SDK debug check rejects < 1 ms and Device.fTimeDelta can floor far below that.
+	d.frameTimeDelta = f.frame_time_ms > 0.f ? (f.frame_time_ms < 1.f ? 1.f : (f.frame_time_ms > 1000.f ? 1000.f : f.frame_time_ms)) : 16.6f;
 	d.preExposure = 1.f;
 	d.reset = f.reset || g.ctx_fresh; //	a context created this frame has no history to keep
 	d.cameraNear = f.near_z;
@@ -438,16 +491,10 @@ bool r5_fsr_dispatch(const R5FsrFrame& f)
 	ffxReturnCode_t rc = g.dispatch_fn(&g.ctx, &d.header);
 	if (FFX_API_RETURN_OK != rc)
 	{
-		++g.dispatch_failures;
 		VkLog(ELogCategory::Pipeline, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
 		    "FSR native AA: dispatch failed (%s, %d/%d); falling back to SSFX TAA for this frame", rc_name(rc),
-		    g.dispatch_failures, kMaxDispatchFailures);
-		if (g.dispatch_failures >= kMaxDispatchFailures)
-		{
-			g.disabled = true;
-			VkLog(ELogCategory::Pipeline, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
-			    "FSR native AA: disabled for this session after %d consecutive dispatch failures", kMaxDispatchFailures);
-		}
+		    g.dispatch_failures + 1, kMaxDispatchFailures);
+		count_failure();
 		return false;
 	}
 	g.dispatch_failures = 0;

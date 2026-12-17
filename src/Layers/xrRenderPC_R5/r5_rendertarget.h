@@ -1712,11 +1712,12 @@ private:
 	//	This frame's gate verdict (native_aa_frame_begin): the scene is Halton-jittered and the TAA slot is
 	//	phase_ssfx_native_aa's. Mirrored into r5_fsr_native_aa_frame for ssfx_jitter.
 	BOOL m_naa_frame = FALSE;
-	//	r5_fsr_available() verdict for this Target, asked once the request first reaches that step: 0 not asked,
+	//	r5_fsr_ensure_ready() verdict for this Target, asked once the request first reaches that step: 0 not asked,
 	//	1 usable, -1 not usable (the reason was logged once by the gate).
 	int m_naa_avail = 0;
-	//	The dispatch itself fell over (target/copy-stage setup or r5_fsr_dispatch): latched for this Target so the
-	//	log carries the one line and every later frame goes straight to SSFX TAA.
+	//	The feature gave up: a target/copy-stage setup failure, or r5_fsr latched its dispatch failures. Latched
+	//	for this Target (cleared by an explicit toggle-off) so the log carries the one line and every later
+	//	frame goes straight to SSFX TAA without jitter.
 	BOOL m_naa_failed = FALSE;
 	//	What the gate last logged, so a line is written on a change of state and never per frame.
 	int m_naa_logged = 0;
@@ -1735,8 +1736,9 @@ public: //	called from CRender::Render (r5.cpp) - cross-class, same
 	void native_aa_frame_begin(bool svp_frame);
 	BOOL native_aa_frame() const { return m_naa_frame; }
 	//	The TAA slot when native_aa_frame(): FSR dispatch from rt_scene/rt_Depth/rt_MotionVectors into rt_sceneAA,
-	//	copied back into rt_scene, rt_prev_color refreshed. FALSE with nothing changed (rt_scene as the combine left
-	//	it) when anything was unavailable; the caller then runs phase_ssfx_taa this frame.
+	//	copied back into rt_scene (rt_prev_color is refreshed at the end of the frame by CaptureFrameHistory, not
+	//	here). FALSE with nothing changed (rt_scene as the combine left it) when anything was unavailable; the
+	//	caller then runs phase_ssfx_taa this frame.
 	BOOL phase_ssfx_native_aa();
 	//	Start of the o.ssfx_core post-combine path (r5.cpp): TAA is its first
 	//	stage and reads/sharpens rt_scene in place, so both "which image is
