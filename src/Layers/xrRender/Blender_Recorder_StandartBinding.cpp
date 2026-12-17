@@ -1938,6 +1938,7 @@ void CBlender_Compile::SetMapping()
 	r_Constant("vignette_control", &vignette_control);
 }
 
+#if defined(USE_VK)
 // The SAME registry above, applied to a table no blender recorded. The table's
 // entry vector is MOVED into a scratch compiler and moved back, so no constant
 // is copied, no refcount is touched, and there is exactly one name->handler
@@ -1970,3 +1971,4 @@ void CBlender_Compile::ApplyStandardMapping(R_constant_table& t)
 	borrowed_entries borrow(c.ctable.table, t.table);
 	c.SetMapping();
 }
+#endif	//	USE_VK

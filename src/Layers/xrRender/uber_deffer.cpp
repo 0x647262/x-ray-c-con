@@ -6,9 +6,7 @@ void fix_texture_name(LPSTR fn);
 
 #ifdef USE_VK
 #include "../xrRenderVK/vkLog.h"
-#if defined(USE_VK)
-#	include "RenderDebug.h"
-#endif
+#include "RenderDebug.h"
 #endif
 
 void uber_deffer(CBlender_Compile& C, bool hq, LPCSTR _vspec, LPCSTR _pspec, BOOL _aref, LPCSTR _detail_replace,

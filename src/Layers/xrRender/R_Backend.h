@@ -744,7 +744,7 @@ public:
 	// Debug render
 	void dbg_DP(D3DPRIMITIVETYPE pt, ref_geom geom, u32 vBase, u32 pc);
 	void dbg_DIP(D3DPRIMITIVETYPE pt, ref_geom geom, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC);
-#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK) || defined(USE_VK)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	//	TODO: DX10: Implement this.
 	//	Vulkan has no free-standing render state either: everything these two set
 	//	is baked into a pipeline, so there is nothing to poke at draw time.

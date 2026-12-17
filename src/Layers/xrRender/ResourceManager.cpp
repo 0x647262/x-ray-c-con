@@ -636,6 +636,7 @@ void CResourceManager::Evict()
 #endif	//	USE_DX10
 }
 
+#if defined(USE_VK)
 //	RES-01 automatic controller prerequisite - see the declaration
 //	(ResourceManager.h) for the full contract. Same cursor/lower_bound/
 //	batch_size shape as EvictStalledTextures' own walk just below, but
@@ -656,6 +657,7 @@ void CResourceManager::SnapshotTextures(shared_str& cursor, u32 batch_size, xr_v
 
 	cursor = (I != m_textures.end()) ? shared_str(I->first) : shared_str();
 }
+#endif	//	USE_VK
 
 void CResourceManager::EvictStalledTextures(TexEvictCensus* out) {
 //	Shared body - the cvars (ps_r__tex_evict_*, xrRender_console.cpp), the

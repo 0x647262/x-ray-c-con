@@ -135,6 +135,7 @@ public:
 	CTexture* _FindTexture(LPCSTR Name);
 	void _DeleteTexture(const CTexture* T);
 
+#if defined(USE_VK)
 	//	Find-only name lookup: no create, no disk load. The VK draw path uses
 	//	it to mirror DX11's name-driven SRV resolution for slots a shader
 	//	declares but the blender's texture list never bound - registered
@@ -181,6 +182,7 @@ public:
 	//	function-local static) so repeated bounded batches eventually cover
 	//	every live texture without one unbounded scan.
 	void SnapshotTextures(shared_str& cursor, u32 batch_size, xr_vector<ref_texture>& out);
+#endif	//	USE_VK
 
 	CMatrix* _CreateMatrix(LPCSTR Name);
 	void _DeleteMatrix(const CMatrix* M);
