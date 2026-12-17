@@ -144,6 +144,9 @@
     <ClInclude Include="r5_rendertarget.h">
       <Filter>R5</Filter>
     </ClInclude>
+    <ClInclude Include="r5_rendertarget_internal.h">
+      <Filter>R5</Filter>
+    </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkVertexDecl.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
@@ -636,6 +639,9 @@
       <Filter>R5</Filter>
     </ClCompile>
     <ClCompile Include="r5_rendertarget.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_rendertarget_ssfx.cpp">
       <Filter>R5</Filter>
     </ClCompile>
     <ClCompile Include="r5_debug_render.cpp">

@@ -67,6 +67,7 @@
     <ClInclude Include="r5_sectors.h" />
     <ClInclude Include="r5_fluid.h" />
     <ClInclude Include="r5_rendertarget.h" />
+    <ClInclude Include="r5_rendertarget_internal.h" />
     <ClInclude Include="..\xrRenderVK\vkVertexDecl.h" />
     <ClInclude Include="r5_stubs.h" />
     <ClInclude Include="r5_debug_render.h" />
@@ -235,6 +236,7 @@
     <ClCompile Include="r5_fluid.cpp" />
     <ClCompile Include="r5_fluid_sim.cpp" />
     <ClCompile Include="r5_rendertarget.cpp" />
+    <ClCompile Include="r5_rendertarget_ssfx.cpp" />
     <ClCompile Include="r5_debug_render.cpp" />
     <ClCompile Include="r5_output_grade.cpp" />
     <ClCompile Include="r5_pass_util.cpp" />
