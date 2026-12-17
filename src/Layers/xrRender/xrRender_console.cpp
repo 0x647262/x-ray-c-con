@@ -2426,7 +2426,7 @@ void xrRender_initconsole()
     CMD3(CCC_Upscaling_Mode, "ssfx_upscaler", &ps_r_upscaler_token, upscaler_token);
     CMD4(CCC_Float, "ssfx_upscaler_sharp", &ps_ssfx_upscaler_sharp, 0.0f, 2.0f);
     CMD4(CCC_Integer, "ssfx_upscaler_automipmap", &ps_ssfx_upscaler_automipmap, 0, 1);
-#else
+#elif defined(USE_VK)
     //	Registered so a user.ltx shared with R4 keeps these lines instead of dropping
     //	them on save and printing "Unknown command" on load. ssfx_dlss_preset,
     //	ssfx_upscaler_resolution, ssfx_upscaler and ssfx_upscaler_automipmap are inert
