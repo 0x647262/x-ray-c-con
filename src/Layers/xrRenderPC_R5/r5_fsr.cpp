@@ -21,8 +21,9 @@ namespace
 //	capture shows vertical shimmer or sub-pixel judder that only the y axis explains.
 constexpr float kJitterYSign = -1.f;
 
-//	After this many consecutive failed dispatches the feature disables itself (r5_fsr_available() turns
-//	false, so the caller's gate falls back to TAA for good) until r5_fsr_shutdown().
+//	After this many consecutive failed frames the feature disables itself (r5_fsr_ensure_ready() turns
+//	false, so the caller's gate falls back to TAA for good) until r5_fsr_shutdown(). This is the only
+//	failure latch of the feature; the caller mirrors it instead of counting on its own.
 constexpr int kMaxDispatchFailures = 3;
 
 struct FsrState
@@ -61,6 +62,17 @@ void ffx_message(uint32_t type, const wchar_t* message)
 	buf[sizeof(buf) - 1] = 0;
 	VkLog(ELogCategory::Pipeline, FFX_API_MESSAGE_TYPE_ERROR == type ? ELogSeverity::Error : ELogSeverity::Warning,
 	    EVkLogVisibility::MainAndDedicated, "FSR native AA: runtime: %s", buf);
+}
+
+//	One failed frame toward the latch (kMaxDispatchFailures); the last one disables the feature.
+void count_failure()
+{
+	if (++g.dispatch_failures >= kMaxDispatchFailures && !g.disabled)
+	{
+		g.disabled = true;
+		VkLog(ELogCategory::Pipeline, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+		    "FSR native AA: disabled after %d consecutive failed dispatches", kMaxDispatchFailures);
+	}
 }
 
 //	With o.dx11_hdr10 the scene chain is the unclamped extended-gamma FP16 one (r5_rendertarget.cpp, fmt_hdr_f16).
@@ -395,7 +407,7 @@ bool bad_format(VkFormat f)
 }
 } // namespace
 
-bool r5_fsr_available()
+bool r5_fsr_ensure_ready()
 {
 	if (g.disabled)
 		return false;
@@ -426,6 +438,7 @@ bool r5_fsr_dispatch(const R5FsrFrame& f)
 			    (void*)f.cmd, (void*)f.color, int(f.color_fmt), (void*)f.depth, int(f.depth_fmt), (void*)f.motion,
 			    int(f.motion_fmt), (void*)f.output, int(f.output_fmt), f.width, f.height);
 		}
+		count_failure();
 		return false;
 	}
 
@@ -458,16 +471,10 @@ bool r5_fsr_dispatch(const R5FsrFrame& f)
 	ffxReturnCode_t rc = g.dispatch_fn(&g.ctx, &d.header);
 	if (FFX_API_RETURN_OK != rc)
 	{
-		++g.dispatch_failures;
 		VkLog(ELogCategory::Pipeline, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
 		    "FSR native AA: dispatch failed (%s, %d/%d); falling back to SSFX TAA for this frame", rc_name(rc),
-		    g.dispatch_failures, kMaxDispatchFailures);
-		if (g.dispatch_failures >= kMaxDispatchFailures)
-		{
-			g.disabled = true;
-			VkLog(ELogCategory::Pipeline, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
-			    "FSR native AA: disabled for this session after %d consecutive dispatch failures", kMaxDispatchFailures);
-		}
+		    g.dispatch_failures + 1, kMaxDispatchFailures);
+		count_failure();
 		return false;
 	}
 	g.dispatch_failures = 0;

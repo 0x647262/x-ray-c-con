@@ -67,7 +67,7 @@
 #include "r5_corpus_shader.h"
 #include "r5_clamp.h" // r5_clamp_finite - NaN-safe scale clamps (AO / IL / SSR build)
 #include "r5_pass_util.h" // r5_fullscreen_vs_hlsl, r5_pass_barrier
-#include "r5_fsr.h" // r5_fsr_available / r5_fsr_dispatch / r5_fsr_shutdown - FSR native AA
+#include "r5_fsr.h" // r5_fsr_ensure_ready / r5_fsr_dispatch / r5_fsr_shutdown - FSR native AA
 //	R4's light-volume meshes, byte-for-byte: r4_rendertarget_accum_point_geom
 //	/_spot_geom/_omnipart_geom feed these same three POD tables into
 //	dx10BufferUtils as production geometry, and draw_volume picks between them
@@ -4375,12 +4375,9 @@ BOOL CRenderTarget::phase_ssfx_taa()
 //	Copy-back source: rt_sceneAA read through the shared ssfx copy shader. Per process like every list in this
 //	file; rebuilt whenever rt_sceneAA is.
 static STextureList* g_naa_copy_from_aa = nullptr;
-//	TRUE once r5_fsr_available()/r5_fsr_dispatch() ran: the FSR library may be loaded and a context may exist, so
+//	TRUE once r5_fsr_ensure_ready()/r5_fsr_dispatch() ran: the FSR library may be loaded and a context may exist, so
 //	teardown has to reach r5_fsr_shutdown(). Stays FALSE for as long as the request stays off.
 static bool g_naa_fsr_touched = false;
-//	Longest run of failed dispatches tolerated (each frame falls back to SSFX TAA) before the Target gives up.
-static constexpr u32 k_naa_max_fail_run = 8;
-static u32 g_naa_fail_run = 0;
 
 //	Frees the copy-back list and destroys the FSR context. r5_fsr_shutdown waits for the GPU (under the queue
 //	lock) before it destroys a context: a context destroyed under in-flight dispatches frees images they still
@@ -4388,7 +4385,6 @@ static u32 g_naa_fail_run = 0;
 void r5_ssfx_native_aa_teardown()
 {
 	xr_delete(g_naa_copy_from_aa);
-	g_naa_fail_run = 0;
 	if (!g_naa_fsr_touched)
 		return;
 	g_naa_fsr_touched = false;
@@ -4433,7 +4429,7 @@ void CRenderTarget::native_aa_frame_begin(bool svp_frame)
 		{
 			//	The first call that can load the FSR library; the library logs its own reason on failure.
 			g_naa_fsr_touched = true;
-			m_naa_avail = r5_fsr_available() ? 1 : -1;
+			m_naa_avail = r5_fsr_ensure_ready() ? 1 : -1;
 		}
 		if (m_naa_avail > 0)
 			verdict = k_active;
@@ -4466,6 +4462,10 @@ void CRenderTarget::native_aa_frame_begin(bool svp_frame)
 	//	Request withdrawn (or the context made useless by a failure): no stale context, target or history.
 	if ((verdict == k_off && (rt_sceneAA || g_naa_fsr_touched)) || (verdict == k_failed && g_naa_fsr_touched))
 		native_aa_release();
+	//	An explicit toggle-off clears the failure latch so turning the request on again retries. It is not part of
+	//	native_aa_release(): the k_failed release above must keep the latch or the next frame would retry at once.
+	if (verdict == k_off)
+		m_naa_failed = FALSE;
 
 	//	An SVP frame renders a different camera; it keeps the previous verdict's log state but runs the normal
 	//	TAA path, and the frame after it restarts FSR history (m_history_valid is cleared by it).
@@ -4484,20 +4484,14 @@ BOOL CRenderTarget::phase_ssfx_native_aa()
 	if (VK_NULL_HANDLE == cmd)
 		return FALSE;
 
-	//	One logged line per failure run: the first failed frame says why, later ones stay quiet until the
-	//	Target gives up.
+	//	Setup failures (target, copy stage) do not heal by retrying: latch the Target at once, with one logged
+	//	line. Dispatch failures are counted by r5_fsr, the feature's only failure latch, and mirrored below.
 	auto fail = [&](LPCSTR reason) -> BOOL
 	{
 		m_naa_have_history = FALSE;
-		if (0 == g_naa_fail_run)
-			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
-			    "VK FSR native AA: %s, SSFX TAA runs this frame", reason);
-		if (++g_naa_fail_run >= k_naa_max_fail_run)
-		{
-			m_naa_failed = TRUE;
-			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
-			    "VK FSR native AA: %u failed frames in a row, giving up until the next vid_restart", g_naa_fail_run);
-		}
+		m_naa_failed = TRUE;
+		VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+		    "VK FSR native AA: %s, giving up until the next vid_restart or toggle-off; SSFX TAA takes over", reason);
 		return FALSE;
 	};
 
@@ -4604,7 +4598,18 @@ BOOL CRenderTarget::phase_ssfx_native_aa()
 	RenderTargetsVK.TransitionForCompute(cmd, img_out, FALSE);
 	vk_draw_state_invalidate();
 	if (!dispatched)
-		return fail("r5_fsr_dispatch failed");
+	{
+		//	r5_fsr_dispatch logged the reason. When it has given up (its latch tripped, or a context can no
+		//	longer be made), stop jittering and running barriers: the next frame_begin releases it.
+		m_naa_have_history = FALSE;
+		if (!r5_fsr_ensure_ready())
+		{
+			m_naa_failed = TRUE;
+			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
+			    "VK FSR native AA: FSR gave up, SSFX TAA takes over until the next vid_restart or toggle-off");
+		}
+		return FALSE;
+	}
 
 	//	Copy-back. Same-format targets (HDR10: rt_scene is A16B16G16R16F too) take the transfer; the SDR
 	//	A8R8G8B8 scene takes the copy shader, which also does the F16 -> UNORM conversion.
@@ -4617,7 +4622,6 @@ BOOL CRenderTarget::phase_ssfx_native_aa()
 		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 	}
 
-	g_naa_fail_run = 0;
 	m_naa_have_history = TRUE;
 	m_naa_last_frame = Device.dwFrame;
 	return TRUE;

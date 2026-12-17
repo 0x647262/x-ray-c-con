@@ -1712,11 +1712,12 @@ private:
 	//	This frame's gate verdict (native_aa_frame_begin): the scene is Halton-jittered and the TAA slot is
 	//	phase_ssfx_native_aa's. Mirrored into r5_fsr_native_aa_frame for ssfx_jitter.
 	BOOL m_naa_frame = FALSE;
-	//	r5_fsr_available() verdict for this Target, asked once the request first reaches that step: 0 not asked,
+	//	r5_fsr_ensure_ready() verdict for this Target, asked once the request first reaches that step: 0 not asked,
 	//	1 usable, -1 not usable (the reason was logged once by the gate).
 	int m_naa_avail = 0;
-	//	The dispatch itself fell over (target/copy-stage setup or r5_fsr_dispatch): latched for this Target so the
-	//	log carries the one line and every later frame goes straight to SSFX TAA.
+	//	The feature gave up: a target/copy-stage setup failure, or r5_fsr latched its dispatch failures. Latched
+	//	for this Target (cleared by an explicit toggle-off) so the log carries the one line and every later
+	//	frame goes straight to SSFX TAA without jitter.
 	BOOL m_naa_failed = FALSE;
 	//	What the gate last logged, so a line is written on a change of state and never per frame.
 	int m_naa_logged = 0;

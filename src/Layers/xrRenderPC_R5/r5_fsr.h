@@ -1,7 +1,7 @@
 #pragma once
 //	Dev-only FSR native AA: FidelityFX Super Resolution (SDK 2.4) used at a 1.0x render scale in
 //	place of the SSFX TAA resolve. All functions are render-thread only. Nothing here runs, and the
-//	FidelityFX DLL is not even loaded, until r5_fsr_available() is first called.
+//	FidelityFX DLL is not even loaded, until r5_fsr_ensure_ready() is first called.
 //
 //	The SDK is loaded dynamically: amd_fidelityfx_loader_vk.dll next to the exe, with ffxCreateContext /
 //	ffxDestroyContext / ffxConfigure / ffxQuery / ffxDispatch resolved through GetProcAddress. Only the
@@ -79,14 +79,18 @@ struct R5FsrFrame
 
 //	DLL loadable (loader + upscaler provider, resolved once and latched) AND a context exists, or could
 //	be created, for the current backbuffer size (Device.dwWidth x Device.dwHeight, the size CRenderTarget
-//	allocates its targets at). Creating it here means the one-line failure reason is logged before the
-//	caller touches any target. Logs the provider/version once per context. False is latched per failure
-//	reason (missing DLL for the process, creation failure per size), so polling this every frame is cheap.
-bool r5_fsr_available();
+//	allocates its targets at) and colour encoding (o.dx11_hdr10). It loads the DLL and creates contexts,
+//	so it is not a pure query: creating the context here means the one-line failure reason is logged before
+//	the caller touches any target. Logs the provider/version once per context. False is latched per failure
+//	reason (missing DLL for the process, creation failure per size/encoding, the failure latch below), so
+//	polling this every frame is cheap. After a failed r5_fsr_dispatch, false here means the feature has given
+//	up (until r5_fsr_shutdown()); the caller mirrors that and stops jittering the scene.
+bool r5_fsr_ensure_ready();
 
-//	Creates/recreates the context lazily on a size change (device-idle wait first), then records the
-//	upscale into f.cmd. False = the caller must run the TAA path this frame. Three consecutive dispatch
-//	failures disable the feature until r5_fsr_shutdown() is called.
+//	Creates/recreates the context lazily on a size or encoding change (device-idle wait first), then records
+//	the upscale into f.cmd. False = the caller must run the TAA path this frame. Three consecutive failed
+//	frames (rejected input or a failing dispatch) disable the feature until r5_fsr_shutdown() is called;
+//	this is the feature's only failure latch.
 bool r5_fsr_dispatch(const R5FsrFrame& f);
 
 //	Destroys the context and unloads the DLL; clears every latch. Safe to call repeatedly and when
