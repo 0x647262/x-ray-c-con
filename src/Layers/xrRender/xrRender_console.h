@@ -423,6 +423,8 @@ extern int r__vkdebug_gbuffer;
 // R5 dev-only FSR native AA (FSR upscaling at 1.0x replacing the SSFX TAA resolve), the user's request: 1/on/true.
 // Default 0, not saved to user.ltx. A request only - the R5 native-AA phase (r5_rendertarget_ssfx.cpp) decides per frame whether it is honoured.
 extern int r5_fsr_native_aa;
+// FSR provider index for A/B against the automatic choice (-1); read when the FSR context is (re)created.
+extern int r5_fsr_version;
 // TRUE for the frame the gate honoured the request: the scene is jittered with the Halton sequence and the
 // SSFX TAA resolve is replaced by the FSR dispatch. Latched once at the top of the scene block, before any draw reads ssfx_jitter.
 extern bool r5_fsr_native_aa_frame;

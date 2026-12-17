@@ -448,6 +448,7 @@ float ps_r4_hdr10_sun_dusk_end     = 21.0f; // r4-only, 24 hour format
 #if defined(USE_VK)
 int r__vkdebug_gbuffer = 0;
 int r5_fsr_native_aa = 0;
+int r5_fsr_version = -1;
 bool r5_fsr_native_aa_frame = false;
 #endif
 // Automatic residency controller (vkResidency.cpp) - default ON.
@@ -2131,11 +2132,15 @@ void xrRender_initconsole()
 	//	Dev-only FSR native AA (FSR upscaling at 1.0x in place of the SSFX TAA resolve). Registered on R5 only,
 	//	default off; falls back to the SSFX TAA path, with one log line, whenever FSR cannot run.
 	CMD2(CCC_VkBool, "r5_fsr_native_aa", &r5_fsr_native_aa);
+	//	FSR provider index for A/B (0 = newest, see the provider list logged when the context is created);
+	//	-1 = automatic (FSR 4.x when listed). Not saved; a change recreates the context.
+	CMD4(CCC_IntegerNoSave, "r5_fsr_version", &r5_fsr_version, -1, 15);
 #else
 	//	Inert here: an R4 session sharing user.ltx would otherwise print "Unknown
 	//	command" for the VK-only monitor and the VK-only FSR switch.
 	CMD1(CCC_VkOnlyInert, "vk_residency");
 	CMD1(CCC_VkOnlyInert, "r5_fsr_native_aa");
+	CMD1(CCC_VkOnlyInert, "r5_fsr_version");
 #endif
 	//	Persistent R5 tuning, registered in EVERY renderer EXE: R4 and R5 share
 	//	appdata/user.ltx, and an EXE that does not know a command prints

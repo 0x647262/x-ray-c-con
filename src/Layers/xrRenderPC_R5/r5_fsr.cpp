@@ -39,11 +39,13 @@ struct FsrState
 	ffxContext ctx = nullptr;
 	unsigned ctx_w = 0, ctx_h = 0;
 	bool ctx_hdr = false;   //	the colour encoding the context was created for (see create_context)
+	int ctx_version = -1;   //	r5_fsr_version the context was created under; a change recreates it
 	bool ctx_fresh = false; //	the next dispatch must carry reset: history of a new context is empty
 
 	//	One failed creation per (w,h,hdr) is logged and latched; a different key retries.
 	unsigned fail_w = 0, fail_h = 0;
 	bool fail_hdr = false;
+	int fail_version = -1;
 
 	int dispatch_failures = 0;
 	bool disabled = false;
@@ -203,18 +205,18 @@ bool query_providers(VkDeviceContext& dc, std::vector<Provider>& out)
 	return !out.empty();
 }
 
-//	Index of the provider to request. R5_FSR_VERSION=<index> forces one (dev A/B of ML vs analytic);
-//	otherwise the first provider whose display name carries a "4." (FSR 4.x, the ML one) wins, else the
-//	first listed, which is the loader's own default.
-size_t pick_provider(const std::vector<Provider>& v)
+//	Index of the provider to request. r5_fsr_version >= 0 forces that index (dev A/B of ML vs analytic; the
+//	provider list is logged at every context creation); -1, or an index the loader does not list, takes the
+//	first provider whose display name carries a "4." (FSR 4.x, the ML one), else the first listed, which is
+//	the loader's own default.
+size_t pick_provider(const std::vector<Provider>& v, int requested)
 {
-	char e[16] = {};
-	DWORD n = GetEnvironmentVariableA("R5_FSR_VERSION", e, DWORD(sizeof(e)));
-	if (n > 0 && n < sizeof(e))
+	if (requested >= 0)
 	{
-		long i = strtol(e, nullptr, 10);
-		if (i >= 0 && size_t(i) < v.size())
-			return size_t(i);
+		if (size_t(requested) < v.size())
+			return size_t(requested);
+		VkLog(ELogCategory::Device, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
+		    "FSR native AA: r5_fsr_version %d is out of range (%zu providers), using automatic selection", requested, v.size());
 	}
 	for (size_t i = 0; i < v.size(); ++i)
 		if (v[i].name.find("4.") != std::string::npos)
@@ -242,17 +244,18 @@ void destroy_context()
 	}
 	g.ctx_w = g.ctx_h = 0;
 	g.ctx_hdr = false;
+	g.ctx_version = -1;
 	g.ctx_fresh = false;
 }
 
-bool create_context(unsigned w, unsigned h, bool hdr)
+bool create_context(unsigned w, unsigned h, bool hdr, int version)
 {
 	VkDeviceContext dc = device_context();
 	std::vector<Provider> providers;
 	if (!query_providers(dc, providers))
 		return false;
 
-	const size_t chosen = pick_provider(providers);
+	const size_t chosen = pick_provider(providers, version);
 	for (size_t i = 0; i < providers.size(); ++i)
 		VkLog(ELogCategory::Device, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
 		    "FSR native AA: provider[%zu] id=0x%llx '%s'%s", i, (unsigned long long)providers[i].id,
@@ -331,6 +334,7 @@ bool create_context(unsigned w, unsigned h, bool hdr)
 			g.ctx_w = w;
 			g.ctx_h = h;
 			g.ctx_hdr = hdr;
+			g.ctx_version = version;
 			g.ctx_fresh = true;
 
 			ffxQueryGetProviderVersion pv{};
@@ -368,20 +372,23 @@ bool create_context(unsigned w, unsigned h, bool hdr)
 //	True when a context for exactly (w,h,hdr) exists afterwards. A size or encoding change destroys the old one first.
 bool ensure_context(unsigned w, unsigned h, bool hdr)
 {
-	if (g.ctx && g.ctx_w == w && g.ctx_h == h && g.ctx_hdr == hdr)
+	const int version = r5_fsr_version;
+	if (g.ctx && g.ctx_w == w && g.ctx_h == h && g.ctx_hdr == hdr && g.ctx_version == version)
 		return true;
-	if (w == g.fail_w && h == g.fail_h && hdr == g.fail_hdr && w != 0)
+	if (w == g.fail_w && h == g.fail_h && hdr == g.fail_hdr && version == g.fail_version && w != 0)
 		return false; //	already failed (and logged) for this key
 	destroy_context();
-	if (create_context(w, h, hdr))
+	if (create_context(w, h, hdr, version))
 	{
 		g.fail_w = g.fail_h = 0;
 		g.fail_hdr = false;
+		g.fail_version = -1;
 		return true;
 	}
 	g.fail_w = w;
 	g.fail_h = h;
 	g.fail_hdr = hdr;
+	g.fail_version = version;
 	return false;
 }
 
