@@ -430,7 +430,8 @@ bool r5_fsr_dispatch(const R5FsrFrame& f)
 	d.upscaleSize = {f.width, f.height};
 	d.enableSharpening = f.sharpness > 0.f;
 	d.sharpness = f.sharpness < 0.f ? 0.f : (f.sharpness > 1.f ? 1.f : f.sharpness);
-	d.frameTimeDelta = f.frame_time_ms > 0.f ? f.frame_time_ms : 16.6f;
+	//	The SDK debug check rejects < 1 ms and Device.fTimeDelta can floor far below that.
+	d.frameTimeDelta = f.frame_time_ms > 0.f ? (f.frame_time_ms < 1.f ? 1.f : (f.frame_time_ms > 1000.f ? 1000.f : f.frame_time_ms)) : 16.6f;
 	d.preExposure = 1.f;
 	d.reset = f.reset || g.ctx_fresh; //	a context created this frame has no history to keep
 	d.cameraNear = f.near_z;
