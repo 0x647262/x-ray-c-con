@@ -6911,7 +6911,10 @@ void CRenderTarget::phase_accumulate()
 		//	See clears_before_loop. Zero is correct; any non-zero value is a
 		//	wipe inside the loop, and "last=accum" names rt_Accumulator as the
 		//	target that received it.
-		const u32 clears_in_loop = RenderScopeVK.ColorClearOpens() - clears_before_loop;
+		//	The first volumetric cone opens rt_vol_spot with its lazy clear inside this loop; that is not a wipe.
+		const u32 lazy_vol_spot_clear = (m_vol_spot_written_this_frame && 15 != r__vkdebug_gbuffer) ? 1u : 0u;
+		const u32 clears_total = RenderScopeVK.ColorClearOpens() - clears_before_loop;
+		const u32 clears_in_loop = clears_total >= lazy_vol_spot_clear ? clears_total - lazy_vol_spot_clear : 0u;
 		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK accum clears: %u in loop (0 expected) | last=%s | %u draws off-target",
 		    clears_in_loop,
 		    (rt_Accumulator && RenderScopeVK.LastColorClearView() == rt_Accumulator->pRT)

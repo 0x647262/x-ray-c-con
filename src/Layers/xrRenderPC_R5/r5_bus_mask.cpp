@@ -1315,8 +1315,8 @@ void r5_bus_mask_gather_hidden()
 			}
 		if (!seen)
 			continue;
-		// occlusion is asked directly: hom_dynamic_visible answers visible while the dynamic HOM flag is
-		// off, and an occluded hidden object has no mask to draw. An object on the layer draws through walls.
+		// occlusion is asked directly: a hidden-layer object is gathered because it is occluded, and an
+		// occluded hidden object has no mask to draw. An object on the layer draws through walls.
 		if (!(r->renderable.bus_mask & g_r5_bus_hidden & g_r5_bus_layer) &&
 		    !RImplementation.HOM.visible(S->spatial.sphere))
 			continue;

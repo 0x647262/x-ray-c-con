@@ -4633,9 +4633,9 @@ BOOL CRenderTarget::phase_ssfx_native_aa()
 	f.sharpness = ps_ssfx_upscaler_sharp < 0.f ? 0.f : (ps_ssfx_upscaler_sharp > 1.f ? 1.f : ps_ssfx_upscaler_sharp);
 
 	//	History is only continuous across consecutive successful dispatches on real main-camera frames:
-	//	m_history_valid is the TAA path's own latch (first frame, vid_restart, level load/unload, menu and SVP
-	//	gaps); the rest are this pass's own - a fallback or skipped frame since the last dispatch, and a camera
-	//	jump (teleport, cut-scene) that the colour history cannot bridge.
+	//	m_history_valid is the TAA path's own latch (first frame, vid_restart, level load/unload, menu gaps);
+	//	the rest are this pass's own - a fallback or skipped frame since the last dispatch (an SVP frame is
+	//	one, via m_naa_last_frame), and a camera jump (teleport, cut-scene) that the colour history cannot bridge.
 	bool reset = !RImplementation.m_history_valid || !m_naa_have_history || (m_naa_last_frame + 1u != Device.dwFrame);
 	if (!reset)
 	{

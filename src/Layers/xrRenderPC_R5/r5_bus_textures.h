@@ -15,9 +15,9 @@
 // Not covered here: render-target and history lanes (`bus_<id>_prev`, r5_bus_targets.h),
 // `Buffer<T> bus_<id>` / `$user$busbuf*_` buffer lanes (r5_bus_buffers.h), UAV outputs and compute
 // passes (r5_bus_passes.h) and readbacks (r5_bus_readback.h); the device-create hook in r5_device_render.cpp
-// enables them (set_enable_targets, enable_buffers, enable_gpu_lanes, set_pass_slots). Masks are
-// not implemented: ShaderBus::enable_mask() is deliberately NOT called, because it advertises a
-// capability to scripts (masks()) that must not be claimed before the renderer implements it.
+// enables them (set_enable_targets, enable_buffers, enable_gpu_lanes, set_pass_slots), and calls
+// ShaderBus::enable_mask() only when the device can blend into R32_SFLOAT, so masks() is never
+// advertised without an implementation behind it (r5_bus_mask.h).
 #pragma once
 
 // Once per frame from CRenderDeviceRenderR5::Begin(), after the frame slot is

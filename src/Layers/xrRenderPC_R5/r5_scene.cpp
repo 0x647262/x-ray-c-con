@@ -4556,7 +4556,7 @@ void CRender::Render()
 		//	The sun march PRODUCES into the volumetric accumulator and the spot
 		//	combine CONSUMES it, tonemapping the sum once, so the producer must
 		//	run first or the shafts are written after the only pass that would
-		//	read them. The accumulator is cleared earlier in the frame, so
+		//	read them. The accumulator is cleared by the lighting phase, so
 		//	neither block needs a clear of its own.
 		{
 			R5_PHASE(R5P_volsun);
@@ -4671,7 +4671,10 @@ void CRender::Render()
 				R5_PHASE(R5P_ssfx_taa);
 				//	FSR native AA owns the slot on a frame the gate honoured it; a failed dispatch leaves
 				//	rt_scene as the combine left it and the frame takes the SSFX TAA path below.
-				if (!(Target->native_aa_frame() && Target->phase_ssfx_native_aa()) &&
+				//	An SVP frame resolves nothing: m_history_valid stays true across it, so TAA here would
+				//	blend the scope image against the main camera's rt_prev_color and overwrite rt_ssfx_taa
+				//	and rt_prev_color with it.
+				if (!m_svp_frame && !(Target->native_aa_frame() && Target->phase_ssfx_native_aa()) &&
 				    RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0.f)
 					Target->phase_ssfx_taa();
 			}
@@ -4685,7 +4688,9 @@ void CRender::Render()
 			//	consumer (AO, IL, SSR, TAA) has read last frame's value, and
 			//	before the HUD/scope passes below, none of which write
 			//	rt_Position.
-			if (ssfx_prevpos_required)
+			//	Not on an SVP frame: the copy would replace the main camera's previous position with the
+			//	scope camera's.
+			if (ssfx_prevpos_required && !m_svp_frame)
 				Target->ssfx_prevpos_update();
 
 			//	R4's order for the rest of the SSS block, counted in the 3DSS
@@ -4742,7 +4747,9 @@ void CRender::Render()
 				R5_PHASE(R5P_smaa);
 				Target->phase_smaa();
 			}
-			if (ssfx_prevpos_required)
+			//	Not on an SVP frame: the copy would replace the main camera's previous position with the
+			//	scope camera's.
+			if (ssfx_prevpos_required && !m_svp_frame)
 				Target->ssfx_prevpos_update();
 		}
 		{
