@@ -294,6 +294,9 @@
     <ClInclude Include="..\xrRenderVK\vkRenderTarget.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
+    <ClInclude Include="..\xrRenderVK\vkDevTools.h">
+      <Filter>Vulkan</Filter>
+    </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkDraw.h">
       <Filter>Vulkan</Filter>
     </ClInclude>

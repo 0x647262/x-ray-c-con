@@ -117,6 +117,7 @@
     <ClInclude Include="..\xrRenderVK\vkSH_Texture.h" />
     <ClInclude Include="..\xrRenderVK\vkResidency.h" />
     <ClInclude Include="..\xrRenderVK\vkRenderTarget.h" />
+    <ClInclude Include="..\xrRenderVK\vkDevTools.h" />
     <ClInclude Include="..\xrRenderVK\vkDraw.h" />
     <ClInclude Include="..\xrRenderVK\vkDStreams.h" />
     <ClInclude Include="..\xrRenderVK\vkLog2Hist.h" />

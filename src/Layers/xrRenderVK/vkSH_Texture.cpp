@@ -1002,10 +1002,9 @@ void r5_skip_census_totals(u32& out_loads, u32 out_content[3], u32 out_pressure[
 //
 //	Resolution decides only WHICH file is read and says nothing about it;
 //	whether an outcome deserves an operator warning is loader policy, held
-//	by r5_resolve_dds_path below. The read-only source-info query
-//	(renderer_texture_source_info) resolves through this same core precisely
-//	because it must NOT inherit that policy: a diagnostic adds no records of
-//	its own, and refuses to describe a stand-in as if it were the asset.
+//	by r5_resolve_dds_path below. A read-only query resolves through this same
+//	core precisely because it must NOT inherit that policy: it adds no records
+//	of its own and refuses to describe a stand-in as if it were the asset.
 enum class R5TexSource
 {
 	Asset,       // the logical name's own file
@@ -1333,55 +1332,6 @@ u32 r5_dds_original_mips(LPCSTR name)
 	const u32 mips = TexturesVK.PeekDDSMips(file->pointer(), file->length());
 	FS.r_close(file);
 	return mips ? mips : 1;
-}
-
-//	Paired texture mip/LOD diagnostic (`r__tex_lod`, xrRender_console.cpp):
-//	the ON-DISK facts about the asset behind a logical texture name, before
-//	r5_texture_content_skip / HeapPressureSkip / vk_residency drops anything.
-//	Deliberately the same signature R4 defines in xrRenderDX10/dx10Texture.cpp,
-//	so the one console command reads identically on both backends.
-//
-//	Resolves through r5_resolve_dds_path_quiet, not the loader-facing wrapper:
-//	a diagnostic reports what a load WOULD read without emitting a record of
-//	its own, so one command invocation stays one structured record. A "_bump"
-//	name whose asset is absent, or one a no_bump switch overrides, is therefore
-//	still reported against the neutral dummy the loader would really have read,
-//	while a name that resolves to nothing at all is reported as FALSE rather
-//	than described through the editor's red-text stand-in - that header states
-//	facts about ed_not_existing_texture, not about this name, so the caller
-//	prints n/a instead.
-//
-//	out_format is left untouched and out_format_known FALSE: this backend has
-//	no header-only source-format query. Decoding one means repeating
-//	CreateFromDDS's pixel-format/DX10 branch, i.e. the second DDS parser
-//	VK_TextureRegistry::PeekDDSMips exists to avoid - so the field is reported
-//	as n/a rather than inferred from the resident VkFormat (which is the
-//	POST-load format and would be a different fact wearing the same name).
-//	out_width/out_height stay untouched for a PNG payload behind a logical
-//	.dds name, which declares no DDS header to read an extent from.
-BOOL renderer_texture_source_info(LPCSTR name, u32& out_width, u32& out_height, u32& out_mips,
-                                  u32& out_format, BOOL& out_format_known)
-{
-	string_path fname, fn;
-	R5TexSource kind = R5TexSource::Asset;
-	if (!r5_resolve_dds_path_quiet(name, fname, fn, kind) || R5TexSource::NotExisting == kind)
-		return FALSE;
-	IReader* file = FS.r_open(fn);
-	if (!file)
-		return FALSE;
-	u32 width = 0, height = 0;
-	const u32 mips = TexturesVK.PeekDDSMips(file->pointer(), file->length(), &width, &height);
-	FS.r_close(file);
-	if (0 == mips)
-		return FALSE; // not a payload CreateFromDDS could parse either
-
-	out_mips = mips;
-	if (width)
-		out_width = width;
-	if (height)
-		out_height = height;
-	out_format_known = FALSE;
-	return TRUE;
 }
 
 //	Runs on a textures_load_tasks worker, or synchronously from a caller that
