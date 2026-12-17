@@ -1318,7 +1318,14 @@ static class ssfx_upscaling_setup : public R_constant_setup
 {
     virtual void setup(R_constant* C)
     {
-        RCache.set_c(C, ssfx_effective_upscaler(), Device.Current_RenderScale, ps_ssfx_taa.x, 0 ); // 0 NO - 1 FSR - 2 DLSS
+#if defined(USE_VK)
+        //	Shaders gate temporal dithering on (x + z) > 0; with the SSFX TAA off, the FSR
+        //	native AA frame would otherwise leave both at 0 and the jittered scene unfiltered.
+        const int upscaler = r5_fsr_native_aa_frame ? (int)Device.Upscalers::FSR : ssfx_effective_upscaler();
+#else
+        const int upscaler = ssfx_effective_upscaler();
+#endif
+        RCache.set_c(C, upscaler, Device.Current_RenderScale, ps_ssfx_taa.x, 0 ); // 0 NO - 1 FSR - 2 DLSS
     }
 }    binder_ssfx_upscaling_setup;
 
