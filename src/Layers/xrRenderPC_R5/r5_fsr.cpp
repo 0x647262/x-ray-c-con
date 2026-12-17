@@ -206,10 +206,14 @@ void destroy_context()
 	if (g.ctx)
 	{
 		//	Frames still in flight reference the context's internal images and pipelines; the callers that
-		//	reach here (size change, shutdown) accept the stall.
+		//	reach here (size change, shutdown) accept the stall. Loader/residency threads submit on the same
+		//	queue, so the idle wait runs under queue_guard (vkHW.h); the upload wait stays outside it and the
+		//	flush inside it keeps the queue_guard -> upload batch guard order.
 		if (HWVK.device)
 		{
 			(void)HWVK.DrainUploads();
+			VK_QueueGuard guard(HWVK.queue_guard);
+			HWVK.FlushUploadBatch();
 			vkDeviceWaitIdle(HWVK.device);
 		}
 		g.destroy_fn(&g.ctx, nullptr);

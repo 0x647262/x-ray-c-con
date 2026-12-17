@@ -4382,8 +4382,9 @@ static bool g_naa_fsr_touched = false;
 static constexpr u32 k_naa_max_fail_run = 8;
 static u32 g_naa_fail_run = 0;
 
-//	Frees the copy-back list and destroys the FSR context. Waits for the GPU first: a context destroyed under
-//	in-flight dispatches frees images they still read. Safe to call repeatedly and when FSR was never used.
+//	Frees the copy-back list and destroys the FSR context. r5_fsr_shutdown waits for the GPU (under the queue
+//	lock) before it destroys a context: a context destroyed under in-flight dispatches frees images they still
+//	read. Safe to call repeatedly and when FSR was never used.
 void r5_ssfx_native_aa_teardown()
 {
 	xr_delete(g_naa_copy_from_aa);
@@ -4391,8 +4392,6 @@ void r5_ssfx_native_aa_teardown()
 	if (!g_naa_fsr_touched)
 		return;
 	g_naa_fsr_touched = false;
-	if (HWVK.device)
-		vkDeviceWaitIdle(HWVK.device);
 	r5_fsr_shutdown();
 }
 
