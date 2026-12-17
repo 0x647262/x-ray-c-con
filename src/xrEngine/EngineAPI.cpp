@@ -92,6 +92,8 @@ void __cdecl dummy(void)
 #endif
 	#pragma comment(lib, "xrRender_R5.lib")
 	#pragma comment(lib, "vulkan-1.lib")
+	// vulkan-1.dll is delay-loaded (xrEngine.vcxproj DelayLoadDLLs); the thunks need the delay-load helper.
+	#pragma comment(lib, "delayimp.lib")
 #endif
 
 CEngineAPI::CEngineAPI()
