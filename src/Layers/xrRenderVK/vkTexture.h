@@ -185,11 +185,11 @@ public:
 	// compute skipped mips without re-deriving file layout rules a second time.
 	//
 	// out_width/out_height, when supplied, receive the same header's declared
-	// top-level extent - the ON-DISK source size before any skip, which the
-	// paired texture mip/LOD diagnostic (r__tex_lod, xrRender_console.cpp)
-	// reports next to the resident image's extent. Left UNTOUCHED for a PNG
-	// payload and on every failure return, so a caller that pre-zeroes them
-	// can tell "not available" from a real extent. Source FORMAT is
+	// top-level extent - the ON-DISK source size before any skip, for diagnostics
+	// that report it next to the resident image's extent. Left UNTOUCHED for a PNG
+	// payload and on every failure return, so a caller that pre-zeroes them can
+	// tell "not available" from a real extent.
+	// Source FORMAT is
 	// deliberately not offered: decoding it is CreateFromDDS's pixel-format/
 	// DX10 branch, and duplicating that here would be the second parser this
 	// peek exists to avoid.
@@ -275,10 +275,9 @@ public:
 	// uses these two to refuse a cube/array/volume image before ever
 	// admitting a demote/promote task; CreateFromDDS/Create's own callers
 	// don't need them, hence a separate query rather than widening DescOf.
-	// out_format, when supplied, receives the record's VkFormat as a plain
-	// u32 - the paired texture mip/LOD diagnostic (r__tex_lod,
-	// xrRender_console.cpp) reports it, because CTexture::desc.Format is
-	// never filled on this backend (vkSH_Texture.cpp's desc_update).
+	// out_format, when supplied, receives the record's VkFormat as a plain u32,
+	// for diagnostics: CTexture::desc.Format is never filled on this backend
+	// (vkSH_Texture.cpp's desc_update).
 	BOOL Shape(VkImage image, u32& width, u32& height, u32& mips, u32& layers, u32& depth,
 	           u32* out_format = nullptr);
 

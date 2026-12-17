@@ -40,7 +40,7 @@ struct VK_SamplerDesc
     }
 };
 
-// Set 0 (3B-3, VK-07/PAR-02): the canonical samplers the first descriptor set
+// Set 0: the canonical samplers the first descriptor set
 // of every graphics pipeline layout carries, bound once per command buffer. A
 // shader's `smp_*` variable whose name is in the table keeps (set 0, binding N)
 // with N its table index, and every other resource of a graphics module moves
@@ -133,12 +133,10 @@ public:
 
     // The values GetOrCreate folds into EVERY sampler it builds, as the cache
     // currently holds them (post the setters' own change filter, pre the
-    // per-device clamp GetOrCreate applies). Read by the paired texture
-    // mip/LOD diagnostic (r__tex_lod, xrRender_console.cpp) so a report
-    // states the anisotropy and mip bias the next created sampler actually
-    // carries, rather than re-reading ps_r__tf_Anisotropic/ps_r__tf_Mipbias
-    // and inferring that the cache agrees. R4's dx10SamplerStateCache
-    // exposes the identical pair.
+    // per-device clamp GetOrCreate applies). Lets a diagnostic state the
+    // anisotropy and mip bias the next created sampler actually carries, rather
+    // than re-reading ps_r__tf_Anisotropic/ps_r__tf_Mipbias and inferring that the
+    // cache agrees. R4's dx10SamplerStateCache exposes the identical pair.
     //	Under m_guard, like the setters that write them.
     u32 GetMaxAnisotropy() const;
     float GetMipLodBias() const;
