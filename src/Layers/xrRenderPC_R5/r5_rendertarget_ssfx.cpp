@@ -4551,8 +4551,9 @@ BOOL CRenderTarget::phase_ssfx_native_aa()
 	f.width = rt_scene->dwWidth;
 	f.height = rt_scene->dwHeight;
 	const Fvector2& halton = Device.HaltonJittering[Device.dwFrame % 72];
+	//	Raw Halton value: the engine-to-FSR Y flip lives in r5_fsr.cpp (kJitterYSign) only.
 	f.jitter_x = halton.x;
-	f.jitter_y = -halton.y;
+	f.jitter_y = halton.y;
 	f.motion_scale_x = -float(f.width);
 	f.motion_scale_y = -float(f.height);
 	f.frame_time_ms = Device.fTimeDelta * 1000.f;
