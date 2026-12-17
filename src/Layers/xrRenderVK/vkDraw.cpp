@@ -5719,7 +5719,9 @@ void vk_mdi_window_take(VkMdiWindow& out)
 // assembling and pushing every time is the right amount of machinery here.
 // ---------------------------------------------------------------------------
 //	Collects the image barriers one dispatch needs into a single
-//	vkCmdPipelineBarrier2 (VK-09/VK-10) instead of one call per image. Each Add
+//	vkCmdPipelineBarrier2 (VK-09/VK-10) instead of one call per image; the final
+//	Flush also carries the dispatch's buffer barriers, so a dispatch records one
+//	barrier call before and one after. Each Add
 //	asks both registries for the barrier(s) it would have recorded (neither
 //	records anything, and each ignores an image it does not own or that already
 //	rests in the wanted layout) and queues them; Flush emits the lot. An image
@@ -5735,11 +5737,13 @@ struct R5_ComputeBarrierBatch
 	u32 count = 0;
 	u32 queued_count = 0;
 
-	void Flush(VkCommandBuffer cmd)
+	void Flush(VkCommandBuffer cmd, const VkBufferMemoryBarrier2* buffer_barriers = nullptr, u32 buffer_count = 0)
 	{
-		if (!count)
+		if (!count && !buffer_count)
 			return;
 		VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+		di.bufferMemoryBarrierCount = buffer_count;
+		di.pBufferMemoryBarriers = buffer_barriers;
 		di.imageMemoryBarrierCount = count;
 		di.pImageMemoryBarriers = barriers;
 		vkCmdPipelineBarrier2(cmd, &di);
@@ -6139,18 +6143,14 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 		}
 	}
 
-	//	Every layout transition the walk above queued, before anything reads or
-	//	writes the images (the push below only names them).
-	pre_barriers.Flush(cmd);
-
 	//	Buffer barriers before the dispatch: each written live buffer against
 	//	everything that touched it before (see r5_texel_buffer_barrier), and an
 	//	indirect args buffer made visible to INDIRECT_COMMAND_READ - a compute
 	//	write or a transfer (a CPU row upload) of it is the source.
+	VkBufferMemoryBarrier2 pre[MaxWrites + 1];
+	u32 pre_count = 0;
 	if (set_ready)
 	{
-		VkBufferMemoryBarrier2 pre[MaxWrites + 1];
-		u32 pre_count = 0;
 		for (u32 i = 0; i < live_count; ++i)
 			if (live_written[i])
 				r5_texel_buffer_barrier(pre[pre_count++], live_buffers[i], FALSE);
@@ -6168,14 +6168,11 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 			a.offset = 0;
 			a.size = VK_WHOLE_SIZE;
 		}
-		if (pre_count)
-		{
-			VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-			di.bufferMemoryBarrierCount = pre_count;
-			di.pBufferMemoryBarriers = pre;
-			vkCmdPipelineBarrier2(cmd, &di);
-		}
 	}
+	//	Every layout transition the walk above queued, with those buffer barriers,
+	//	in one call before anything reads or writes the resources (the push below
+	//	only names them).
+	pre_barriers.Flush(cmd, pre, pre_count);
 
 	//	pso.set0 (3.5C-3): a kernel whose Set 0 exceeds maxPushDescriptors takes
 	//	an allocated set (write it, bind it) instead of the push. The UAV
@@ -6208,6 +6205,8 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 		HWVK.vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pso.layout, R5_SET_COMPUTE_DRAW,
 		                            write_count, writes);
 
+	VkBufferMemoryBarrier2 post[MaxWrites];
+	u32 post_count = 0;
 	if (set_ready)
 	{
 		if (indirect)
@@ -6218,27 +6217,19 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 		//	The storage writes of this dispatch against every later consumer of
 		//	each written live buffer - the next dispatch of a multi-run pass, the
 		//	draws that read the lane, a readback copy, an indirect args read.
-		VkBufferMemoryBarrier2 post[MaxWrites];
-		u32 post_count = 0;
 		for (u32 i = 0; i < live_count; ++i)
 			if (live_written[i])
 				r5_texel_buffer_barrier(post[post_count++], live_buffers[i], TRUE);
-		if (post_count)
-		{
-			VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-			di.bufferMemoryBarrierCount = post_count;
-			di.pBufferMemoryBarriers = post;
-			vkCmdPipelineBarrier2(cmd, &di);
-		}
 	}
 
 	//	Restore every UAV to the layout the graphics path assumes, so the draw
 	//	that reads this dispatch's output next needs no special case for it.
 	//	Both calls are no-ops on a surface their own registry did not create.
+	//	The buffer barriers above go out in the same call.
 	R5_ComputeBarrierBatch post_barriers;
 	for (u32 i = 0; i < uav_count; ++i)
 		post_barriers.Add(cmd, uav_images[i], FALSE);
-	post_barriers.Flush(cmd);
+	post_barriers.Flush(cmd, post, post_count);
 
 	if (set_ready)
 		++DrawStatsVK.dispatches;
