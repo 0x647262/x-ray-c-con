@@ -222,6 +222,16 @@ namespace
 	// demand window above: it is the weaker, coarser signal (a bind with no
 	// size attached), so it gets the benefit of the doubt for longer.
 	constexpr u32 k_auto_recent_frames = 600; // ~10s @ 60 fps
+	// Smallest longest-edge the controller will demote a texture to on its own
+	// (a content/operator requested_skip may still force lower). Neither
+	// demand signal is a size bound: vk_projected_pixels_max is the bounding
+	// sphere's screen diameter (r5_vk_demand.cpp) and knows nothing about UV
+	// repeat, and "no signal" is just absence of a bind. A tiled terrain/wall
+	// texture covering a few projected pixels but repeated across a large
+	// surface would otherwise collapse to its 1x1 tail mip. 256 keeps the
+	// saving almost whole (a 256 mip chain is ~1/256 of a 4096 one) while
+	// bounding that blur; textures at or under 256 are never demoted.
+	constexpr u32 k_auto_min_resident_dim = 256;
 	// "Stale beyond recent+dwell" - the emergency cold-eviction candidate
 	// filter's own staleness bar, well above
 	// k_auto_recent_frames alone: a texture only qualifies once it has
@@ -575,6 +585,10 @@ namespace
 		{
 			c.fail_reason = nullptr;
 			c.candidate_bytes = TexturesVK.MarkCandidate(c.candidate);
+			// DemoteMips reports no byte count; the registry's size for the
+			// surviving image is the footprint the publish step records.
+			if (to_skip > from_skip)
+				c.mem_usage = u32(std::min<u64>(c.candidate_bytes, u32(-1)));
 			worker_bytes = c.candidate_bytes;
 			if (worker_bytes)
 			{
@@ -951,6 +965,19 @@ namespace
 			wanted = original_mips - 1;
 		}
 
+		// Demotion only: clamp to the largest skip that still leaves a
+		// k_auto_min_resident_dim longest edge. A wanted at or below
+		// resident_skip comes from real demand (promotion recovery of a
+		// load-time HeapPressureSkip) and is left untouched, and the clamp
+		// never lands below resident_skip, so it can neither start a
+		// promotion nor undo a smaller content-requested size.
+		if (wanted > resident_skip)
+		{
+			u32 dim_floor_skip = 0;
+			for (u32 d = _max(width, height) << resident_skip; (d >> 1) >= k_auto_min_resident_dim; d >>= 1)
+				++dim_floor_skip;
+			wanted = _max(_min(wanted, dim_floor_skip), resident_skip);
+		}
 		wanted = _max(wanted, requested_skip);   // never better than the content/operator floor
 		wanted = _min(wanted, original_mips - 1); // never past the mip chain
 		return wanted;
@@ -1343,10 +1370,8 @@ namespace
 			for (u32 i = 0; i < 5; ++i) s_prev_skip_pressure[i] = skip_pressure_now[i];
 			for (u32 i = 0; i < 7; ++i) s_prev_skip_total[i] = skip_total_now[i];
 
-			// MainAndDedicated, NOT gated on dxdebug - matching the other
-			// correlatable lanes (VK vram budget:/floor:/skip:). The regime: lane
-			// is DedicatedOnly since it is a 2 s heartbeat.
-			RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
+			// Periodic census: dedicated sink only, like the regime: lane.
+			RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 			    "VK vram sweep: sweep=%u | elapsed_ms=%u | window_ms=%u (%s) | "
 			    "regime=%s | raw_headroom=%d MB | target_headroom=%d MB | form_candidates=%s | suppressed_by=%s | "
 			    "promote_candidates=%u | promote_deficit_sum=%u | demote_candidates=%u | "
@@ -3330,6 +3355,10 @@ void r5_vk_residency_tick()
 		else
 			++s_demotion_publishes;
 		t->surface_set((ID3DBaseTexture*)c.candidate);
+		// The footprint the budget/eviction accounting reads
+		// (_GetMemoryUsage, _DumpMemoryUsage, EvictStalledTextures) must follow
+		// the resident image, not the size it first loaded at.
+		t->flags.MemoryUsage = c.mem_usage;
 		t->invalidate_desc_cache();
 		TexturesVK.Release(c.candidate);
 		u32 credit_earned_kb_this_event = 0;

@@ -1940,7 +1940,7 @@ void CRender::render_scene_static()
 		//	of every frame's distort elements.
 		if (V->shader && o.distortion_enabled)
 		{
-			ShaderElement* Ed = &*V->shader->E[4];
+			ShaderElement* Ed = V->shader->E[4]._get();
 			if (Ed && Ed->flags.bDistort)
 				m_distort.push_back({V, Ed, Fidentity, FALSE, nullptr, FALSE, distSQ});
 		}
@@ -2000,7 +2000,7 @@ void CRender::render_scene_static()
 		//	wmark one, so a B2F emissive goes to the forward list only.
 		if (E->flags.bEmissive)
 		{
-			ShaderElement* Ee = &*V->shader->E[4];
+			ShaderElement* Ee = V->shader->E[4]._get();
 			if (Ee)
 				m_emissive.push_back({V, Ee, Fidentity, FALSE, FALSE, nullptr, ssa});
 		}
@@ -3202,7 +3202,7 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 		//	are already drained, a push here is a dead entry.
 		if (!smap && !m_particles_draining && o.distortion_enabled)
 		{
-			ShaderElement* Ed = &*V->shader->E[4];
+			ShaderElement* Ed = V->shader->E[4]._get();
 			if (Ed && Ed->flags.bDistort)
 				m_distort.push_back({V, Ed, *xform, m_in_hud, val_pObject, TRUE, distSQ, val_fCustomFOV});
 		}
@@ -3227,7 +3227,7 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 		//	sight inserts their glow in first person.
 		if (!smap && !m_particles_draining && E && E->flags.bEmissive && (m_in_hud || !E->flags.bStrictB2F))
 		{
-			ShaderElement* Ee = &*V->shader->E[4];
+			ShaderElement* Ee = V->shader->E[4]._get();
 			if (Ee)
 			{
 				//	R4's cam-attached emissive bucket, mapCamAttachedSorted.Emissive, is filled (r__dsgraph_build.cpp) but never drawn:

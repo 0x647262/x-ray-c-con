@@ -10,6 +10,7 @@
 #include "vkLog.h"
 #include "vkHW.h"
 #include "../xrRender/RenderDebug.h"
+#include <mutex>
 
 // MainAndDedicated/PreferDedicated-with-sink-off records reach the main log,
 // where xrLogger::EnqueueRenderer decorates them with the console mark chosen
@@ -71,9 +72,14 @@ struct R5_ReportEntry
 	u32 count = 0;
 };
 static R5_ReportEntry s_reports[32];
+//	Both dedupe tables are reached from the render thread and from loader and
+//	residency workers; the find-or-insert and the reset are not atomic on their
+//	own. Only diagnostic paths land here, so one uncontended lock is enough.
+static std::mutex s_report_guard;
 
 bool r5_report_once(LPCSTR what, u32 limit)
 {
+	std::lock_guard<std::mutex> lock(s_report_guard);
 	for (R5_ReportEntry& e : s_reports)
 	{
 		if (e.what == what)
@@ -109,6 +115,7 @@ static LPCSTR s_slot_seen[64];
 
 bool r5_slot_once(LPCSTR name)
 {
+	std::lock_guard<std::mutex> lock(s_report_guard);
 	for (LPCSTR& e : s_slot_seen)
 	{
 		if (e == name)
@@ -136,6 +143,7 @@ void r5_report_gap(LPCSTR what)
 
 void r5_report_reset()
 {
+	std::lock_guard<std::mutex> lock(s_report_guard);
 	for (R5_ReportEntry& e : s_reports)
 	{
 		e.what = nullptr;

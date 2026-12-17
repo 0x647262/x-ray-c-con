@@ -864,6 +864,18 @@ VkImage VK_TextureRegistry::Create(LPCSTR debug_name, const Desc& desc, const vo
 	rec.layers = desc.layers;
 	rec.depth = desc.depth;
 
+	//	A cube DDS with arraySize > 1 carries 6 * arraySize layers and needs a
+	//	CUBE_ARRAY view; a CUBE view over more than 6 layers is invalid. The
+	//	array view type is only legal with the imageCubeArray device feature.
+	const bool cube_array = desc.cube && desc.layers > 6;
+	if (cube_array && !HWVK.has_image_cube_array)
+	{
+		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+		    "VK textures: cube array '%s' (%u layers) needs imageCubeArray, which this device lacks",
+		    debug_name, desc.layers);
+		return VK_NULL_HANDLE;
+	}
+
 	VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
 	ici.imageType = desc.depth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
 	ici.format = desc.format;
@@ -893,7 +905,7 @@ VkImage VK_TextureRegistry::Create(LPCSTR debug_name, const Desc& desc, const vo
 
 	VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
 	vci.image = rec.image;
-	vci.viewType = desc.cube ? VK_IMAGE_VIEW_TYPE_CUBE
+	vci.viewType = desc.cube ? (cube_array ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY : VK_IMAGE_VIEW_TYPE_CUBE)
 		: (desc.depth > 1 ? VK_IMAGE_VIEW_TYPE_3D
 		: (desc.layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D));
 	rec.view_type = vci.viewType;
@@ -1458,11 +1470,12 @@ static VkComponentMapping r5_ddspf_swizzle(const DDS_PIXELFORMAT& pf)
 
 	//	A8: alpha only. Vulkan core has no A8 (VK_FORMAT_A8_UNORM_KHR needs
 	//	maintenance5), so the bytes go in as R8 and the view presents them as
-	//	(1,1,1,R) - white with the stored alpha, which is what a font atlas is
-	//	and what a shader sampling .a expects.
+	//	(0,0,0,R). R4's D3DX11 loader maps a legacy 8-bit DDPF_ALPHA file to
+	//	DXGI_FORMAT_A8_UNORM, which samples exactly that; it is also what the
+	//	DX10-header A8 path (r5_dxgi_swizzle) already produces.
 	if ((pf.flags & DDPF_ALPHA) && !(pf.flags & DDPF_RGB) && 8 == pf.rgbBitCount)
 	{
-		m.r = m.g = m.b = VK_COMPONENT_SWIZZLE_ONE;
+		m.r = m.g = m.b = VK_COMPONENT_SWIZZLE_ZERO;
 		m.a = VK_COMPONENT_SWIZZLE_R;
 		return m;
 	}
