@@ -559,7 +559,7 @@ static void r5_selftest_shared_resource(R5_ReflectCheck& t)
 // RC_bool is therefore NOT reachable here: MapSpvType's OpTypeBool branch is
 // private and has no HLSL-constructible input, so this case pins the behaviour
 // that IS observable (bool -> RC_int, int -> RC_int, float -> RC_float) and
-// leaves the OpTypeBool -> RC_bool mapping to the code review of dc481c15.
+// leaves the OpTypeBool -> RC_bool mapping to code review.
 static void r5_selftest_bool_member(R5_ReflectCheck& t)
 {
 	const u32 before = t.violated;

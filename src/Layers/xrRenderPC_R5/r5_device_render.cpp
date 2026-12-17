@@ -1010,8 +1010,8 @@ public:
 		if (g_ResourcesR5)
 			g_ResourcesR5->_ReleaseHWShaders();
 
-		xr_delete(g_ResourcesR5);
 		VK_SetResourceManager(nullptr);
+		xr_delete(g_ResourcesR5);
 		PipelineManagerVK.Destroy();
 		RenderTargetsVK.DestroyAll();
 		TexturesVK.Destroy();

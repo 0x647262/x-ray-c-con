@@ -345,7 +345,6 @@ void* _VertexStream::Lock(u32 vl_Count, u32 Stride, u32& vOffset)
 	          make_string("bytes_need = %d, mSize = %d, vl_Count = %d", bytes_need, mSize, vl_Count));
 
 	// Vertex-local info
-	u32 vl_mSize = mSize / Stride;
 	u32 vl_mPosition = mPosition / Stride + 1;
 
 	// Check if there is need to flush and perform lock
@@ -565,7 +564,6 @@ u16* _IndexStream::Lock(u32 Count, u32& vOffset)
 	// If either user forced us to flush,
 	// or there is not enough space for the index data,
 	// then flush the buffer contents
-	u32 dwFlags = LOCKFLAGS_APPEND;
 	//	True frame start - not the D3D-derived wrap arithmetic below, which
 	//	growth above has already made moot - decides FLUSH vs APPEND here.
 	//	Mid-frame growth always keeps mPosition; only a genuine new frame
@@ -574,13 +572,11 @@ u16* _IndexStream::Lock(u32 Count, u32& vOffset)
 	if (flush_lock)
 	{
 		mPosition = 0; // clear position
-		dwFlags = LOCKFLAGS_FLUSH; // discard it's contens
 		mDiscardID ++;
 	}
 	//	mPosition counts indices, not bytes - hence the *2, same as the D3D
 	//	paths below.
 	vk_frame_start = FALSE;
-	(void)dwFlags;
 	pLockedData = (BYTE*)vk.MappedAt(mPosition * 2);
 	//	VERIFY below is dismissible - a null MappedAt() result must not
 	//	fall through it and hand the caller an invalid writable pointer.

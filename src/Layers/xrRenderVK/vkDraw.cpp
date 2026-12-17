@@ -948,10 +948,10 @@ struct R5_DrawPrep
 	VK_PipelineManager::Entry pso;
 	bool tessellated;
 
-	static ICF BOOL ResolveGraphicsPipeline(R5_DrawPrep& p);
-	static ICF void RecordDynamicState(R5_DrawPrep& p);
-	static ICF R5_DescWaySel SelectDescriptorWay(const R5_DrawPrep& p, const vkState* draw_state, u32 frame_now);
-	static ICF void BindGeometry(R5_DrawPrep& p, BOOL indexed);
+	static BOOL ResolveGraphicsPipeline(R5_DrawPrep& p);
+	static void RecordDynamicState(R5_DrawPrep& p);
+	static R5_DescWaySel SelectDescriptorWay(const R5_DrawPrep& p, const vkState* draw_state, u32 frame_now);
+	static void BindGeometry(R5_DrawPrep& p, BOOL indexed);
 };
 
 

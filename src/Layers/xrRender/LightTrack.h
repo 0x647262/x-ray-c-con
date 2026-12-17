@@ -182,9 +182,10 @@ public:
 
 	CROS_impl();
 
-	virtual ~CROS_impl()
-	{
-	};
+	//	Out of line: xrGame includes this header without USE_VK, so its view of
+	//	the class lacks the hemi_track/hemi_lights tail. An inline destructor
+	//	would be a second, conflicting definition in one LTCG binary.
+	virtual ~CROS_impl();
 
 private:
 	//static inline CubeFaces get_cube_face(Fvector3& dir);
