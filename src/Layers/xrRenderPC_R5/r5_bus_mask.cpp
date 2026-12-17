@@ -115,6 +115,34 @@ enum depth_mode : u32
 // The most hidden tagged objects drawn into the mask per frame, the nearest kept.
 constexpr u32 k_hidden_max = 16;
 
+// Hash of the tuple keys of the three caches below: every element is an integer or a pointer, mixed
+// in order (xr_unordered_map's own table mixes the result again).
+struct tuple_key_hash
+{
+	template <class... T>
+	size_t operator()(const std::tuple<T...>& key) const noexcept
+	{
+		u64 h = 0;
+		std::apply([&h](const auto&... v) { ((h = mix(h, as_u64(v))), ...); }, key);
+		return size_t(h);
+	}
+
+private:
+	template <class V>
+	static u64 as_u64(const V& v) noexcept
+	{
+		if constexpr (std::is_pointer_v<V>)
+			return u64(reinterpret_cast<uintptr_t>(v));
+		else
+			return u64(v);
+	}
+	static u64 mix(u64 h, u64 v) noexcept
+	{
+		h = (h ^ v) * 0x9E3779B97F4A7C15ull;
+		return h ^ (h >> 32);
+	}
+};
+
 // The merged constant table of one (pass vertex-side shaders, mask pixel shader) pair. The
 // shaders are held so the pointers it is keyed on cannot be reused while the entry lives.
 struct merged_entry
@@ -136,6 +164,9 @@ struct derived_entry
 {
 	UniqueVkState state;
 	ref_ps via;
+	// SamplerCacheVK.Generation() the state's samplers were last copied from the pass state at;
+	// u32(-1) before the first copy (a generation never gets there)
+	u32 sampler_gen = u32(-1);
 };
 
 // The pass's texture list with the mask pixel shader's textures at the slots it declares them:
@@ -240,9 +271,9 @@ struct mask_state
 	u32 sample_signature = 0;
 	u32 log_signature = 0;
 
-	xr_map<derived_key, derived_entry> derived;
-	xr_map<merged_key, merged_entry> merged;
-	xr_map<textures_key, textures_entry> textures;
+	xr_unordered_map<derived_key, derived_entry, tuple_key_hash> derived;
+	xr_unordered_map<merged_key, merged_entry, tuple_key_hash> merged;
+	xr_unordered_map<textures_key, textures_entry, tuple_key_hash> textures;
 	xr_vector<R5BusMaskDraw> world;
 	xr_vector<R5BusMaskDraw> hud_list;
 	xr_vector<R5BusMaskDraw> forward_list;
@@ -346,21 +377,30 @@ vkState* derived_state(const SPass& P, mask_kind kind, depth_mode mode)
 		it = g.derived.emplace(key, std::move(entry)).first;
 		++g.stat_derived_new;
 	}
-	vkState* d = it->second.state.get();
-	// a console aniso/bias change re-resolves the pass states' samplers at the next draw; do it now
-	// so the copy below is not of handles the sweep is about to retire
-	vk_sync_sampler_generation();
-	CopyMemory(d->samplers, src->samplers, sizeof(d->samplers));
-	if (kind != mk_plain)
-		for (const ref_constant& m : g.ps[kind]->constants.table)
-		{
-			if (m->type != RC_sampler)
-				continue;
-			const R_constant* own = P.ps->constants.get(m->name);
-			if (own && own->type == RC_sampler && m->samp.index < R5_MAX_SAMPLER_SLOTS &&
-			    own->samp.index < R5_MAX_SAMPLER_SLOTS)
-				d->samplers[R5_SS_PIXEL][m->samp.index] = src->samplers[R5_SS_PIXEL][own->samp.index];
-		}
+	derived_entry& entry = it->second;
+	vkState* d = entry.state.get();
+	// The pass state's sampler handles change only when the generation does (the sweep that
+	// re-resolves them), so the copy is redone only then. Read before the sync: a bump landing
+	// after it is then seen as a mismatch on the next lookup.
+	const u32 gen = SamplerCacheVK.Generation();
+	if (entry.sampler_gen != gen)
+	{
+		// a console aniso/bias change re-resolves the pass states' samplers at the next draw; do it now
+		// so the copy below is not of handles the sweep is about to retire
+		vk_sync_sampler_generation();
+		CopyMemory(d->samplers, src->samplers, sizeof(d->samplers));
+		if (kind != mk_plain)
+			for (const ref_constant& m : g.ps[kind]->constants.table)
+			{
+				if (m->type != RC_sampler)
+					continue;
+				const R_constant* own = P.ps->constants.get(m->name);
+				if (own && own->type == RC_sampler && m->samp.index < R5_MAX_SAMPLER_SLOTS &&
+				    own->samp.index < R5_MAX_SAMPLER_SLOTS)
+					d->samplers[R5_SS_PIXEL][m->samp.index] = src->samplers[R5_SS_PIXEL][own->samp.index];
+			}
+		entry.sampler_gen = gen;
+	}
 	return d;
 }
 
