@@ -139,7 +139,7 @@ public:
 
 private:
 	void InternalCloseLog();
-	volatile bool bIsAlive;
+	std::atomic_bool bIsAlive;
 	ThreadID hLogThread;
 
 	void InternalOpenLogFile();
@@ -177,7 +177,7 @@ private:
 	bool bFastDebugLog;
 
 	std::atomic_bool bFlushRequested;
-	bool bImmediateMode;
+	std::atomic_bool bImmediateMode;
 
 	// FlushLogSync handshake: the logger thread publishes the request count it
 	// observed before draining; a waiter's ticket is satisfied once that

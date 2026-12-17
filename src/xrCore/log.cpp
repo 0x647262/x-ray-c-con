@@ -490,7 +490,7 @@ void xrLogger::InternalPrintRecord()
 		// thread while the logger thread pops the same queue.
 		if (logData->empty())
 			return;
-		theRecord = logData->front();
+		theRecord = std::move(logData->front());
 		logData->pop();
 	}
 
@@ -502,52 +502,62 @@ void xrLogger::InternalPrintRecord()
 		xr_vector<xr_string> LogLines = theRecord.Message.Split('\n');
 
 		PROF_EVENT("Log: Apply Messages", PROF_CAT(IO))
-		for (const xr_string& line : LogLines)
-		{
-			// Lines are used as-is: a fixed-size staging buffer made any
-			// line >= 4096 bytes a Debug.fatal on this thread.
-			const char* finalLine = line.c_str();
+		// Lines are used as-is: a fixed-size staging buffer made any
+		// line >= 4096 bytes a Debug.fatal on this thread.
 
-			// Output to MSVC debug output
-			if (IsDebuggerPresent() && !bFastDebugLog)
+		// Output to MSVC debug output
+		if (IsDebuggerPresent() && !bFastDebugLog)
+		{
+			for (const xr_string& line : LogLines)
 			{
-				OutputDebugStringA(finalLine);
+				OutputDebugStringA(line.c_str());
 				OutputDebugStringA("\n");
 			}
+		}
 
-			// demonized: add tempLogData in case the logFile initialization takes time.
-			// logFlushGuard (recursive) serializes the writer and tempLogData between
-			// the logger thread and a FlushLogSync drain on a crashing thread.
+		// demonized: add tempLogData in case the logFile initialization takes time.
+		// logFlushGuard (recursive) serializes the writer and tempLogData between
+		// the logger thread and a FlushLogSync drain on a crashing thread. It is
+		// taken once per record so a multi-line record is written contiguously.
+		{
+			xrCriticalSectionGuard fileGuard(&logFlushGuard);
+			if (logFile != nullptr)
 			{
-				xrCriticalSectionGuard fileGuard(&logFlushGuard);
-				if (logFile != nullptr)
+				IWriter* mutableWritter = (IWriter*)logFile;
+
+				while (!tempLogData.empty())
 				{
-					IWriter* mutableWritter = (IWriter*)logFile;
-
-					while (!tempLogData.empty())
-					{
-						auto pending = tempLogData.front();
-						tempLogData.pop();
-						mutableWritter->w(pending.c_str(), pending.size());
-						mutableWritter->w("\r\n", 2);
-					}
-
-					// write to file
-					mutableWritter->w(finalLine, (u32)line.size());
+					auto pending = tempLogData.front();
+					tempLogData.pop();
+					mutableWritter->w(pending.c_str(), pending.size());
 					mutableWritter->w("\r\n", 2);
-					if (bImmediateMode)
-						InternalFlushLog();
 				}
-				else
-				{
-					tempLogData.push(line);
-				}
-			}
 
-			xrCriticalSectionGuard guard(&logCallbackGuard);
-			for (const LogCallback& FnCallback : logCallbackList)
+				// write to file
+				for (const xr_string& line : LogLines)
+				{
+					mutableWritter->w(line.c_str(), (u32)line.size());
+					mutableWritter->w("\r\n", 2);
+				}
+				if (bImmediateMode)
+					InternalFlushLog();
+			}
+			else
 			{
-				FnCallback(finalLine);
+				for (const xr_string& line : LogLines)
+					tempLogData.push(line);
+			}
+		}
+
+		{
+			xrCriticalSectionGuard guard(&logCallbackGuard);
+			for (const xr_string& line : LogLines)
+			{
+				const char* finalLine = line.c_str();
+				for (const LogCallback& FnCallback : logCallbackList)
+				{
+					FnCallback(finalLine);
+				}
 			}
 		}
 	}
