@@ -39,7 +39,7 @@ static inline float calcLOD(float ssa, float R)
 	return _sqrt(clampr((ssa - r_ssaGLOD_end) / (r_ssaGLOD_start - r_ssaGLOD_end), 0.f, 1.f));
 }
 
-//	StaticLodDivergence investigation (VK-vs-DX rs_stats STATIC verts/dip):
+//	Static population census (VK-vs-DX rs_stats STATIC verts/dip):
 //	cheap population-census bucket for an admitted static draw's ssa, no
 //	transcendental call (log2f et al) so it is safe in the per-draw hot loops
 //	below - a fixed-iteration (<=7) loop of multiplies and compares instead.
@@ -293,7 +293,7 @@ namespace
 	};
 }
 
-//	W5-D4 (-dxdebug only, read-only): how many draw calls a static multi-draw-
+//	MDI probe (-dxdebug only, read-only): how many draw calls a static multi-draw-
 //	indirect path could actually remove, measured on the three static replay
 //	sites - 0 the main G-buffer m_flat_draws loop, 1 the sun-cascade static
 //	replay (summed over C0..C2, each cascade its own pass), 2 the local-light

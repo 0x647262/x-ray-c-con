@@ -2,7 +2,7 @@
 // render: the render console init, the video-mode token list, the render-layer
 // globals and CBackend debug-draw stubs shared xrRender would otherwise define,
 // CImGuiRenderR5, and the dxRenderFactory table. Declarations in r5_stubs.h;
-// the renderer is r5.cpp. The rest of what used to live here:
+// the renderer is r5.cpp/r5_scene.cpp/r5_smap.cpp. The rest of this file family:
 //   r5_device_render.cpp   CRenderDeviceRenderR5 (create/reset, Begin/End)
 //   r5_shader_options.cpp  r5_setup_shader_options, r5_build_shader_defines
 //   r5_screenshot.cpp      screenshot mirror, readback and writers
@@ -199,7 +199,7 @@ void r5_free_vid_mode_list()
 // only has dx9/dx10/dx11 - see the R4 counterpart, dxImGuiRender.cpp, which
 // rides imgui_impl_dx11 directly). R4's mechanism doesn't port, so this reuses
 // the mechanism dxUIRender.cpp already proves out on R5 instead: RCache's
-// dynamic streams (R_DStreams.cpp) for geometry, a "hud\\default"-shaped
+// dynamic streams (xrRenderVK/vkDStreams.cpp) for geometry, a "hud\\default"-shaped
 // ref_shader for the textured-quad pass, and RCache.set_Scissor for clipping -
 // the same three calls dxUIRender::FlushPrimitive/SetScissor make for every
 // other piece of 2D UI already on screen.
@@ -225,25 +225,17 @@ class CImGuiRenderR5 : public IImGuiRender
 	int m_atlas_h = 0;
 	const void* m_atlas_pixels = nullptr;
 
-	// Caller textures for ImGui::Image(). The contract is set at
-	// EnsureFontResources() below - io.Fonts->SetTexID((ImTextureID)
-	// (intptr_t)&*m_font_tex) - so every ImTextureID in this backend,
-	// including the font atlas' own, is a CTexture* cast through intptr_t.
-	// A caller building an ImTextureID must therefore hand ImGui::Image()
-	// the address of an already-loaded CTexture (a ref_texture's operator&,
-	// e.g. `(ImTextureID)(intptr_t)&*some_ref_texture`) - the same registry
-	// every other 2D UI texture resolves through, reached the same way
-	// m_shader below reaches the font atlas: by name, via ref_shader::create.
-	// Resolving by name rather than wrapping the VkImage directly keeps this
-	// on the exact path every other shader element in this file uses, and lets
-	// the resource manager's own refcount keep the texture alive for as long
-	// as this cache remembers it.
-	// Keyed by texture NAME, not CTexture* identity: a raw-pointer key would
-	// return a stale shader if an unrelated CTexture were later allocated at a
-	// freed texture's address, and would pin every entry forever with no way
-	// to reason about it. The name is the resource manager's own stable
-	// identity; ref_shader's refcount keeps the resolved texture alive while
-	// cached.
+	// Caller textures for ImGui::Image(). The contract is set at EnsureFontResources() below -
+	// io.Fonts->SetTexID((ImTextureID)(intptr_t)&*m_font_tex) - so every ImTextureID in this backend, including the font atlas'
+	// own, is a CTexture* cast through intptr_t. A caller building an ImTextureID must hand ImGui::Image() the address of an
+	// already-loaded CTexture (a ref_texture's operator&, e.g. `(ImTextureID)(intptr_t)&*some_ref_texture`) - the same registry
+	// every other 2D UI texture resolves through, reached as m_shader below reaches the font atlas: by name, via
+	// ref_shader::create. Resolving by name rather than wrapping the VkImage directly keeps this on the path every other shader
+	// element in this file uses, and lets the resource manager's refcount keep the texture alive for as long as this cache
+	// remembers it.
+	// Keyed by texture NAME, not CTexture* identity: a raw-pointer key would return a stale shader if an unrelated CTexture were
+	// later allocated at a freed texture's address, and would pin every entry forever. The name is the resource manager's stable
+	// identity; ref_shader's refcount keeps the resolved texture alive while cached.
 	xr_unordered_map<shared_str, ref_shader> m_image_shaders;
 
 	// Resolves an ImDrawCmd::TextureId to the ref_shader that binds it,
@@ -293,30 +285,19 @@ class CImGuiRenderR5 : public IImGuiRender
 		if (first_build)
 			m_font_tex.create("$user$imgui_font");
 
-		// Create2D() above hands back img holding its own creation ref
-		// (refs=1, vkTexture.h's Record default) - the same convention every
-		// other Create2D call site in this codebase follows (r5_fluid.cpp's
-		// fluid_ensure_jitter, r5_rendertarget.cpp's material-atlas/jitter
-		// rebuilds). surface_set() (vkSH_Texture.cpp) AddRefs img to 2 for the
-		// CTexture that is about to own it, then Releases the previous pSurface
-		// (the atlas' outgoing VkImage, or VK_NULL_HANDLE on first_build, which
-		// Release() no-ops on) down by one. The explicit Release(img) right
-		// after this drops img back to the single ref its new CTexture owner
-		// holds, matching those other sites and letting the outgoing image's own
-		// matching Release above actually reach 0 instead of leaking upward
-		// every rebuild.
+		// Create2D() above hands back img holding its own creation ref (refs=1, vkTexture.h's Record default) - the same convention
+		// every other Create2D call site follows (r5_fluid.cpp's fluid_ensure_jitter, r5_rendertarget.cpp's material-atlas/jitter
+		// rebuilds). surface_set() (vkSH_Texture.cpp) AddRefs img to 2 for the CTexture that is about to own it, then Releases the
+		// previous pSurface (the atlas' outgoing VkImage, or VK_NULL_HANDLE on first_build, which Release() no-ops on) down by one. The
+		// explicit Release(img) right after this drops img back to the single ref its new CTexture owner holds, which lets the outgoing
+		// image's own matching Release actually reach 0 instead of leaking upward every rebuild.
 		//
-		// A reference reaching 0 is what VK_TextureRegistry::Release() moves to
-		// the retire list against the current submission timeline instead of
-		// freeing immediately; CollectGarbage() - called once per frame from the
-		// device render's Begin() above, right after vk_frame_begin - only frees
-		// it once that timeline value has actually completed. That is this
-		// codebase's deferred-destroy idiom for exactly this problem: a frame
-		// still in flight against the previous atlas keeps sampling a live image
-		// instead of one freed out from under it. Same create-new/release-old
-		// shape as ImGui_ImplDX11_CreateFontsTexture/DestroyFontsTexture, minus
-		// DX11's need for the app to call Invalidate/CreateDeviceObjects itself
-		// - the pixel/extent/TexID check above notices the rebuild instead.
+		// A reference reaching 0 is what VK_TextureRegistry::Release() moves to the retire list against the current submission timeline
+		// instead of freeing immediately; CollectGarbage() - called once per frame from the device render's Begin(), right after
+		// vk_frame_begin - only frees it once that timeline value has completed. That is this codebase's deferred-destroy idiom: a
+		// frame still in flight against the previous atlas keeps sampling a live image. Same create-new/release-old shape as
+		// ImGui_ImplDX11_CreateFontsTexture/DestroyFontsTexture, minus DX11's need for the app to call
+		// Invalidate/CreateDeviceObjects itself - the pixel/extent/TexID check above notices the rebuild instead.
 		m_font_tex->surface_set((ID3DBaseTexture*)img);
 		TexturesVK.Release(img);
 		io.Fonts->SetTexID((ImTextureID)(intptr_t)&*m_font_tex);
@@ -486,22 +467,14 @@ public:
 	// owner triggers it.
 	virtual void OnDeviceDestroy() {}
 
-	// No-ops verified, not assumed: R5's Reset(HWND, ...) (this file, the
-	// CRenderDeviceRender::Reset override above) recreates the swapchain and
-	// every screen-sized render target (RecreateSwapchain,
-	// g_ResourcesR5->reset_begin/reset_end) but never touches TexturesVK,
-	// PipelineManagerVK or HWVK.device itself - those only get torn down by
-	// DestroyHW(), the full-shutdown path, which runs through
-	// OnDeviceDestroy() above (dtor-driven) first. So the font atlas'
-	// VkImage, its "hud\default" shader/pipeline and m_geom all survive a
-	// device reset unchanged; the same per-frame check in
-	// EnsureFontResources() that already handles a live AddFont()/
-	// ClearFonts() rebuild would also catch a reset-triggered one if a
-	// future change ever made one necessary. Contrast dxImGuiRender.cpp's
-	// DX11 backend, which does call
-	// InvalidateDeviceObjects()/CreateDeviceObjects() here - DX11's swapchain
-	// resize is where that backend's device objects can actually go away;
-	// R5/Vulkan's doesn't.
+	// No-ops verified, not assumed: R5's Reset(HWND, ...) (this file, the CRenderDeviceRender::Reset override above) recreates the
+	// swapchain and every screen-sized render target (RecreateSwapchain, g_ResourcesR5->reset_begin/reset_end) but never touches
+	// TexturesVK, PipelineManagerVK or HWVK.device itself - those are torn down only by DestroyHW(), the full-shutdown path, which
+	// runs through OnDeviceDestroy() above first. So the font atlas' VkImage, its "hud\default" shader/pipeline and m_geom survive
+	// a device reset unchanged; the per-frame check in EnsureFontResources() that handles a live AddFont()/ClearFonts() rebuild
+	// would also catch a reset-triggered one if a future change made one necessary. Contrast dxImGuiRender.cpp's DX11 backend,
+	// which calls InvalidateDeviceObjects()/CreateDeviceObjects() here because DX11's swapchain resize is where that backend's
+	// device objects can go away; R5/Vulkan's doesn't.
 	virtual void OnDeviceResetBegin() {}
 	virtual void OnDeviceResetEnd() {}
 };

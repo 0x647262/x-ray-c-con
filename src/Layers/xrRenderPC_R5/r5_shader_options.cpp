@@ -156,29 +156,18 @@ void r5_setup_shader_options()
 	g_r5_noshadows = Core.ParamsData.test(ECoreParams::noshadows) ||
 	                 Core.ParamsData.test(ECoreParams::r4_dev);
 
-	// Both of these are derived from the renderer_r* token name at console
-	// time: CreateRendererList pushes renderer_r5 and CCC_r2 counts it as
-	// R4-class, so the engine globals resolve the R4 way (sun_static FALSE,
-	// advanced_pp TRUE) whenever a renderer_* line executes. The pins below
-	// equal that resolution and stay pinned rather than reading the globals,
-	// so the values hold even on a boot where no renderer token ever runs.
+	// Both are derived from the renderer_r* token name at console time: CreateRendererList pushes renderer_r5 and CCC_r2 counts
+	// it as R4-class, so the engine globals resolve the R4 way (sun_static FALSE, advanced_pp TRUE) whenever a renderer_* line
+	// executes. The pins below equal that resolution and stay pinned rather than reading the globals, so the values hold even on a
+	// boot where no renderer token ever runs.
 	//
-	// The two pins below are a PARITY ASSERTION, and until now nothing
-	// checked it. R4 does not pin: r4.cpp:367-368 reads these same two
-	// globals directly, so if a boot leaves either global at a value the pin
-	// disagrees with, R4 and R5 compile DIFFERENT SHADER PERMUTATIONS from
-	// the same scene. o.sunstatic feeds USE_R2_STATIC_SUN (see the define
-	// engine below), which decides whether the mounted common.h resolves
-	// `xmaterial` to the constant 1/4 or to L_material.w, and correspondingly
-	// whether the combine reads the G-buffer's P.w as sun-occlusion or as the
-	// material word. A silent disagreement there is invisible in every log we
-	// currently emit and would mis-light exactly the geometry that has no
-	// baked lightmap to fall back on.
-	//
-	// So report the globals next to the pins, once, at init, gated behind
-	// -dxdebug like every other renderer diagnostic and routed to the
-	// dedicated VK log rather than the main log. A run where pinned and
-	// global agree prints "match" and is self-evidently fine.
+	// The two pins are a PARITY ASSERTION. R4 does not pin: r4.cpp:367-368 reads these same two globals directly, so if a boot
+	// leaves either global at a value the pin disagrees with, R4 and R5 compile DIFFERENT SHADER PERMUTATIONS from the same scene.
+	// o.sunstatic feeds USE_R2_STATIC_SUN (see the define engine below), which decides whether the mounted common.h resolves
+	// `xmaterial` to the constant 1/4 or to L_material.w, and so whether the combine reads the G-buffer's P.w as sun-occlusion or
+	// as the material word; a silent disagreement would mis-light exactly the geometry that has no baked lightmap to fall back on.
+	// So the globals are reported next to the pins, once, at init, gated behind -dxdebug and routed to the dedicated VK log; a run
+	// where pinned and global agree prints "match".
 	if (RenderDebug::Enabled())
 	{
 		extern ENGINE_API BOOL r2_advanced_pp;
@@ -375,45 +364,31 @@ void r5_setup_shader_options()
 	    "dx11_hdr10 = %u",
 	    o.smapsize, o.dx10_msaa ? o.dx10_msaa_samples : 0, ps_r_ssao,
 	    o.ssao_hbao, o.ssao_hdao, o.dx10_minmax_sm, o.dx11_enable_tessellation, vendor, o.dx11_hdr10);
-	//	`branches` and `blood` were probed at :402-403 but omitted from this
-	//	census, so their resolved values were unobservable on R5 while R4 prints
-	//	its own at r4.cpp:526 ("SSS BRANCHES SHADER INSTALLED %i", which the
-	//	current DX capture shows as 1). `branches` is NOT cosmetic: it is the
-	//	capability gate in the SHARED Blender_tree.cpp:230
-	//	(`oBlend.value && RImplementation.o.ssfx_branches`) that swaps a tree's
-	//	shader to the `tree_branch` variant. That variant's pixel shader writes
-	//	the flora G-buffer sentinel as a hardcoded constant, where the plain
-	//	variant writes `ms = xmaterial` - a renderer-supplied value that can
-	//	miss hmodel.h's flora window and land a tree in the character or HUD
-	//	branch instead. A silent 1-vs-0 disagreement here between R4 and R5
-	//	would therefore change tree shading without changing any shader file,
-	//	and nothing in either log could currently show it.
+	//	`branches` and `blood` are part of this census because `branches` is NOT cosmetic: it is the capability gate in the SHARED
+	//	Blender_tree.cpp:230 (`oBlend.value && RImplementation.o.ssfx_branches`) that swaps a tree's shader to the `tree_branch`
+	//	variant. That variant's pixel shader writes the flora G-buffer sentinel as a hardcoded constant, where the plain variant
+	//	writes `ms = xmaterial` - a renderer-supplied value that can miss hmodel.h's flora window and land a tree in the character or
+	//	HUD branch instead. R4 prints its own at r4.cpp:526 ("SSS BRANCHES SHADER INSTALLED %i"); a silent 1-vs-0 disagreement
+	//	between R4 and R5 would change tree shading without changing any shader file.
 	VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
 	    "VK: SSFX core %u rain %u ssr %u water %u ice %u ao %u il %u sss %u bloom %u taa %u fog %u glass %u mvec %u "
 	    "branches %u blood %u",
 	    o.ssfx_core, o.ssfx_rain, o.ssfx_ssr, o.ssfx_water, o.ssfx_ice, o.ssfx_ao, o.ssfx_il,
 	    o.ssfx_sss, o.ssfx_bloom, o.ssfx_taa, o.ssfx_fog, o.ssfx_glass, o.ssfx_motionvectors,
 	    o.ssfx_branches, o.ssfx_blood);
-	//	VendorPolicy capture gate, R5's half. The line above dumps the resolved
-	//	values; this one says WHY the vendor-driven ones resolved that way, so
-	//	a capture on an Intel part is distinguishable from an AMD part whose
-	//	console settings sat below the threshold. Effective decisions only - no
-	//	raw VkPhysicalDeviceFeatures dump; the device identity already rides on
-	//	the "VK context:" record (vkLog.cpp).
+	//	VendorPolicy capture gate, R5's half. The line above dumps the resolved values; this one says WHY the vendor-driven ones
+	//	resolved that way, so a capture on an Intel part is distinguishable from an AMD part whose console settings sat below the
+	//	threshold. Effective decisions only - no raw VkPhysicalDeviceFeatures dump; the device identity rides on the "VK context:"
+	//	record (vkLog.cpp).
 	//
-	//	Named "vendor", NOT "caps": "caps" is already the device/swapchain lane
-	//	on BOTH sides - "VK caps:" in VK_HW::CreateSwapchain (xrRenderVK/
-	//	vkHW.cpp) and "R4 caps:"/"R3 caps:" in CHW::CreateDevice (xrRenderDX10/
-	//	dx10HW.cpp), reporting vram, hdr, vsync, tearing and swapchain format.
-	//	Those answer a different question. This record is strictly the
-	//	vendor-id-driven SHADER-OPTION policy.
+	//	Named "vendor", NOT "caps": "caps" is already the device/swapchain lane on BOTH sides - "VK caps:" in
+	//	VK_HW::CreateSwapchain (xrRenderVK/vkHW.cpp) and "R4 caps:"/"R3 caps:" in CHW::CreateDevice (xrRenderDX10/dx10HW.cpp),
+	//	reporting vram, hdr, vsync, tearing and swapchain format. This record is strictly the vendor-id-driven SHADER-OPTION policy.
 	//
-	//	The first four fields are the paired set: same names, same order as
-	//	R4's own "R4 vendor:" line behind -dxdebug. The depth field after
-	//	them is renderer-specific and named so: R4 picks a SHADOW-MAP format
-	//	per vendor (D32F on AMD), R5 picks ONE device-verified depth-stencil
-	//	format for the whole renderer precisely so it does not behave
-	//	differently per vendor - see HWVK.depth_stencil_format's own comment.
+	//	The first four fields are the paired set: same names, same order as R4's "R4 vendor:" line behind -dxdebug. The depth field
+	//	after them is renderer-specific: R4 picks a SHADOW-MAP format per vendor (D32F on AMD), R5 picks ONE device-verified
+	//	depth-stencil format for the whole renderer so it does not behave differently per vendor - see HWVK.depth_stencil_format's
+	//	comment.
 	{
 		//	Resolved value first, unconditionally: r3_minmax_sm set to anything
 		//	other than AUTODETECT is copied straight into o.dx10_minmax_sm above
@@ -456,7 +431,7 @@ void r5_setup_shader_options()
 u32 g_r5_smap_size_override = 0;
 
 #if defined(USE_VK)
-extern int r__vk_skin_bone_ubo; // xrRender_console.cpp: 5A-2 startup latch
+extern int r__vk_skin_bone_ubo; // xrRender_console.cpp: startup latch
 #endif	//	USE_VK
 
 void r5_build_shader_defines(xr_vector<std::pair<shared_str, shared_str>>& defines, string_path& sh_name)
@@ -505,7 +480,7 @@ void r5_build_shader_defines(xr_vector<std::pair<shared_str, shared_str>>& defin
 	flag(o.forceskinw, "SKIN_COLOR");
 	flag(o.ssao_blur_on, "USE_SSAO_BLUR");
 #if defined(USE_VK)
-	// 5A-2: no sh_name digit, like the vendor defines. The define is hashed into
+	// No sh_name digit, like the vendor defines. The define is hashed into
 	// every cache key, so the two skin layouts never share a compiled module.
 	if (r__vk_skin_bone_ubo)
 		add("R5_SKIN_BONE_UBO", "1");
@@ -588,7 +563,7 @@ void r5_build_shader_defines(xr_vector<std::pair<shared_str, shared_str>>& defin
 			put('0');
 	};
 	adv_value(ps_sunshafts_mode != 0, "SUN_SHAFTS_QUALITY", ps_r_sun_shafts);
-	//	F7: local clamp only, at this define/cache-key emission site - R4
+	//	Local clamp only, at this define/cache-key emission site - R4
 	//	instead mutates the global ps_r_ssao cvar itself (r4_rendertarget.cpp
 	//	:354-355), gated on the live ps_r_ssao_mode cvar (the source of the
 	//	mode==2/hdao special path elsewhere, e.g. r5_rendertarget.cpp's

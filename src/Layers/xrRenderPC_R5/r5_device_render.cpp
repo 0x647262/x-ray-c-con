@@ -127,7 +127,7 @@ static void UpdateWindowProperties(HWND hWnd)
 		dm.dmFields |= DM_DISPLAYFREQUENCY;
 
 		LONG mode_result = ChangeDisplaySettingsA(&dm, CDS_FULLSCREEN);
-		//	DR-1: a driver can reject the exact resolution+frequency pair
+		//	A driver can reject the exact resolution+frequency pair
 		//	while accepting the resolution alone (DISP_CHANGE_BADMODE) -
 		//	retry once without the frequency field rather than leaving the
 		//	whole fullscreen switch rejected over an Hz this mode does not
@@ -234,28 +234,20 @@ static void UpdateWindowProperties(HWND hWnd)
 	    g_screenmode);
 }
 
-//	BORDERLESS RENDER-SCALE. The swapchain extent is pinned to the window client
-//	area (VK_HW::CreateSwapchain takes caps.currentExtent, and Win32 reports
-//	min == max == current), and a borderless window is always monitor-sized - so
-//	a sub-native vid_mode CANNOT shrink the swapchain the way DXGI shrinks R4's
-//	backbuffer. Parity comes from the other end instead: the ENGINE stays at the
-//	vid_mode, and the stretch falls out of paths that already exist.
+//	BORDERLESS RENDER-SCALE. The swapchain extent is pinned to the window client area (VK_HW::CreateSwapchain takes
+//	caps.currentExtent, and Win32 reports min == max == current), and a borderless window is always monitor-sized, so a
+//	sub-native vid_mode CANNOT shrink the swapchain the way DXGI shrinks R4's backbuffer. Parity comes from the other end: the
+//	ENGINE stays at the vid_mode and the stretch falls out of existing paths:
 //	  - every render target sizes off Device.dwWidth (CRenderTarget::Create),
-//	  - the UI lays out off Device.dwWidth (ui_core::OnDeviceReset) and maps its
-//	    pixel-space TL vertices to NDC through screen_res, which is also
-//	    Device.dwWidth (the cl_screen_res binder in
-//	    Blender_Recorder_StandartBinding.cpp feeding stub_notransform_t.vs),
-//	  - the viewport comes from the ATTACHMENT, not from Device
-//	    (vkDraw.cpp's CBackend::Render), so the swapchain scope is
+//	  - the UI lays out off Device.dwWidth (ui_core::OnDeviceReset) and maps its pixel-space TL vertices to NDC through
+//	    screen_res, also Device.dwWidth (the cl_screen_res binder feeding stub_notransform_t.vs),
+//	  - the viewport comes from the ATTACHMENT, not Device (vkDraw.cpp's CBackend::Render), so the swapchain scope is
 //	    monitor-sized.
-//	A vid_mode-space image therefore covers the whole monitor: exactly DXGI's
-//	stretch, for the scene (phase_combine_final's fullscreen triangle samples a
-//	vid_mode rt_scene) and for the UI drawn on top of it alike. The one place
-//	that must know the difference is the scissor, which is authored in Device
-//	pixels - see the note in vkDraw.cpp's CBackend::Render.
-//
-//	Only STRICTLY SMALLER qualifies: equal is the native case, and larger would
-//	be render-then-downscale, which DXGI does not do either.
+//	A vid_mode-space image therefore covers the whole monitor, exactly DXGI's stretch, for the scene (phase_combine_final's
+//	fullscreen triangle samples a vid_mode rt_scene) and the UI drawn on top. The scissor, authored in Device pixels, is the one
+//	place that must know the difference (see vkDraw.cpp's CBackend::Render).
+//	Only STRICTLY SMALLER qualifies: equal is the native case, and larger would be render-then-downscale, which DXGI does not
+//	do either.
 static bool r5_render_scale(u32 w, u32 h)
 {
 	const VkExtent2D& ext = HWVK.swapchain_extent;
@@ -273,7 +265,7 @@ static bool r5_render_scale(u32 w, u32 h)
 static CResourceManager* g_ResourcesR5 = nullptr;
 CResourceManager* r5_resources() { return g_ResourcesR5; }
 
-//	CGammaControl state, defined in r5_rendertarget.cpp next to the g_FinalPS
+//	CGammaControl state, defined in r5_rendertarget_ssfx.cpp next to the g_FinalPS
 //	tail that reads it every frame - the same bare cross-TU extern idiom this
 //	file already uses for g_screenmode/ps_r_screenshot_token/r2_sun_static
 //	above, no header needed for a file-pair this small.
@@ -283,38 +275,21 @@ extern float g_r5_display_contrast;
 extern Fvector g_r5_display_balance;
 
 //////////////////////////////////////////////////////////////////////////
-// Frame-bracket census: partitions the CPU time R5's own Begin()/End()
-// (this file) spend OUTSIDE CRender::Render() every frame - the sibling
-// instrument to r5.cpp's 'VK cost:' phase census, which already accounts
-// for 100% of the time INSIDE Render(). Same accumulate-then-emit shape:
-// static QPC tick sums, drained and zeroed on the same 1-second
-// wall-clock throttle 'VK cost:' uses. `-dxdebug` gates the PRINT only -
-// accumulation runs unconditionally, same as 'VK cost:', so turning
-// `-dxdebug` on mid-session sees a populated window immediately.
+// Frame-bracket census: partitions the CPU time R5's own Begin()/End() (this file) spend OUTSIDE CRender::Render() every
+// frame - the sibling of r5.cpp's 'VK cost:' phase census, which accounts for the time INSIDE Render(). Same
+// accumulate-then-emit shape: static QPC tick sums, drained and zeroed on the same 1-second wall-clock throttle.
+// `-dxdebug` gates the PRINT only; accumulation is unconditional, so enabling it mid-session sees a populated window.
 //
-// FRAMING: begin_total/end_total/seqrender_span are R5-attributable -
-// they really are CPU time spent inside this file's own Begin()/End()
-// bodies (seqrender_span additionally covers the seqRender.Process()/
-// CRender::Render() call device.cpp makes between them). engine_gap is
-// NOT renderer cost - it is the CPU time between THIS frame's End()
-// returning and the NEXT frame's Begin() being entered, i.e. whatever the
-// engine tick does outside the render bracket: simulation, AI, the
-// scheduler, script/alife work, UI, OS process scheduling. A large
-// engine_gap is a real per-frame cost worth explaining, just not one this
-// file's own code produced - see the report's own log comment for the
-// scheduler-feedback caveat (a budgeted scheduler running hot can be a
-// SYMPTOM of a slow frame, not only a cause).
+// begin_total/end_total/seqrender_span are R5-attributable: CPU time inside this file's Begin()/End() bodies (seqrender_span
+// also covers the seqRender.Process()/CRender::Render() call device.cpp makes between them). engine_gap is NOT renderer cost:
+// it is the CPU time between THIS frame's End() returning and the NEXT frame's Begin() being entered - simulation, AI,
+// scheduler, script/alife, UI, OS scheduling. A budgeted scheduler running hot can be a SYMPTOM of a slow frame, not only a
+// cause.
 //
-// seqrender_span is the other outside-Render() interval visible from this
-// file without touching device.cpp: the span between THIS frame's Begin()
-// returning and THIS frame's End() being entered. By device.cpp's fixed
-// call order (Begin() -> seqRender.Process(rp_Render) -> optional
-// Statistic->Show() -> End()) that span IS seqRender.Process() (which
-// contains the whole of CRender::Render()) plus the optional stats draw -
-// the closest proxy this file can read for r5.cpp's own 'VK cost:' Render
-// figure, since that figure is a function-local accumulator in r5.cpp
-// with no extern in r5.h and this file may not edit either. Disjoint from
-// engine_gap, never folded into it.
+// seqrender_span is the span between Begin() returning and End() being entered. By device.cpp's fixed call order (Begin() ->
+// seqRender.Process(rp_Render) -> optional Statistic->Show() -> End()) it IS seqRender.Process() (containing all of
+// CRender::Render()) plus the optional stats draw: the closest proxy for r5.cpp's 'VK cost:' Render figure, which is a
+// function-local accumulator with no extern. Disjoint from engine_gap, never folded into it.
 enum ERFBeginPhase
 {
 	RFB_BeginFrame = 0,	// FrameLoopVK.BeginFrame - wait + acquire
@@ -516,20 +491,14 @@ static void r5_reset_format_u32(char* out, size_t cap, bool valid, u32 v)
 		xr_sprintf(out, cap, "n/a");
 }
 
-// One sequential pass over every owner this episode reports on. Each
-// Snapshot*/telemetry call below takes and releases its OWN owner lock
-// (VK_RenderTargets::SnapshotMemory, VK_TextureRegistry::SnapshotMemory,
-// VK_HW::SnapshotResetMemory, r5_vk_residency_telemetry) - no two owner
-// locks are ever held at once, and this is not one atomic cross-owner
-// instant: a worker thread can still mutate live/retired/residency state
-// between two of these reads, entry through resumed alike.
-// rt.retire_min/retire_max are Retired::timeline_value KEYS (the timeline
-// value a retiree becomes safe to free at), never byte sizes. tex byte
-// fields are RecordBytes() estimates and tex.candidate_* is a SUBSET of
-// tex.live_*, never additive on top of it. hw.staging_* covers only
-// NoteStagingAlloc/NoteStagingFree-tracked transient buffers - persistent
-// video staging stays untracked here; this record does not add coverage
-// for that gap.
+// One sequential pass over every owner this episode reports on. Each Snapshot*/telemetry call
+// (VK_RenderTargets::SnapshotMemory, VK_TextureRegistry::SnapshotMemory, VK_HW::SnapshotResetMemory,
+// r5_vk_residency_telemetry) takes and releases its OWN owner lock - no two owner locks are held at once, so this is not one
+// atomic cross-owner instant: a worker can mutate live/retired/residency state between two reads.
+// rt.retire_min/retire_max are Retired::timeline_value KEYS (the timeline value a retiree becomes safe to free at), never
+// byte sizes. tex byte fields are RecordBytes() estimates and tex.candidate_* is a SUBSET of tex.live_*, never additive.
+// hw.staging_* covers only NoteStagingAlloc/NoteStagingFree-tracked transient buffers; persistent video staging stays
+// untracked.
 struct R5_ResetEpisodeSample
 {
 	VK_RenderTargets::MemorySnapshot rt;
@@ -708,16 +677,11 @@ class CRenderDeviceRenderR5 : public IRenderDeviceRender
 	BOOL RecreateSwapchain(u32 w, u32 h)
 	{
 		FrameLoopVK.Destroy();
-		//	WSI: VK_ERROR_SURFACE_LOST_KHR (vkHW.cpp EndFrame) sets this
-		//	alongside m_recreate_pending - CreateSwapchain below rebuilds
-		//	against the existing `surface` handle only, so a genuinely lost
-		//	surface needs this extra step first or the rebuild just re-fails
-		//	identically. Ordinary resize/minimize/OUT_OF_DATE recreates never
-		//	set this flag, so they are byte-identical to before. Stays set
-		//	across ANY failure below - the same contract m_recreate_pending
-		//	itself already uses - so a failed RecreateSurface/CreateSwapchain/
-		//	Create still retries the surface rebuild next attempt instead of
-		//	silently reverting to rebuilding against a dead surface handle.
+		//	WSI: VK_ERROR_SURFACE_LOST_KHR (vkHW.cpp EndFrame) sets this alongside m_recreate_pending. CreateSwapchain below
+		//	rebuilds against the existing `surface` handle only, so a genuinely lost surface needs this extra step first or the
+		//	rebuild just re-fails. Ordinary resize/minimize/OUT_OF_DATE recreates never set it. It stays set across ANY failure below
+		//	(the contract m_recreate_pending uses), so a failed RecreateSurface/CreateSwapchain/Create retries the surface rebuild next
+		//	attempt instead of rebuilding against a dead surface handle.
 		if (HWVK.surface_recreate_pending && !HWVK.RecreateSurface(m_hwnd))
 			return FALSE;
 		if (!HWVK.CreateSwapchain(w, h))
@@ -728,36 +692,24 @@ class CRenderDeviceRenderR5 : public IRenderDeviceRender
 		return TRUE;
 	}
 
-	// One bracket for a Reset() resolution change and a mid-frame swapchain
-	// out-of-date recovery alike: the swapchain and every screen-sized
-	// target it drives resize together, or a live drag-resize - which only
-	// ever reaches Begin()'s recovery, never Reset() - leaves the G-buffer
-	// at the old extent while the swapchain is already at the new one.
+	// One bracket for a Reset() resolution change and a mid-frame swapchain out-of-date recovery alike: the swapchain and
+	// every screen-sized target it drives resize together, or a live drag-resize (which only reaches Begin()'s recovery, never
+	// Reset()) leaves the G-buffer at the old extent while the swapchain is at the new one.
 	//
-	// Minimized (or not yet shown) is checked FIRST, with nothing beyond a
-	// Win32 query run: the surface then reports a zero extent no
-	// vkCreateSwapchainKHR call turns into pixels, so a long minimization
-	// costs one cheap preflight per retry instead of a full admission-stop/
-	// reset_begin/reset_end cycle with nothing to show for it every frame.
+	// Minimized (or not yet shown) is checked FIRST, with nothing beyond a Win32 query: the surface then reports a zero extent no
+	// vkCreateSwapchainKHR call turns into pixels, so a long minimization costs one cheap preflight per retry instead of a full
+	// admission-stop/reset_begin/reset_end cycle every frame.
 	//
-	// Past the preflight the bracket always runs stop->...->resume to
-	// completion, success or failure alike: reset_begin/reset_end and the
-	// admission stop/resume are a matched pair, so a recreate that fails
-	// for some other reason still leaves Target intact (rebuilt at its
-	// prior extent, never left null) and admission open, never a suspend
-	// with no matching resume.
+	// Past the preflight the bracket always runs stop->...->resume to completion, success or failure: reset_begin/reset_end and
+	// the admission stop/resume are matched pairs, so a failed recreate still leaves Target intact (rebuilt at its prior extent,
+	// never null) and admission open.
 	//
-	// allow_swapchain_only (Begin()'s retry, from VK_FrameLoop::
-	// m_recreate_swapchain_only: a live rs_v_sync toggle or VK_SUBOPTIMAL_KHR,
-	// nothing else) first tries replacing ONLY the swapchain, its views and
-	// the frame loop's per-image sync objects, skipping the render-target
-	// teardown/rebuild, the PipelineManagerVK invalidation and the timeline
-	// rebuild. That is sound only while everything those steps protect is
-	// unchanged, so it is accepted only if the new swapchain came out with the
-	// same extent, image format, colour space and image count (usage is a
-	// CreateSwapchain constant) and the window mode did not change; any other
-	// outcome continues into the full bracket below, unchanged. Reset() never
-	// asks for it.
+	// allow_swapchain_only (Begin()'s retry, from VK_FrameLoop::m_recreate_swapchain_only: a live rs_v_sync toggle or
+	// VK_SUBOPTIMAL_KHR) first tries replacing ONLY the swapchain, its views and the frame loop's per-image sync objects, skipping
+	// render-target teardown/rebuild, PipelineManagerVK invalidation and the timeline rebuild. That is sound only while everything
+	// those steps protect is unchanged, so it is accepted only if the new swapchain has the same extent, image format, colour
+	// space and image count (usage is a CreateSwapchain constant) and the window mode did not change; otherwise the full bracket
+	// below runs. Reset() never asks for it.
 	BOOL RecreateSwapchainBracket(u32& w, u32& h, bool allow_swapchain_only = false)
 	{
 		m_recreate_had_pixels = false;
@@ -1067,7 +1019,7 @@ public:
 		IndirectRingVK.Destroy();
 		SamplerCacheVK.Destroy();
 		ShaderCompilerVK.Destroy();
-		//	4B-HWOCC-2: the pending-query table names lights and a timeline epoch
+		//	The pending-query table names lights and a timeline epoch
 		//	of the device about to go; none of it may outlive the query pool.
 		RImplementation.occq_clear_pending();
 		HWVK.DestroyDevice();
@@ -1095,7 +1047,7 @@ public:
 		u32 new_w = dwWidth, new_h = dwHeight;
 		SelectResolution(hWnd, new_w, new_h);
 		//	Copied before the bracket below mutates new_w/new_h in place on a
-		//	successful recreate - this is what DR-3's "requested" field means:
+		//	successful recreate - this is what the "requested" field means:
 		//	the resize target SelectResolution actually computed, valid
 		//	whether or not vid_mode is set (windowed resize can come from the
 		//	live client rect fallback with vid_mode still 0x0).
@@ -1113,7 +1065,7 @@ public:
 		//	dwWidth/dwHeight either way - reads psCurrentVidMode/g_screenmode.
 		UpdateWindowProperties(m_hwnd);
 
-		//	DR-3: the true realized client rect, read right after the window
+		//	The true realized client rect, read right after the window
 		//	was actually resized/repositioned above - not SelectResolution's
 		//	pre-resize target (new_w/new_h) - so a client size Windows quietly
 		//	refused to grant shows up here instead of being masked by echoing
@@ -1236,7 +1188,7 @@ public:
 		//	exhausted silently loses its constants - including the UI, which draws
 		//	last.
 		R_ASSERT(ConstantRingVK.Create(16 * 1024 * 1024));
-		//	5B: optional (null when multiDrawIndirect is absent or the
+		//	Optional (null when multiDrawIndirect is absent or the
 		//	allocation fails; Alloc() then returns nullptr and callers fall back
 		//	to direct draws), so no R_ASSERT.
 		IndirectRingVK.Create();
@@ -1385,18 +1337,11 @@ public:
 		//	begin_exit several skipped frames back.
 		s_rf_begin_ok_this_frame = false;
 
-		//	Presentation-suppression latch: R4's own guard ahead of Present()
-		//	(dxRenderDeviceRender.cpp: "if (!IsSVPFrame() && !isCamReady)
-		//	Present(...)"), inverted and moved up front - before BeginFrame
-		//	chooses acquire-vs-offscreen - rather than at End()/Present() time:
-		//	R5's frame loop has to know up front whether THIS frame targets
-		//	the swapchain or the offscreen final-frame target, since that
-		//	decision shapes the whole frame (BeginFrame either acquires or
-		//	does not). Frame update/camera callbacks (CCameraManager::
-		//	ApplyDevice) already ran before Begin(), so isCamReady already
-		//	reflects this frame's IsSVPFrame() by the time this reads it;
-		//	kept as a separate operand anyway to match R4's own guard exactly
-		//	rather than assume that ordering can never change.
+		//	Presentation-suppression latch: R4's guard ahead of Present() (dxRenderDeviceRender.cpp: "if (!IsSVPFrame() &&
+		//	!isCamReady) Present(...)"), inverted and moved up front, before BeginFrame chooses acquire-vs-offscreen: R5's frame loop must
+		//	know up front whether THIS frame targets the swapchain or the offscreen final-frame target. CCameraManager::ApplyDevice
+		//	already ran before Begin(), so isCamReady already reflects this frame's IsSVPFrame(); it is kept as a separate operand to
+		//	match R4's guard exactly rather than assume that ordering never changes.
 		const BOOL suppress_present = Device.m_SecondViewport.IsSVPFrame() || Device.m_SecondViewport.isCamReady;
 		VkImageView offscreen_target = VK_NULL_HANDLE;
 		if (suppress_present)
@@ -1475,7 +1420,7 @@ public:
 				return;
 		}
 
-		//	4B-HWOCC-2: apply the occlusion-query results of this frame slot's
+		//	Apply the occlusion-query results of this frame slot's
 		//	previous use (HWVK.OccqCollectSlot read them inside BeginFrame, right
 		//	after the slot's timeline wait) to the lights' state, once. It lives
 		//	here, not in vkHW.cpp, because applying needs CLight_R5. Reached only
@@ -1590,20 +1535,12 @@ public:
 		if (FrameLoopVK.m_frame_valid)
 			RCache.OnFrameEnd();
 		s_rfe_ticks[RFE_RCacheEnd] += r5_diag_qpc(dbg) - t0;
-		//	Vanilla caveat: stock 1.5.3 ships no scope_lense_fov, so
-		//	CWeapon::UpdateSecondVP never calls SetSVPActive(true) and
-		//	Device.m_SecondViewport.isActive never goes true - so
-		//	RImplementation.m_svp_frame (latched once per frame at
-		//	CRender::Render()'s frustum-build site) is never true either, and this
-		//	fires zero times on a vanilla session. That absence, not a boot-time
-		//	snapshot of isActive (which would only prove the state at frame 0, not
-		//	for the session), is the inertness evidence. NOTE: an observed SVP
-		//	frame proves only that IsSVPFrame() read true here - UpdateSecondVP()
-		//	retains the PRIOR active state whenever its
-		//	current-weapon/ownership/active-item guard fails, so this does not by
-		//	itself prove the CURRENT weapon armed scope_lense_fov, only that some
-		// weapon did at some point this session. Presentation suppression is
-		// latched at Begin; this observation is diagnostic, not an EndFrame gate.
+		//	Vanilla caveat: stock 1.5.3 ships no scope_lense_fov, so CWeapon::UpdateSecondVP never calls SetSVPActive(true),
+		//	Device.m_SecondViewport.isActive never goes true, and RImplementation.m_svp_frame (latched once per frame at
+		//	CRender::Render()'s frustum-build site) is never true: this fires zero times on a vanilla session. NOTE: an observed SVP
+		//	frame proves only that IsSVPFrame() read true here - UpdateSecondVP() retains the PRIOR active state whenever its
+		//	weapon/ownership/active-item guard fails, so it does not prove the CURRENT weapon armed scope_lense_fov. Presentation
+		//	suppression is latched at Begin; this observation is diagnostic, not an EndFrame gate.
 		if (RenderDebug::Enabled() && RImplementation.m_svp_frame && r5_report_once("VK SVP: frame observed"))
 			VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
 			    "VK SVP: an SVP frame reached End() this session (frameDelay %u) - "
@@ -1699,17 +1636,10 @@ public:
 			FrameLoopVK.gpu_wait_ms = 0.f;
 			FrameLoopVK.gpu_wait_frames = 0;
 
-			//	Per-frame detail stats, zeroed in Begin() above. The "reset" field
-			//	exists to prove to a log reader that the reset path really ran,
-			//	rather than leaving it to be inferred from whether the numbers look
-			//	plausible.
-			//
-			//	The last field is the DECOMPRESSION queue, not a visible count.
-			//	cache_task holds slots not yet unpacked, so it reads zero whenever
-			//	the cache is warm - which is almost always. Labelling it "slots
-			//	visible" would be self-contradictory next to a non-zero dip count
-			//	and would mislead anyone comparing detail cost against the D3D
-			//	path.
+			//	Per-frame detail stats, zeroed in Begin() above. The "reset" field proves to a log reader that the reset path really
+			//	ran. The last field is the DECOMPRESSION queue, not a visible count: cache_task holds slots not yet unpacked, so it reads
+			//	zero whenever the cache is warm. Labelling it "slots visible" would contradict a non-zero dip count and mislead
+			//	comparisons against the D3D path.
 			{
 				const bool have = RImplementation.has_details();
 				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
@@ -1783,17 +1713,12 @@ public:
 		}
 	}
 
-	//	The base IRenderDeviceRender returns false from this without a word, so on
-	//	R5 a "vid_monitor" pick only produced the engine's generic "live switch
-	//	unavailable" line (xr_ioc_cmd.cpp) - indistinguishable from a transient
-	//	refusal such as a minimised window. Override to say which of the two it
-	//	is. Still returns false: CRenderDevice::ChangeOutputMonitor treats false
-	//	as "nothing was changed" and unwinds its own ImGui/cursor/ReShade
-	//	bracket, which is exactly right while no output swap happens, and the
-	//	engine's -vid_monitor / vid_monitor-at-startup path still honours the
-	//	pick on the next launch.
-	//	Reporting per call, not once: the only way here is an operator typing the
-	//	command or moving the UI slider, so the rate is the user's.
+	//	The base IRenderDeviceRender returns false from this silently, so on R5 a "vid_monitor" pick only produced the engine's
+	//	generic "live switch unavailable" line (xr_ioc_cmd.cpp), indistinguishable from a transient refusal such as a minimised
+	//	window. This override says which it is. It still returns false: CRenderDevice::ChangeOutputMonitor treats false as "nothing
+	//	was changed" and unwinds its own ImGui/cursor/ReShade bracket, which is right while no output swap happens, and the
+	//	-vid_monitor / startup path still honours the pick on the next launch. Reported per call, not once: the only way here is an
+	//	operator typing the command or moving the UI slider.
 	virtual bool SwitchOutputMonitor(HMONITOR /*hTargetMon*/, HWND /*hWnd*/, u32 g_screenmode_,
 	                                 u32& vidModeW, u32& vidModeH)
 	{
