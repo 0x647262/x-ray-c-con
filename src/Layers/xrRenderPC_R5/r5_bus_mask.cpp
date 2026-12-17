@@ -285,7 +285,7 @@ struct mask_state
 	ref_shader resolve;
 	ref_geom quad;
 
-	// -vkdebug counters, printed and reset about every 10 s
+	// Diagnostic counters, printed and reset about every 10 s
 	u32 stat_world = 0;
 	u32 stat_hud = 0;
 	u32 stat_forward = 0;

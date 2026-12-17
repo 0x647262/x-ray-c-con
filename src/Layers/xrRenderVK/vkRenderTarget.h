@@ -290,7 +290,7 @@ public:
 	// vkDeviceWaitIdle) frees unconditionally.
 	void CollectGarbage(BOOL force = FALSE);
 
-	// vk_stats memory attribution. Retired bytes are captured from VMA at
+	// Memory attribution. Retired bytes are captured from VMA at
 	// creation, then carried with the deferred record; no close-time VMA
 	// allocation-info walk is needed.
 	// Attribution-only census under m_guard. Live and retired bytes overlap
@@ -673,7 +673,7 @@ public:
 	VkFormat DepthFormat() const { return m_depth_format; }
 	// The open (or last open) scope's depth attachment view, VK_NULL_HANDLE for none.
 	VkImageView DepthView() const { return m_zb; }
-	// Depth/stencil clear provenance for the -vkdebug occlusion flip report
+	// Depth/stencil clear provenance for the -dxdebug occlusion flip report
 	// (CRender::occq_apply_harvest): whether the CURRENT scope opened with a
 	// CLEAR depth load op (stencil shares the depth attachment's load op, except
 	// for a shadow map), and the last scope open that cleared depth - the engine

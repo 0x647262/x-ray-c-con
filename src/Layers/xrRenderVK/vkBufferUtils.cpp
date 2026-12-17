@@ -398,7 +398,7 @@ VK_HW::StagingChunk* VK_HW::CreateStagingChunk(VkDeviceSize capacity, bool trans
 	HWVK.SetObjectName(VK_OBJECT_TYPE_BUFFER, u64(uintptr_t(buffer)), transient ? "staging oversized chunk" : "staging ring chunk");
 	chunk->capacity = capacity;
 	chunk->transient = transient;
-	// vk_stats memory section: the ring's footprint is its chunk capacity
+	// Memory census: the ring's footprint is its chunk capacity
 	// (persistent), not per-upload bytes.
 	NoteStagingAlloc(u64(capacity));
 	VkLog(ELogCategory::Memory, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,

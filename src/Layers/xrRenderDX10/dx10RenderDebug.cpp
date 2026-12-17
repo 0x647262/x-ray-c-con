@@ -6,7 +6,7 @@
 
 //	ID3D11InfoQueue -> RenderDebug::Census() bridge.
 //
-//	Only ever attached when -dxvalidate was given AND the device was actually
+//	Only ever attached when -dxgi-dbg was given AND the device was actually
 //	created with D3D11_CREATE_DEVICE_DEBUG (CHW::CreateDevice falls back to a
 //	plain device when the debug layer is unavailable, and then there is no queue
 //	to ask for). Everything here runs on the render thread.

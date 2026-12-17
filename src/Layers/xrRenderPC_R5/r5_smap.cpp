@@ -2011,7 +2011,7 @@ void CRender::occq_apply_harvest()
 	m_occq_pending_used[slot] = 0;
 }
 
-//	(occq false-visible root cause). Report of one harvest, -vkdebug only.
+//	(occq false-visible root cause). Report of one harvest, -dxdebug only.
 //	Lines (grep tokens), one flip = the first four kinds back to back:
 //	  VK light occq flip: ...   unchanged legacy line (regime, counts, camera, raw min/p50/max).
 //	  VK occq probe: ...        same summary for a non-flip harvest, at most once per 10 s.

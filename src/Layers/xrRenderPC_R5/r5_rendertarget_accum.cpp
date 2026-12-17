@@ -4537,7 +4537,7 @@ void CRenderTarget::phase_occq()
 	bool bound = false;
 	bool scope_ok = true;
 	const Fvector no_roll = {0.f, 0.f, 0.f};
-	//	Diagnostics (-vkdebug only, CRender::occq_log_harvest): per-hull identity and what
+	//	Diagnostics (-dxdebug only, CRender::occq_log_harvest): per-hull identity and what
 	//	its draw bound. Pure reads of CPU state; nothing below changes a draw or a decision.
 	const bool occq_dbg = RenderDebug::Enabled();
 	u32 occq_ring_reads = 0;

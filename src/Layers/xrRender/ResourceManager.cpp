@@ -211,7 +211,7 @@ Shader* CResourceManager::_cpp_Create(IBlender* B, LPCSTR s_shader, LPCSTR s_tex
 //	o.ssfx_core=1 (e.g. a corpus that ships r3\screenspace_common.h), where
 //	this path has never actually been exercised on R5. RE-TICKET: this gate
 //	may return `|| defined(USE_VK)` only alongside runtime verification (a
-//	-vkdebug capture with hud_loading forced and a real screenspace_common.h
+//	-dxdebug capture with hud_loading forced and a real screenspace_common.h
 //	present). Stock 1.5.3 ships neither model_hud nor base_hud - the only
 //	corpus that HAS the pair is the GAMMA VFS winner, SSFX-23's
 //	deffer_model_hud_bump.vs + deffer_base_hud_bump.ps, diffed line-for-line
@@ -259,7 +259,7 @@ Shader* CResourceManager::_cpp_Create(IBlender* B, LPCSTR s_shader, LPCSTR s_tex
 //	Finding 1 (handler dispatch) reconfirmed line-for-line identical:
 //	vkR_Backend_Runtime.h:404-414 vs dx10R_Backend_Runtime.h:745-754.
 //	Both gates restored to `|| defined(USE_VK)`. Static/compile-path
-//	verification only - operator smoke (a -vkdebug capture with hud_loading
+//	verification only - operator smoke (a -dxdebug capture with hud_loading
 //	forced) still owed per the original ticket before calling this closed.
 #if defined(USE_DX11) || defined(USE_VK)
 	C.HudElement = false;

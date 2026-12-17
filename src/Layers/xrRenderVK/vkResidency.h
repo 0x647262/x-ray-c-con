@@ -165,7 +165,7 @@ void r5_vk_residency_unload_begin(CTexture* t);
 void r5_vk_residency_unload_end(CTexture* t);
 
 // Slow-tick telemetry. All fields are POD snapshots: queue/worker/candidate
-// fields are instantaneous, action fields are monotonic totals for vk_stats to
+// fields are instantaneous, action fields are monotonic totals for a consumer to
 // window by baseline subtraction. Completion/worker bytes are candidate-pool
 // subsets, not additive memory totals. Skip sums cover only textures with admitted
 // workers; this file has no global texture census and must not scan one.

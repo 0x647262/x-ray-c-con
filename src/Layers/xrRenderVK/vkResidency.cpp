@@ -607,7 +607,7 @@ namespace
 	// build; pending_skip is the in-flight transition's target).
 	// `is_manual` also routes rejection reasons: Msg (console-
 	// visible) for the operator, RendererLog DedicatedOnly for the controller -
-	// "Logs through vk_stats/RendererLog conventions", not the console, for a
+	// "Logs through RendererLog conventions", not the console, for a
 	// caller with no human waiting on a reply.
 	EAdmitResult r5_vk_residency_admit(CTexture* t, LPCSTR name, u32 skip, u32 wanted_to_record,
 	                                   BOOL is_manual, u64 published_demote_credit_bytes = 0, u32* out_generation = nullptr)

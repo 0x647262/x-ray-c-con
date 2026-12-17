@@ -81,7 +81,7 @@ enum eR5Phase
 	R5P_sky_layer,  // phase_sky_begin + RenderSky/RenderClouds (the fog layer)
 	R5P_scene_begin,// CRenderTarget::phase_scene_begin - the RT clears/binds
 	                // OUTSIDE render_scene_static proper; the "scene begin"
-	                // PassCost bracket starts here, not at R5P_flat
+	                // scope starts here, not at R5P_flat
 	R5P_flat,       // render_scene_static MINUS walk/admit/sort/draw: clears + report
 	R5P_walk,       //   its walk over Visuals[] UP TO the point admission
 	                //   starts - hierarchy/LOD-child gate, sector-owner and
@@ -583,8 +583,9 @@ extern float r_ssaGLOD_start, r_ssaGLOD_end;
 //	r__vk_light_occq: 0 = off (no query issued, no state touched). 1 = GATE: issue
 //	+ harvest, and a shadowed spot / point face whose stored verdict is
 //	not visible is skipped (shadow render and accumulation) - see
-//	CRender::light_occq_visible. 2 = measure only: issue + harvest,
-//	nothing gated, render nothing differently.
+//	CRender::light_occq_visible. 2 = issue + harvest + keep state, nothing
+//	gated; the per-harvest 'VK light occq flip:' / 'VK occq probe:' lines
+//	(-dxdebug) are the only output.
 //	r__vk_light_occq_hysteresis: consecutive hidden results before a face is
 //	marked not visible (1..8). Both defined in r5.cpp, console only, never saved.
 extern int r__vk_light_occq;
@@ -2718,7 +2719,7 @@ public:
 	u8 m_occq_regime = 0;
 
 	//	Root-cause diagnostics, all written only under RenderDebug::Enabled()
-	//	(-vkdebug) and read only by occq_apply_harvest's report; none of it feeds
+	//	(-dxdebug) and read only by occq_apply_harvest's report; none of it feeds
 	//	back into any decision.
 	//	OccqScopeProbe: the draw state of the issuing frame's FIRST hull, taken once
 	//	per frame by phase_occq after it bound the G-buffer set. Separates a wrong
@@ -2778,11 +2779,11 @@ public:
 	OccqIssueDiag m_occq_diag[R5_FRAMES_IN_FLIGHT][R5_OCCQ_PER_SLOT] = {};
 	//	Records the query `idx` (returned by HWVK.OccqBegin for the CURRENT frame
 	//	slot) as testing `face` of `L`. R5_OCCQ_NONE / out of range is a no-op.
-	//	`diag` (null outside -vkdebug) is stored in m_occq_diag.
+	//	`diag` (null outside -dxdebug) is stored in m_occq_diag.
 	void occq_record(u32 idx, CLight_R5* L, u32 face, const OccqIssueDiag* diag = nullptr);
 	//	Stores the issuing frame's first-hull draw state (see OccqScopeProbe).
 	void occq_note_scope(const OccqScopeProbe& probe);
-	//	-vkdebug report of one harvest of `slot` (res/raw: HWVK.OccqHarvest/
+	//	-dxdebug report of one harvest of `slot` (res/raw: HWVK.OccqHarvest/
 	//	OccqRawSamples, n entries): the legacy 'VK light occq flip:' line when `flip`
 	//	(to_visible = the new regime is Visible), else the 10 s 'VK occq probe:'
 	//	heartbeat, then 'VK occq scope:' / 'VK occq stats:' and, on a flip, up to 16
@@ -2982,10 +2983,10 @@ public:
 	// by-visual-type draw mix, accumulated for the profiling report
 	u32 m_prof_type[16] = {};
 	//	add_Dynamic's "nothing drawn" population, attributed. Cumulative since
-	//	level load, exactly like the shared report table's own tally
-	//	(r5_report_dump), so the two reasons SUM to that tally's count and the
-	//	unlogged remainder past the 8-line print budget stays attributable -
-	//	the whole point of the census line. Type histogram indexed by MT_*
+	//	level load, exactly like the shared report table's own occurrence count
+	//	for that key (which is never printed), so the two reasons account for
+	//	the unlogged remainder past the 8-line print budget - the whole point
+	//	of the census line. Type histogram indexed by MT_*
 	//	(Fmesh.h), sized like m_prof_type above. Reset in level_Load beside
 	//	r5_report_reset, never at print time.
 	u32 m_dyn_gap_no_shader = 0, m_dyn_gap_no_element = 0;

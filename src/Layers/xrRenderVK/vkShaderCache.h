@@ -39,7 +39,7 @@ public:
     // Load/Store against an explicit file path; `cacheKey` is only the log
     // label. Load/Store resolve $app_data_root$\shaders_cache\vk\<key>.spv and
     // call these, so the header and integrity rules live in one place. Exposed
-    // so the -vkdebug selftest can exercise them on a temp file instead of the
+    // so the -vkselftest checks can exercise them on a temp file instead of the
     // real cache directory.
     static void* LoadPath(LPCSTR cachePath, LPCSTR cacheKey, u32& outSize);
     static void StorePath(LPCSTR cachePath, LPCSTR cacheKey, const void* data, u32 size);
