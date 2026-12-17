@@ -861,6 +861,7 @@ BOOL CRenderTarget::phase_ssfx_ao()
 		Fmatrix m_previous_ao;
 		m_previous_ao.mul(RImplementation.m_prev_full, Device.mInvView);
 		RCache.set_c("m_previous", m_previous_ao);
+		RCache.set_c("m_prev_to_curr", RImplementation.m_prev_to_curr);
 	}
 	//	R4's build quad: full device positions with the coordinate range
 	//	PRE-DIVIDED by the scale factor, which the mounted body multiplies back
@@ -2256,6 +2257,7 @@ BOOL CRenderTarget::phase_ssfx_sss()
 		Fmatrix m_previous_sss;
 		m_previous_sss.mul(RImplementation.m_prev_full, Device.mInvView);
 		RCache.set_c("m_previous", m_previous_sss);
+		RCache.set_c("m_prev_to_curr", RImplementation.m_prev_to_curr);
 	}
 	RCache.set_c("ssfx_sss", ps_ssfx_sss);
 	//	R4's own screen quad in device pixels: the mounted vertex body maps
@@ -2849,6 +2851,7 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 		r5_set_pass(g_ssfxsssext_build_state, g_ssfxsssext_build_ps, "r5_ssfx_sss_ext", &g_ssfxsssext_build_table, tex);
 		RCache.set_c("m_current", Device.mProject);
 		RCache.set_c("m_previous", m_previous_sssext);
+		RCache.set_c("m_prev_to_curr", RImplementation.m_prev_to_curr);
 		RCache.set_c("ssfx_sss", ps_ssfx_sss);
 		RCache.set_c("id_offset", id);
 		for (int slot = 0; slot < 8; slot++)
