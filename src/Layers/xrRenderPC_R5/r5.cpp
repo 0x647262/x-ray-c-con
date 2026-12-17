@@ -8,7 +8,7 @@
 //	contributes from the phase it is called in, and CActor's shadow arm un-
 //	hides head bones that the first-person body draw then re-hides. Moving a
 //	call can change the picture in a way no draw-state census can see. 2. Every
-//	`continue` in render_scene_flat owns a counter, and the throttled report
+//	`continue` in render_scene_static owns a counter, and the throttled report
 //	checks that the dispositions sum to the visual count. An uncounted exit is
 //	geometry dropped without a name; that has happened.
 //	The walks draw immediately rather than building a graph, so work a later
@@ -195,7 +195,7 @@ extern float r_ssaGLOD_start, r_ssaGLOD_end;
 //	maps to r5_resources(), which is R5's own CResourceManager created in
 //	r5_stubs.cpp. cl_LOD (triLOD) drives R4's set_LOD curve from a genuine per-
 //	draw signal: see the class below, CRender::set_LOD, and calcLOD just after
-//	it. Every leaf draw in the main static walk (render_scene_flat), the
+//	it. Every leaf draw in the main static walk (render_scene_static), the
 //	dynamic walk (add_Dynamic) and the three shadow walks (sun/rain/spot+point)
 //	computes calcLOD(ssa, R) and calls CRender::set_LOD with it immediately
 //	before Visual::Render(LOD) - the same pairing r__dsgraph_render.cpp makes
@@ -244,7 +244,7 @@ static float calcLOD(float ssa, float R)
 //	below - a fixed-iteration (<=7) loop of multiplies and compares instead.
 //	Bucket 0 sits right at the discard edge; each higher bucket doubles the
 //	screen-space area of the one below it, so bucket 7 is >=128x the discard
-//	threshold (a big, close object). Shared by render_scene_flat's G-buffer
+//	threshold (a big, close object). Shared by render_scene_static's G-buffer
 //	walk and render_scene_smap's sun-cascade static-caster loop - the two
 //	independently-reimplemented static-admission paths that both feed
 //	RCache.stat.r.s_static - so their two census lines use identical edges and
@@ -281,16 +281,8 @@ static inline u32 r5_vk_demand_flags_for(dxRender_Visual* V, ShaderElement* E)
 	return f;
 }
 
-//	3A-3 / 3A-4 console controls, defined and registered here (r5-only) rather
+//	Console controls, defined and registered here (r5-only) rather
 //	than in the shared xrRender_console.cpp, so the DX11 build never sees them.
-//	  r__vk_walk_hier   1 (default) = R4's hierarchical per-sector-root static
-//	                    walk (add_Static/add_Static_MultiFrustum port) for the
-//	                    camera walk and the sun cascades; 0 = the legacy flat
-//	                    Visuals[] scan, kept until the live parity check clears.
-//	  r__vk_walk_verify N>0 = for the next N frames run BOTH walks and log the
-//	                    symmetric difference of their admitted visual sets
-//	                    (camera walk + all sun cascades). Verify frames draw with
-//	                    the legacy walk. Decrements itself to 0.
 //	  r__vk_mt_smap_cull 1 (default) = sun-cascade and local-light static
 //	                    caster culls run on worker tasks; 0 = the same code runs
 //	                    serially on the render thread (A/B switch).
@@ -301,8 +293,6 @@ static inline u32 r5_vk_demand_flags_for(dxRender_Visual* V, ShaderElement* E)
 //	                    culled. 0 = every face of a shadowed point light
 //	                    renders (the -dxdebug probe still counts would-cull
 //	                    faces). See CRender::point_face_camera_culled.
-int r__vk_walk_hier = 1;
-int r__vk_walk_verify = 0;
 int r__vk_mt_smap_cull = 1;
 int r__vk_point_face_cull = 1;
 //	  r__vk_light_occq  4B-HWOCC-2, async per-light occlusion queries (CRender::
@@ -378,8 +368,6 @@ namespace
 		if (registered)
 			return;
 		registered = true;
-		CMD4(CCC_R5IntNoSave, "r__vk_walk_hier", &r__vk_walk_hier, 0, 1);
-		CMD4(CCC_R5IntNoSave, "r__vk_walk_verify", &r__vk_walk_verify, 0, 600);
 		CMD4(CCC_R5IntNoSave, "r__vk_mt_smap_cull", &r__vk_mt_smap_cull, 0, 1);
 		CMD4(CCC_R5IntNoSave, "r__vk_point_face_cull", &r__vk_point_face_cull, 0, 1);
 		CMD4(CCC_R5IntNoSave, "r__vk_light_occq", &r__vk_light_occq, 0, 2);
@@ -603,580 +591,6 @@ namespace
 			}
 		}
 	};
-
-	//	Symmetric difference of two ascending index lists: counts and the first
-	//	few ids unique to each side.
-	void r5_diff_sorted(const xr_vector<u32>& a, const xr_vector<u32>& b, u32& only_a, u32& only_b,
-	                    u32* sample_a, u32* sample_b, u32 sample_cap)
-	{
-		only_a = only_b = 0;
-		size_t i = 0, j = 0;
-		while (i < a.size() || j < b.size())
-		{
-			if (j >= b.size() || (i < a.size() && a[i] < b[j]))
-			{
-				if (only_a < sample_cap)
-					sample_a[only_a] = a[i];
-				++only_a;
-				++i;
-			}
-			else if (i >= a.size() || b[j] < a[i])
-			{
-				if (only_b < sample_cap)
-					sample_b[only_b] = b[j];
-				++only_b;
-				++j;
-			}
-			else
-			{
-				++i;
-				++j;
-			}
-		}
-	}
-
-	//	3A-3 parity self-check report (render thread, after any join): one
-	//	summary line per walk, escalated to a warning when the two sets differ.
-	//	`n_chosen`/`n_alt` are the driving walk's and the other walk's set sizes.
-	void r5_walk_verify_log(const char* what, u32 idx, bool hier_drives, size_t n_chosen, size_t n_alt,
-	                        u32 only_hier, u32 only_legacy, const u32* sample_hier, const u32* sample_legacy,
-	                        const xr_vector<dxRender_Visual*>& visuals)
-	{
-		const size_t n_hier = hier_drives ? n_chosen : n_alt;
-		const size_t n_legacy = hier_drives ? n_alt : n_chosen;
-		char sh[192] = {}, sl[192] = {};
-		auto fmt = [&](char* buf, size_t cap, const u32* ids, u32 total)
-		{
-			size_t off = 0;
-			for (u32 k = 0; k < total && k < 8 && off + 24 < cap; ++k)
-			{
-				const dxRender_Visual* V = visuals[ids[k]];
-				//	xr_sprintf returns -1 on truncation; adding that to the
-				//	unsigned offset would wrap it and the next write would land
-				//	far outside buf (no /GS here). Stop on anything but a clean fit.
-				const int n = xr_sprintf(buf + off, cap - off, "%s%u(t%u)", k ? " " : "", ids[k], V ? u32(V->Type) : 0u);
-				if (n <= 0 || size_t(n) >= cap - off)
-					break;
-				off += size_t(n);
-			}
-		};
-		fmt(sh, sizeof(sh), sample_hier, only_hier);
-		fmt(sl, sizeof(sl), sample_legacy, only_legacy);
-		const bool diff = only_hier || only_legacy;
-		VkLog(ELogCategory::Gap, diff ? ELogSeverity::Warning : ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-		      "VK walk verify %s %u: hier %u legacy %u | only-hier %u [%s] only-legacy %u [%s] | %s",
-		      what, idx, u32(n_hier), u32(n_legacy), only_hier, sh, only_legacy, sl,
-		      diff ? "MISMATCH" : "parity");
-	}
-
-	//	3A-3d: explain every `VK walk verify` mismatch. Everything below runs on
-	//	verify frames with RenderDebug::Enabled() only (the callers gate it), never alters a
-	//	walk's behaviour, and re-tests each differing visual against the OTHER
-	//	walk's predicates:
-	//	  - R5HierExplain is a second, instrumented copy of R5StaticWalk's
-	//	    traversal (same masks, same HOM calls in the same order, same LOD
-	//	    gate). Instead of an admitted list it records, per Visuals[] index,
-	//	    why the hierarchical walk did NOT admit it: the pruning node and the
-	//	    predicate that pruned it. The caller cross-checks it against the real
-	//	    walk's set (explain_mismatch in the summary), so drift between the two
-	//	    copies shows up in the log instead of silently skewing a verdict.
-	//	  - r5_legacy_reject_reason re-runs the flat walks' per-visual predicates
-	//	    for an id the legacy walk dropped.
-	//	Reasons are listed per predicate, in the order the walk applies them.
-	enum R5WhyReason : u32
-	{
-		//	legacy walk rejected (ids only the hierarchical walk admitted)
-		WR_NO_SECTOR,
-		WR_UNREACHED,
-		WR_FRUSTUM_FAIL,
-		WR_SUN_GATE,
-		WR_LOD_CHILD_GATE,
-		WR_LEGACY_HOM,
-		//	hierarchical walk rejected (ids only the legacy walk admitted)
-		WR_SECTOR_ROOT_NOT_REACHED,
-		WR_NODE_FRUSTUM_FAIL,
-		WR_HOM_FAIL,
-		WR_SSA_DISCARD,
-		WR_LOD_SSA_GATE,
-		WR_NOT_IN_CHILD_TREE,
-		WR_SHADOW_LEAF_GATE,
-		WR_OTHER,
-		WR_COUNT
-	};
-	constexpr const char* const R5_WHY_NAMES[WR_COUNT] = {
-		"no_sector", "unreached", "frustum_fail", "sun_gate", "lod_child_gate", "HOM_fail",
-		"sector_root_not_reached", "node_frustum_fail", "HOM_fail", "ssa_discard", "lod_ssa_gate",
-		"not_in_child_tree", "shadow_leaf_gate", "other"};
-
-	enum R5WhyKind : u32
-	{
-		RK_CAM_ONLY_HIER,
-		RK_CAM_ONLY_LEGACY,
-		RK_SUN_ONLY_HIER,
-		RK_SUN_ONLY_LEGACY,
-		RK_COUNT
-	};
-	constexpr const char* const R5_WHY_KIND_NAMES[RK_COUNT] = {"camera only-hier", "camera only-legacy",
-	                                                           "sun only-hier", "sun only-legacy"};
-
-	struct R5WhyHist
-	{
-		u32 total = 0;
-		u32 reason[WR_COUNT] = {};
-		u32 type_count[4] = {}; // t0 NORMAL, t6 LOD, t7 TREE_ST, anything else
-
-		void add(R5WhyReason r, const dxRender_Visual* V)
-		{
-			++total;
-			++reason[r];
-			const u32 t = V ? u32(V->Type) : 0u;
-			++type_count[MT_NORMAL == t ? 0 : (MT_LOD == t ? 1 : (MT_TREE_ST == t ? 2 : 3))];
-		}
-	};
-
-	//	One r__vk_walk_verify window. `frame` is the 0-based index of the verify
-	//	frame inside it (the per-id `why` lines print for the first 4 only); the
-	//	histograms accumulate every diff of every verify frame and print once, on
-	//	the frame r__vk_walk_verify reaches 0. Render thread only.
-	struct R5WhyWindow
-	{
-		bool open = false;
-		u32 frame = 0;
-		R5WhyHist hist[RK_COUNT];
-		u32 explain_walks[2] = {}, explain_mismatch[2] = {}; // [0] camera, [1] sun
-	};
-	R5WhyWindow g_r5_why;
-
-	void r5_walk_why_arm(bool armed)
-	{
-		if (!armed)
-		{
-			g_r5_why.open = false;
-			return;
-		}
-		if (!g_r5_why.open)
-		{
-			g_r5_why = R5WhyWindow{};
-			g_r5_why.open = true;
-			return;
-		}
-		++g_r5_why.frame;
-	}
-
-	//	Per-visual result of R5HierExplain. why[vi]: 0 = never reached by the
-	//	recursion (not in any sector's child tree), 1 = admitted,
-	//	2 + R5WhyReason = pruned; blame[vi] = the node that pruned it (itself for
-	//	a node-level prune); adm_sector[vi] = the sector whose recursion admitted it.
-	struct R5HierWhy
-	{
-		static constexpr u8 W_UNSET = 0, W_OK = 1, W_BASE = 2;
-		xr_vector<u8> why;
-		xr_vector<u32> blame;
-		xr_vector<u32> adm_sector;
-	};
-
-	struct R5HierExplain
-	{
-		const xr_vector<dxRender_Visual*>& visuals;
-		const xr_vector<u32>& child_begin;
-		const xr_vector<u32>& children;
-		R5HierWhy& res;
-		const bool is_smap;
-		CHOM* hom; // camera walk only
-		Fvector cam;
-		u32 cur_sector = R5_NO_VISUAL;
-
-		R5HierExplain(const xr_vector<dxRender_Visual*>& v, const xr_vector<u32>& cb, const xr_vector<u32>& ch,
-		              R5HierWhy& r, bool smap, CHOM* h, const Fvector& c)
-			: visuals(v), child_begin(cb), children(ch), res(r), is_smap(smap), hom(h), cam(c)
-		{
-			res.why.assign(visuals.size(), u8(R5HierWhy::W_UNSET));
-			res.blame.assign(visuals.size(), R5_NO_VISUAL);
-			res.adm_sector.assign(visuals.size(), R5_NO_VISUAL);
-		}
-
-		//	vi and every not-yet-classified descendant get reason r, blamed on `by`.
-		void prune(u32 vi, R5WhyReason r, u32 by)
-		{
-			if (res.why[vi] != R5HierWhy::W_UNSET)
-				return;
-			res.why[vi] = u8(R5HierWhy::W_BASE + r);
-			res.blame[vi] = by;
-			for (u32 k = child_begin[vi], e = child_begin[vi + 1]; k < e; ++k)
-				prune(children[k], r, by);
-		}
-
-		void prune_children(u32 vi, R5WhyReason r)
-		{
-			for (u32 k = child_begin[vi], e = child_begin[vi + 1]; k < e; ++k)
-				prune(children[k], r, vi);
-		}
-
-		void admit(u32 vi)
-		{
-			res.why[vi] = R5HierWhy::W_OK;
-			res.adm_sector[vi] = cur_sector;
-		}
-
-		void leaf(u32 vi, dxRender_Visual* V)
-		{
-			if (res.why[vi] == R5HierWhy::W_OK)
-				return;
-			if (is_smap && (!V->shader || V->flags.test(IRenderVisualFlags::eNoShadow)))
-			{
-				if (res.why[vi] == R5HierWhy::W_UNSET)
-				{
-					res.why[vi] = u8(R5HierWhy::W_BASE + WR_SHADOW_LEAF_GATE);
-					res.blame[vi] = vi;
-				}
-				return;
-			}
-			admit(vi);
-		}
-
-		void add_children_leafs(u32 vi)
-		{
-			for (u32 k = child_begin[vi], e = child_begin[vi + 1]; k < e; ++k)
-				add_leaf(children[k]);
-		}
-
-		void lod(u32 vi, dxRender_Visual* V)
-		{
-			if (res.why[vi] == R5HierWhy::W_OK)
-				return;
-			admit(vi);
-			if (is_smap)
-			{
-				add_children_leafs(vi);
-				return;
-			}
-			FLOD* pV = static_cast<FLOD*>(V);
-			const float dsq = cam.distance_to_sqr(pV->vis.sphere.P);
-			const float ssa = (pV->vis.sphere.R * pV->vis.sphere.R / (dsq + EPS)) * pV->lod_factor;
-			if (ssa < r_ssaLOD_A && ssa < r_ssaDISCARD)
-			{
-				prune_children(vi, WR_SSA_DISCARD);
-				return;
-			}
-			if (ssa > r_ssaLOD_B)
-				add_children_leafs(vi);
-			else
-				prune_children(vi, WR_LOD_SSA_GATE);
-		}
-
-		void add_leaf(u32 vi)
-		{
-			dxRender_Visual* V = visuals[vi];
-			if (hom && !hom->visible(V->vis))
-			{
-				prune(vi, WR_HOM_FAIL, vi);
-				return;
-			}
-			switch (V->Type)
-			{
-			case MT_HIERRARHY:
-				add_children_leafs(vi);
-				break;
-			case MT_LOD:
-				lod(vi, V);
-				break;
-			default:
-				leaf(vi, V);
-				break;
-			}
-		}
-
-		void tree(u32 vi, const CFrustum* frs, const u32* masks, u32 n)
-		{
-			dxRender_Visual* V = visuals[vi];
-			u32 child_buf[16];
-			xr_vector<u32> child_big;
-			u32* cm = child_buf;
-			if (n > 16)
-			{
-				child_big.resize(n);
-				cm = child_big.data();
-			}
-			bool any = false, fully = false;
-			for (u32 i = 0; i < n; ++i)
-			{
-				cm[i] = 0;
-				u32 pm = masks[i];
-				if (!pm)
-					continue;
-				if (R5_FULLY_MASK == pm)
-				{
-					any = fully = true;
-					cm[i] = R5_FULLY_MASK;
-					continue;
-				}
-				Fvector c = V->vis.sphere.P;
-				const EFC_Visible r = frs[i].testSAABB(c, V->vis.sphere.R, V->vis.box.data(), pm);
-				if (fcvNone == r)
-					continue;
-				any = true;
-				if (fcvFully == r)
-				{
-					fully = true;
-					cm[i] = R5_FULLY_MASK;
-				}
-				else
-					cm[i] = pm;
-			}
-			if (!any)
-			{
-				prune(vi, WR_NODE_FRUSTUM_FAIL, vi);
-				return;
-			}
-			if (hom && !hom->visible(V->vis))
-			{
-				prune(vi, WR_HOM_FAIL, vi);
-				return;
-			}
-			switch (V->Type)
-			{
-			case MT_HIERRARHY:
-				if (fully)
-					add_children_leafs(vi);
-				else
-					for (u32 k = child_begin[vi], e = child_begin[vi + 1]; k < e; ++k)
-						tree(children[k], frs, cm, n);
-				break;
-			case MT_LOD:
-				lod(vi, V);
-				break;
-			default:
-				leaf(vi, V);
-				break;
-			}
-		}
-
-		void run(const R5_SectorFrustums& sf, const xr_vector<u32>& sector_root)
-		{
-			for (u32 sid : sf.reached_ids)
-			{
-				const u32 root = sector_root[sid];
-				if (R5_NO_VISUAL == root)
-					continue;
-				cur_sector = sid;
-				const xr_vector<CFrustum>& frs = sf.by_sector[sid];
-				const u32 n = u32(frs.size());
-				u32 buf[16];
-				xr_vector<u32> big;
-				u32* masks = buf;
-				if (n > 16)
-				{
-					big.resize(n);
-					masks = big.data();
-				}
-				for (u32 i = 0; i < n; ++i)
-					masks[i] = frs[i].getMask();
-				tree(root, frs.data(), masks, n);
-			}
-			//	Unreached sectors last, so anything a reached sector admitted keeps
-			//	its verdict; only the leftovers read "sector root not reached".
-			for (u32 sid = 0; sid < u32(sector_root.size()); ++sid)
-				if (!sf.is_reached(sid) && R5_NO_VISUAL != sector_root[sid])
-					prune(sector_root[sid], WR_SECTOR_ROOT_NOT_REACHED, sector_root[sid]);
-		}
-
-		//	Self-check against the real walk: how many ids of `real` (ascending
-		//	Visuals[] indices) this copy did not admit, plus the difference in
-		//	admitted leaf counts. 0 = the two copies agree.
-		u32 mismatch_vs(const xr_vector<u32>& real) const
-		{
-			u32 bad = 0;
-			for (u32 vi : real)
-				if (res.why[vi] != R5HierWhy::W_OK)
-					++bad;
-			u32 n_ok = 0;
-			for (u32 vi = 0; vi < u32(visuals.size()); ++vi)
-			{
-				const dxRender_Visual* V = visuals[vi];
-				if (res.why[vi] != R5HierWhy::W_OK || !V || MT_HIERRARHY == V->Type || (is_smap && MT_LOD == V->Type))
-					continue;
-				++n_ok;
-			}
-			return bad + (n_ok > real.size() ? n_ok - u32(real.size()) : u32(real.size()) - n_ok);
-		}
-	};
-
-	//	Inputs of the legacy flat walks' per-visual predicates.
-	struct R5LegacyCtx
-	{
-		const xr_vector<dxRender_Visual*>& visuals;
-		const xr_vector<CSector_R5*>& sector_owner;
-		const xr_vector<FLOD*>& lod_owner;
-		const xr_unordered_map<FLOD*, FLOD*>& lod_parent_of;
-		const R5_SectorFrustums& sf;
-		bool is_smap;
-		Fvector cam;
-	};
-
-	//	Re-runs the legacy walk's predicates, in its own order, for an id it
-	//	dropped. Camera walk: LOD-ancestor gate, owner, owner reached, owner's
-	//	frustums, HOM. HOM is read back from the visual's cache, which the legacy
-	//	walk (the last HOM user this frame) left behind: a fresh hidden verdict
-	//	is stamped hom_frame == dwFrame + 1 with hom_tested == dwFrame.
-	R5WhyReason r5_legacy_reject_reason(const R5LegacyCtx& c, u32 vi)
-	{
-		dxRender_Visual* V = c.visuals[vi];
-		if (c.is_smap)
-		{
-			if (MT_HIERRARHY == V->Type || MT_LOD == V->Type || !V->shader ||
-			    V->flags.test(IRenderVisualFlags::eNoShadow))
-				return WR_SUN_GATE;
-		}
-		else if (FLOD* lod_owner = (vi < c.lod_owner.size()) ? c.lod_owner[vi] : nullptr)
-		{
-			for (FLOD* cur = lod_owner; cur;)
-			{
-				const float dsq = c.cam.distance_to_sqr(cur->vis.sphere.P);
-				const float cssa = (cur->vis.sphere.R * cur->vis.sphere.R / (dsq + EPS)) * cur->lod_factor;
-				if (cssa <= r_ssaLOD_B)
-					return WR_LOD_CHILD_GATE;
-				auto it = c.lod_parent_of.find(cur);
-				cur = (it != c.lod_parent_of.end()) ? it->second : nullptr;
-			}
-		}
-		CSector_R5* owner = (vi < c.sector_owner.size()) ? c.sector_owner[vi] : nullptr;
-		if (!owner)
-			return WR_NO_SECTOR;
-		const xr_vector<CFrustum>* reached = c.sf.frustums_of(owner);
-		if (!reached)
-			return WR_UNREACHED;
-		bool admitted = false;
-		for (const CFrustum& fr : *reached)
-		{
-			u32 mask = fr.getMask();
-			Fvector centre = V->vis.sphere.P;
-			if (fcvNone != fr.testSAABB(centre, V->vis.sphere.R, V->vis.box.data(), mask))
-			{
-				admitted = true;
-				break;
-			}
-		}
-		if (!admitted)
-			return WR_FRUSTUM_FAIL;
-		if (!c.is_smap && V->vis.hom_tested == Device.dwFrame && V->vis.hom_frame == Device.dwFrame + 1)
-			return WR_LEGACY_HOM;
-		return WR_OTHER;
-	}
-
-	//	Classifies every id of the symmetric difference of two ascending sets
-	//	into the window histograms, and prints a per-id `why` line for the
-	//	first 4 verify frames, at most 12 ids per list.
-	void r5_walk_why_report(const char* what, u32 idx, bool camera, const xr_vector<u32>& hier_set,
-	                        const xr_vector<u32>& legacy_set, const R5HierWhy& hw, const R5LegacyCtx& lc)
-	{
-		const xr_vector<dxRender_Visual*>& visuals = lc.visuals;
-		const bool print = g_r5_why.frame < 4;
-		u32 printed_hier = 0, printed_legacy = 0;
-		auto one = [&](u32 vi, bool in_hier)
-		{
-			dxRender_Visual* V = visuals[vi];
-			R5WhyReason r;
-			if (in_hier)
-				r = r5_legacy_reject_reason(lc, vi);
-			else
-			{
-				const u8 w = hw.why[vi];
-				if (R5HierWhy::W_UNSET == w)
-					r = WR_NOT_IN_CHILD_TREE;
-				else if (R5HierWhy::W_OK == w)
-					r = WR_OTHER;
-				else
-					r = R5WhyReason(w - R5HierWhy::W_BASE);
-			}
-			const R5WhyKind kind = camera ? (in_hier ? RK_CAM_ONLY_HIER : RK_CAM_ONLY_LEGACY)
-			                              : (in_hier ? RK_SUN_ONLY_HIER : RK_SUN_ONLY_LEGACY);
-			g_r5_why.hist[kind].add(r, V);
-			u32& printed = in_hier ? printed_hier : printed_legacy;
-			if (!print || printed >= 12)
-				return;
-			++printed;
-			char own[16];
-			const CSector_R5* o = (vi < lc.sector_owner.size()) ? lc.sector_owner[vi] : nullptr;
-			if (o)
-				xr_sprintf(own, sizeof(own), "%u", o->id);
-			else
-				xr_strcpy(own, sizeof(own), "none");
-			const char* sh = V->getDebugShader();
-			if (!sh || !*sh)
-				sh = "-";
-			char extra[96];
-			if (in_hier)
-			{
-				const bool lod_child = vi < lc.lod_owner.size() && lc.lod_owner[vi];
-				const u32 via = hw.adm_sector[vi];
-				xr_sprintf(extra, sizeof(extra), "hier_sector=%d lod_child=%d", R5_NO_VISUAL == via ? -1 : int(via),
-				           int(lod_child));
-			}
-			else
-			{
-				const u32 by = hw.blame[vi];
-				const dxRender_Visual* B = (R5_NO_VISUAL != by) ? visuals[by] : nullptr;
-				if (camera)
-				{
-					//	The leaf's own HOM verdict as the legacy walk saw it: a leaf
-					//	the legacy walk did not raster this frame rode its cached
-					//	"visible" from an earlier frame.
-					const bool fresh = V->vis.hom_tested == Device.dwFrame;
-					xr_sprintf(extra, sizeof(extra), "blame=%d(t%u) leaf_hom=%s",
-					           R5_NO_VISUAL == by ? -1 : int(by), B ? u32(B->Type) : 0u, fresh ? "fresh" : "cached");
-				}
-				else
-					xr_sprintf(extra, sizeof(extra), "blame=%d(t%u)", R5_NO_VISUAL == by ? -1 : int(by),
-					           B ? u32(B->Type) : 0u);
-			}
-			VkLog(ELogCategory::Gap, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-			      "VK walk verify why %s %u: vi=%u type=%u shader=%s owner_sector=%s in_list=%s other_walk_reason=%s %s",
-			      what, idx, vi, u32(V->Type), sh, own, in_hier ? "hier" : "legacy", R5_WHY_NAMES[r], extra);
-		};
-		size_t i = 0, j = 0;
-		while (i < hier_set.size() || j < legacy_set.size())
-		{
-			if (j >= legacy_set.size() || (i < hier_set.size() && hier_set[i] < legacy_set[j]))
-				one(hier_set[i++], true);
-			else if (i >= hier_set.size() || legacy_set[j] < hier_set[i])
-				one(legacy_set[j++], false);
-			else
-			{
-				++i;
-				++j;
-			}
-		}
-	}
-
-	//	Window histogram, one line per kind, printed on the last verify frame.
-	//	`extra` is appended verbatim (the camera walk's flora counters).
-	void r5_walk_why_summary(bool camera, const char* extra)
-	{
-		const u32 cam_i = camera ? 0u : 1u;
-		for (u32 side = 0; side < 2; ++side)
-		{
-			const R5WhyKind kind = R5WhyKind((camera ? u32(RK_CAM_ONLY_HIER) : u32(RK_SUN_ONLY_HIER)) + side);
-			const R5WhyHist& h = g_r5_why.hist[kind];
-			char reasons[512] = {};
-			size_t off = 0;
-			for (u32 r = 0; r < WR_COUNT; ++r)
-				if (h.reason[r] && off + 40 < sizeof(reasons))
-				{
-					//	-1 on truncation must not wrap the unsigned offset.
-					const int n = xr_sprintf(reasons + off, sizeof(reasons) - off, "%s%s=%u", off ? " " : "",
-					                         R5_WHY_NAMES[r], h.reason[r]);
-					if (n > 0 && size_t(n) < sizeof(reasons) - off)
-						off += size_t(n);
-				}
-			VkLog(ELogCategory::Gap, h.total ? ELogSeverity::Warning : ELogSeverity::Info,
-			      EVkLogVisibility::DedicatedOnly,
-			      "VK walk verify summary %s: frames %u diffs %u | reasons [%s] | types t0=%u t6=%u t7=%u other=%u | "
-			      "explain_walks %u explain_mismatch %u%s%s",
-			      R5_WHY_KIND_NAMES[kind], g_r5_why.frame + 1, h.total, reasons, h.type_count[0], h.type_count[1],
-			      h.type_count[2], h.type_count[3], g_r5_why.explain_walks[cam_i], g_r5_why.explain_mismatch[cam_i],
-			      extra && *extra ? " | " : "", extra ? extra : "");
-		}
-	}
 }
 
 //	W5-D3 cross-agent contract: the ticks CRender::Render spends in
@@ -3384,7 +2798,7 @@ void CRender::build_sun_xform(u32 cascade)
 //	The sorted draw loop's own descriptor/state-churn (bind+ lmat+cull, charged
 //	PER RUN on d.p!=cur_P) vs real submission (lod+ submit, charged PER DRAW)
 //	split - see 'VK draw split:' (CRender:: Render's own census block, below)
-//	for what this answers and render_scene_flat's draw loop for where each
+//	for what this answers and render_scene_static's draw loop for where each
 //	bucket is charged. Accumulated across the whole 1-second census window,
 //	drained/reset by the same report block that drains g_r5_phase_ticks.
 //	`-dxdebug` only.
@@ -3589,7 +3003,7 @@ void CRender::sun_prepare_xforms()
 
 bool CRender::walk_tables_ready() const
 {
-	return m_lod_owner_level == (void*)g_pGameLevel && m_walk_child_begin.size() == Visuals.size() + 1 &&
+	return m_walk_level == (void*)g_pGameLevel && m_walk_child_begin.size() == Visuals.size() + 1 &&
 		m_walk_sector_root.size() == m_sectors.size();
 }
 
@@ -3620,7 +3034,6 @@ void CRender::sun_cull_begin()
 		return;
 	for (u32 c = 0; c < R5_SMAP_CASCADES; ++c)
 	{
-		m_sun_work[c].verify = m_walk_verify_frame;
 		m_smap_tasks.run([this, c]() { sun_cascade_collect(c, m_sun_work[c]); });
 	}
 	m_sun_cull_pending = true;
@@ -3634,8 +3047,6 @@ void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 	W.n = R5CascadeWork::Counters{};
 	W.draws.clear();
 	W.cand.clear();
-	W.cand_alt.clear();
-	W.verify_only_hier = W.verify_only_legacy = 0;
 	W.sectors_visited_cb = 0;
 	W.trav = SectorTraverseStats{};
 	W.frustums.reset(m_sectors.size());
@@ -3651,112 +3062,25 @@ void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 	TraverseSectors(pOutdoorSector, m_sun_frustum[c], m_sun_cull_cop, m_sun_xform[c],
 	                xr_make_delegate(&visit_count, &VisitCount::on_sector), &W.trav, 0, nullptr, &W.frustums);
 
-	const bool tables = walk_tables_ready();
-	const bool use_hier = r__vk_walk_hier && tables;
-	W.used_hier = use_hier;
 	const u32 castable_total = u32(m_sun_castable.size());
 	//	5B: read once so the entries' geom and the comparator agree.
 	const bool mdi = 0 != r__vk_shadow_mdi;
 
-	//	Hierarchical walk (3A-3): reached sector roots, per-node frustum with
-	//	mask propagation, no HOM. Ascending order so the admission loop below
-	//	visits candidates in the same order the flat m_sun_castable scan did.
-	auto run_hier = [&](xr_vector<u32>& out)
+	//	Hierarchical walk: reached sector roots, per-node frustum with mask
+	//	propagation, no HOM. Ascending order so the admission loop below visits
+	//	candidates in a stable order. The per-level tables are rebuilt before the
+	//	cull starts, so they are unready only for a level with no visuals.
+	if (walk_tables_ready())
 	{
-		out.clear();
 		W.scratch.begin(Visuals.size());
-		R5StaticWalk walk{Visuals, m_walk_child_begin, m_walk_children, W.scratch, out, true, nullptr,
+		R5StaticWalk walk{Visuals, m_walk_child_begin, m_walk_children, W.scratch, W.cand, true, nullptr,
 		                  Device.vCameraPosition};
 		walk.run(W.frustums, m_walk_sector_root);
-		std::sort(out.begin(), out.end());
-	};
+		std::sort(W.cand.begin(), W.cand.end());
 
-	//	Legacy flat scan: m_sun_castable against the owning sector's reached
-	//	frustums (last-write-wins m_sector_owner). `cnt` non-null only when
-	//	this list is the one that drives the draw, so a verify frame does not
-	//	count the two walks twice.
-	auto run_legacy = [&](xr_vector<u32>& out, R5CascadeWork::Counters* cnt)
-	{
-		out.clear();
-		for (u32 ci = 0; ci < castable_total; ++ci)
-		{
-			const u32 vi = m_sun_castable[ci];
-			dxRender_Visual* V = Visuals[vi];
-			const bool is_flora = (MT_TREE_ST == V->Type || MT_TREE_PM == V->Type);
-			if (cnt)
-			{
-				++cnt->considered;
-				if (is_flora)
-					++cnt->flora_considered;
-			}
-			CSector_R5* owner = (vi < m_sector_owner.size()) ? m_sector_owner[vi] : nullptr;
-			if (!owner)
-			{
-				if (cnt)
-				{
-					++cnt->no_sector;
-					if (is_flora)
-						++cnt->flora_no_sector;
-				}
-				continue;
-			}
-			const xr_vector<CFrustum>* reached = W.frustums.frustums_of(owner);
-			if (!reached)
-			{
-				if (cnt)
-				{
-					++cnt->unreached;
-					if (is_flora)
-						++cnt->flora_unreached;
-				}
-				continue;
-			}
-			bool admitted = false;
-			for (const CFrustum& fr : *reached)
-			{
-				u32 mask = fr.getMask();
-				Fvector centre = V->vis.sphere.P;
-				if (fcvNone != fr.testSAABB(centre, V->vis.sphere.R, V->vis.box.data(), mask))
-				{
-					admitted = true;
-					break;
-				}
-			}
-			if (!admitted)
-			{
-				if (cnt)
-				{
-					++cnt->frustum_culled;
-					if (is_flora)
-						++cnt->flora_frustum;
-				}
-				continue;
-			}
-			out.push_back(vi);
-		}
-	};
-
-	if (W.verify && tables)
-	{
-		//	Parity self-check: both walks over this cascade's own frustums.
-		xr_vector<u32>& hier_set = use_hier ? W.cand : W.cand_alt;
-		xr_vector<u32>& legacy_set = use_hier ? W.cand_alt : W.cand;
-		run_hier(hier_set);
-		run_legacy(legacy_set, use_hier ? nullptr : &W.n);
-		r5_diff_sorted(hier_set, legacy_set, W.verify_only_hier, W.verify_only_legacy, W.verify_sample_hier,
-		               W.verify_sample_legacy, 8);
-	}
-	else if (use_hier)
-		run_hier(W.cand);
-	else
-		run_legacy(W.cand, &W.n);
-
-	if (use_hier)
-	{
-		//	The hierarchical walk prunes whole subtrees, so the per-reason
-		//	reject split of the flat scan does not exist: `considered` keeps
-		//	the flat scan's denominator (every castable) and everything the walk
-		//	did not admit reads as frustum-culled.
+		//	The hierarchical walk prunes whole subtrees, so there is no
+		//	per-reason reject split: `considered` is every castable and
+		//	everything the walk did not admit reads as frustum-culled.
 		W.n.considered = castable_total;
 		W.n.frustum_culled = castable_total - _min(castable_total, u32(W.cand.size()));
 		for (u32 vi : W.cand)
@@ -3885,7 +3209,7 @@ void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 //	changes is the camera and the target.
 void CRender::render_scene_smap()
 {
-	//	3A-4: the cascade culls may have been running since render_scene_flat
+	//	3A-4: the cascade culls may have been running since render_scene_static
 	//	(sun_cull_begin). Always joined first, ahead of every early return, so a
 	//	worker never outlives the frame that spawned it. The wait (normally
 	//	zero: the culls overlap the camera walk) is charged to this pass.
@@ -3936,7 +3260,7 @@ void CRender::render_scene_smap()
 	u32 static_smap_lod_hist[4] = {};
 	m_smap_dyn_draws = 0;
 	//	Sun-cascade flora census (RenderDebug::Enabled()-gated report at this function's
-	//	tail): separate from render_scene_flat's own flora_* counters - this
+	//	tail): separate from render_scene_static's own flora_* counters - this
 	//	walk is a DIFFERENT admission path (m_sun_castable, no shared caster-
 	//	list function per this file's own header comment above) that ALSO
 	//	calls V->Render(LOD) on every admitted MT_TREE_ST/MT_TREE_PM caster,
@@ -3976,7 +3300,7 @@ void CRender::render_scene_smap()
 	//	differs from GetSunPosition(), hence a second, separate mad rather than
 	//	a shared helper the light-position call sites would be wrong to reuse.
 	//	Computed by sun_prepare_xforms (hazard 7: build_sun_xform for ALL cascades,
-	//	serially, before any cull runs), either at render_scene_flat's
+	//	serially, before any cull runs), either at render_scene_static's
 	//	sun_cull_begin or right here when nothing was spawned.
 	if (!m_sun_xforms_ready)
 		sun_prepare_xforms();
@@ -4042,13 +3366,12 @@ void CRender::render_scene_smap()
 		//	the CAMERA's portal walk is not necessarily reached by the SUN's
 		//	(different seed, different frustum), so each cascade carries its OWN
 		//	R5_SectorFrustums. Either a worker already produced W (spawned at
-		//	render_scene_flat, joined at the top of this function) or it runs
+		//	render_scene_static, joined at the top of this function) or it runs
 		//	inline right here (r__vk_mt_smap_cull 0) - the same function, so the
 		//	two modes produce identical caster lists.
 		R5CascadeWork& W = m_sun_work[c];
 		if (!m_sun_cull_collected)
 		{
-			W.verify = m_walk_verify_frame;
 			//	SmapSplit gather bucket. With the cull on workers this bucket is
 			//	only the render thread's wait at the join (the cull's own CPU
 			//	time is W.cpu_ticks, overlapped with the camera walk), so SUM
@@ -4089,31 +3412,6 @@ void CRender::render_scene_smap()
 			s_sun_strict_multipass += W.n.strict_multipass;
 			s_sun_forward_multipass += W.n.forward_multipass;
 		}
-		if (W.verify)
-		{
-			r5_walk_verify_log("sun cascade", c, W.used_hier, W.cand.size(), W.cand_alt.size(),
-			                   W.verify_only_hier, W.verify_only_legacy, W.verify_sample_hier,
-			                   W.verify_sample_legacy, Visuals);
-			if (RenderDebug::Enabled())
-			{
-				//	3A-3d: why-lines + window histogram over this cascade's own
-				//	frustums (W.frustums is intact until the next frame's cull).
-				const xr_vector<u32>& hier_set = W.used_hier ? W.cand : W.cand_alt;
-				const xr_vector<u32>& legacy_set = W.used_hier ? W.cand_alt : W.cand;
-				R5HierWhy sun_why;
-				R5HierExplain ex(Visuals, m_walk_child_begin, m_walk_children, sun_why, true, nullptr,
-				                 Device.vCameraPosition);
-				ex.run(W.frustums, m_walk_sector_root);
-				++g_r5_why.explain_walks[1];
-				g_r5_why.explain_mismatch[1] += ex.mismatch_vs(hier_set);
-				const R5LegacyCtx lc{Visuals, m_sector_owner, m_lod_owner, m_lod_parent_of, W.frustums, true,
-				                     Device.vCameraPosition};
-				r5_walk_why_report("sun cascade", c, false, hier_set, legacy_set, sun_why, lc);
-				if (u32(R5_SMAP_CASCADES) - 1 == c && 0 == r__vk_walk_verify)
-					r5_walk_why_summary(false, nullptr);
-			}
-		}
-
 		if (RenderDebug::Enabled())
 		{
 			//	Fix (RevSectorPost re-triage): was a single function-scope
@@ -4557,7 +3855,7 @@ void CRender::render_scene_smap()
 		    flora_smap_considered, flora_smap_admitted, flora_smap_rej_no_sector,
 		    flora_smap_rej_unreached, flora_smap_rej_frustum, flora_smap_rej_ssa,
 		    flora_smap_rej_no_element, (u32)R5_SMAP_CASCADES);
-		//	Same StaticLodDivergence census as render_scene_flat's 'VK static
+		//	Same StaticLodDivergence census as render_scene_static's 'VK static
 		//	census:' line (r5_ssa_bucket, same bucket edges, same lod
 		//	quartiles), for the OTHER of the two independently-reimplemented
 		//	static-admission paths that feed rs_stats' STATIC counter
@@ -5859,7 +5157,7 @@ namespace
 //	The gather itself, over caller-supplied traversal/dedup scratch so a worker
 //	job and the serial entry point share one body. False when `seed` is null OR
 //	the per-level walk tables are not built yet (first frame, before
-//	render_scene_flat's rebuild): either way the caller falls back to the flat
+//	render_scene_static's rebuild): either way the caller falls back to the flat
 //	Visuals[] walk rather than drawing zero casters.
 static bool r5_gather_casters(const CRender& R, CSector_R5* seed, const CFrustum& F, const Fvector& vBase,
                               const Fmatrix& mFullXFORM, xr_vector<dxRender_Visual*>& out,
@@ -5895,7 +5193,7 @@ bool CRender::gather_sector_casters(CSector_R5* seed, const CFrustum& F, const F
 }
 
 //	Forward declaration: the definition sits with the other flora-census
-//	statics further down (near render_scene_flat, which owns the 1 Hz report),
+//	statics further down (near render_scene_static, which owns the 1 Hz report),
 //	but render_smap_static below is compiled first and calls it at both of its
 //	returns. `static` here matches the definition's linkage - without this the
 //	file does not compile (C3861).
@@ -5916,7 +5214,7 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
 {
 	out_cache->clear();
 	//	Flora-specific local tally, fed into r5_flora_smap_census_add (r5.cpp,
-	//	ahead of render_scene_flat) at every return below - this function has
+	//	ahead of render_scene_static) at every return below - this function has
 	//	no per-call report of its own (see that aggregator's own comment for
 	//	why: too many calls/frame for a per-call print).
 	u32 flora_considered = 0, flora_admitted = 0, flora_rej_type_filter = 0, flora_rej_frustum = 0,
@@ -5978,7 +5276,7 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
 		//	R4 parity gate, r_dsgraph_insert_static verbatim - opt-in per
 		//	caller (see the declaration comment in r5.h for which callers pass
 		//	true). Same exemption, same hard-cutoff-then-gradient- fade shape
-		//	render_scene_flat's own static walk already applies (r5.cpp) - a
+		//	render_scene_static's own static walk already applies (r5.cpp) - a
 		//	caster this rejects is one R4's own r_dsgraph_capture_static would
 		//	never have drawn into ITS shadow/shelter map either, so this only
 		//	removes casters R4 itself already excludes.
@@ -7801,7 +7099,7 @@ void CRender::render_scene_lods()
 }
 
 //	Forward declarations: the scope/shader output-layout guard and its staged-RT
-//	argument builder are defined below (render_scene_flat's neighbourhood), but
+//	argument builder are defined below (render_scene_static's neighbourhood), but
 //	render_scene_emissive - ahead of them in file order - needs the same check.
 static void r5_report_scope_mismatch(const SPS* ps, u32 scope_attachments, bool forward_class = false);
 static u32 r5_staged_color_count();
@@ -9035,7 +8333,7 @@ static u32 r5_staged_color_count()
 //	_visible()'s Raster.test() to ever find. Neither shows in hom_tests/
 //	hom_rasters: those count call attempts, not whether CHOM::Render() did real
 //	work this frame. So this sums the three per-frame HOM walks (static
-//	render_scene_flat, dynamic render_scene_dynamic, particle
+//	render_scene_static, dynamic render_scene_dynamic, particle
 //	render_scene_particles_gbuffer) into one line printed alongside
 //	Device.Statistic->RenderCALC_HOM's own count/result, and one capture then
 //	shows both sides. HOM does cull on this renderer: 'VK hom:' reports single
@@ -9067,7 +8365,7 @@ static void r5_hom_census_add(u32 issued, u32 resolved, u32 rejected)
 //	be spam, so each call's local flora tally is summed here and printed
 //	once from the SAME 'VK hom:' report tail below (already this file's
 //	established cross-cutting frame-aggregate print site) as 'VK flora
-//	spot/point/rain:'. Labeled distinct from render_scene_flat's 'VK
+//	spot/point/rain:'. Labeled distinct from render_scene_static's 'VK
 //	flora:' and render_scene_smap's 'VK flora sun-smap:' - all three feed
 //	the SAME RCache.stat.r.s_flora accumulator, none is the total alone.
 static u32 s_flora_smap_agg_frame = 0xFFFFFFFFu;
@@ -9125,7 +8423,7 @@ static u16 r5_flat_depth_q(float dist_sq)
 	return u16(d * 2.f);
 }
 
-void CRender::render_scene_flat()
+void CRender::render_scene_static()
 {
 	//	Dropped rather than drained: if a frame collects water, distortion,
 	//	wallmarks, LOD billboards or emissive elements and never reaches the
@@ -9169,145 +8467,23 @@ void CRender::render_scene_flat()
 	//	partial level beats a dead UI, so the walk yields early.
 	const VkDeviceSize budget = (ConstantRingVK.slice_size / 4) * 3;
 
-	//	m_lod_owner rebuild, once per level (r5.h). g_pGameLevel is a fresh
-	//	IGame_Level instance every load (x_ray.cpp:
+	//	Per-level walk tables, rebuilt when the level changes. g_pGameLevel is a
+	//	fresh IGame_Level instance every load (x_ray.cpp:
 	//	NEW_INSTANCE(CLSID_GAME_LEVEL)), including a same-level
 	//	reload/quickload, so comparing it catches every case that would
-	//	otherwise leave this index pointing at FLOD objects level_Unload
-	//	already freed via xr_delete.
-	//	A single forward pass suffices: FHierrarhyVisual::Load resolves each
-	//	OGF_CHILDREN_L id through ::Render->getVisual(id), i.e. Visuals[id],
-	//	which can only already be populated if that child loaded first - so by
-	//	the time this scan reaches an MT_LOD parent, every one of its children
-	//	has already gone into index_of below. One-time cost, not a per-frame
-	//	one - the per-frame gate in the walk is a single array read. Size
-	//	mismatch rebuilds too, and is not redundant with the pointer test:
-	//	xr_delete followed by NEW_INSTANCE can hand back the SAME address for
-	//	the new IGame_Level, in which case the pointer compare alone would keep
-	//	a table built against the previous level's Visuals[]. level_Unload
+	//	otherwise leave the tables pointing at visuals level_Unload already
+	//	freed via xr_delete. The size check is not redundant with the pointer
+	//	test: xr_delete followed by NEW_INSTANCE can hand back the SAME address
+	//	for the new IGame_Level, in which case the pointer compare alone would
+	//	keep a table built against the previous level's Visuals[]. level_Unload
 	//	clears the pair for the same reason it clears m_distort.
-	if ((void*)g_pGameLevel != m_lod_owner_level || m_lod_owner.size() != Visuals.size())
+	if ((void*)g_pGameLevel != m_walk_level || m_walk_child_begin.size() != Visuals.size() + 1)
 	{
-		m_lod_owner_level = (void*)g_pGameLevel;
-		m_lod_owner.assign(Visuals.size(), nullptr);
-		//	Fix: rebuilt in lockstep with m_lod_owner above - see that field's
-		//	own comment (r5.h) for the ancestor-chain gate it feeds.
-		m_lod_parent_of.clear();
+		m_walk_level = (void*)g_pGameLevel;
 		xr_unordered_map<dxRender_Visual*, u32> index_of;
 		index_of.reserve(Visuals.size());
-		//	Replaces the ORIGINAL direct-child-only owner build with R4's
-		//	real recursion semantics (r__dsgraph_build.cpp's MT_LOD case,
-		//	dispatched through add_leafs_Static -> add_leaf_Static's own
-		//	MT_HIERRARHY/MT_LOD switch, r__dsgraph_build.cpp) - a LOD child
-		//	reached only through an intermediate MT_HIERRARHY container used to
-		//	get NO owner at all (the outer rebuild loop below only starts
-		//	recursion from an MT_LOD root, so an MT_HIERRARHY discovered as a
-		//	Visuals[] entry in its own right was skipped by the `MT_LOD !=
-		//	Vi->Type` continue, and the render walk's OWN unconditional
-		//	skip_hier gate for MT_HIERRARHY never re-derives ownership either)
-		//	- so that grandchild drew at any distance, ghosted full detail next
-		//	to its own LOD's billboard exactly like the direct-child bug this
-		//	table was built to fix. LodOwnerBuild::assign recurses THROUGH
-		//	MT_HIERRARHY (it has no ssa test of its own - R4's add_leaf_Static
-		//	falls through it unconditionally too) but STOPS at a nested MT_LOD,
-		//	claiming only the nested LOD's own slot: a nested LOD makes its OWN
-		//	independent billboard-vs-recurse decision once ITS enclosing LOD's
-		//	gate admits it (the flat walk's m_lod_owner check re-applies per
-		//	Visuals[] entry, so the nested LOD's OWN children get their OWN
-		//	owner when the outer i-loop below reaches the nested LOD's own
-		//	index - not here, and not transitively through this recursion).
-		struct LodOwnerBuild
-		{
-			xr_vector<FLOD*>& owner;
-			const xr_unordered_map<dxRender_Visual*, u32>& index_of;
-			//	Fix (RevSectorPost re-triage): see m_lod_parent_of's own
-			//	comment (r5.h) for why this exists and what the render-time
-			//	gate does with it.
-			xr_unordered_map<FLOD*, FLOD*>& parent_of;
-
-			void assign(FLOD* lod, dxRender_Visual* v) const
-			{
-				if (!v)
-					return;
-				auto it = index_of.find(v);
-				if (it == index_of.end())
-					return;
-				if (MT_HIERRARHY == v->Type)
-				{
-					FHierrarhyVisual* pv = static_cast<FHierrarhyVisual*>(v);
-					for (IRenderVisual* c : pv->children)
-						assign(lod, static_cast<dxRender_Visual*>(c));
-					return;
-				}
-				owner[it->second] = lod;
-				//	Nested MT_LOD: claim its own slot, above, record the
-				//	ancestor link (m_lod_parent_of) so the render-time gate
-				//	can walk the FULL enclosing-LOD chain, then stop - see
-				//	this struct's header comment for why its OWN children
-				//	are NOT recursed into from here (the outer i-loop's own
-				//	visit to the nested LOD's index does that instead).
-				if (MT_LOD == v->Type)
-					parent_of[static_cast<FLOD*>(v)] = lod;
-			}
-		};
-		LodOwnerBuild lod_builder{m_lod_owner, index_of, m_lod_parent_of};
 		for (u32 i = 0; i < Visuals.size(); ++i)
-		{
-			dxRender_Visual* Vi = Visuals[i];
-			index_of[Vi] = i;
-			if (!Vi || MT_LOD != Vi->Type)
-				continue;
-			FLOD* pV = static_cast<FLOD*>(Vi);
-			for (IRenderVisual* rv : pV->children)
-				lod_builder.assign(pV, static_cast<dxRender_Visual*>(rv));
-		}
-
-		//	(r5.h's m_sector_owner comment): same rebuild, same index_of, same
-		//	invalidation - this half assigns each Visuals[] leaf its OWNING
-		//	sector by walking every CSector_R5:: root recursively, structurally
-		//	mirroring shared add_Static/ add_leaf_Static's MT_HIERRARHY/MT_LOD
-		//	switch with the frustum/HOM test itself left out (that runs per-
-		//	frame below, against m_camera_sector_frustums). MT_HIERRARHY
-		//	containers recurse without claiming their own Visuals[] slot - this
-		//	walk's flat loop skips them unconditionally before ever reaching
-		//	the sector-admission test (skip_hier, below), so they need no
-		//	owner. MT_LOD nodes claim their OWN slot (the billboard-vs-recurse
-		//	arm further down IS a real per-frame admission point for that slot)
-		//	and then recurse into their children too, matching add_Static's
-		//	MT_LOD case which still dispatches through the switch for each
-		//	child rather than assuming every LOD child is a leaf.
-		struct SectorOwnerBuild
-		{
-			xr_vector<CSector_R5*>& owner;
-			const xr_unordered_map<dxRender_Visual*, u32>& index_of;
-
-			void assign(CSector_R5* sector, dxRender_Visual* v) const
-			{
-				if (!v)
-					return;
-				auto it = index_of.find(v);
-				if (it == index_of.end())
-					return;
-				if (MT_HIERRARHY == v->Type)
-				{
-					FHierrarhyVisual* pv = static_cast<FHierrarhyVisual*>(v);
-					for (IRenderVisual* c : pv->children)
-						assign(sector, static_cast<dxRender_Visual*>(c));
-					return;
-				}
-				owner[it->second] = sector;
-				if (MT_LOD == v->Type)
-				{
-					FLOD* pv = static_cast<FLOD*>(v);
-					for (IRenderVisual* c : pv->children)
-						assign(sector, static_cast<dxRender_Visual*>(c));
-				}
-			}
-		};
-		m_sector_owner.assign(Visuals.size(), nullptr);
-		SectorOwnerBuild builder{m_sector_owner, index_of};
-		for (CSector_R5& sec : m_sectors)
-			builder.assign(&sec, sec.root);
+			index_of[Visuals[i]] = i;
 
 		//	Same rebuild, same gate (r5.h's m_sun_castable comment) - a forward
 		//	pass over the just-(re)built Visuals[], pre-evaluating
@@ -9329,14 +8505,11 @@ void CRender::render_scene_flat()
 		}
 		m_sun_castable_excluded = u32(Visuals.size()) - u32(m_sun_castable.size());
 
-		//	3A-3 dense walk tables (r5.h's m_walk_* comment), same rebuild, same
+		//	Dense walk tables (r5.h's m_walk_* comment), same rebuild, same
 		//	index_of. CSR child lists from get_children() (null and out-of-
-		//	Visuals[] children dropped - the flat loop never saw them either) and
-		//	each sector's root as a Visuals[] index. Read-only until the next
-		//	level, so the shadow-cull workers share them lock-free. The
-		//	m_lod_owner/m_sector_owner/m_sun_castable scaffolding above stays:
-		//	it still drives the legacy flat walk (r__vk_walk_hier 0) that the
-		//	r__vk_walk_verify parity check compares against.
+		//	Visuals[] children dropped) and each sector's root as a Visuals[]
+		//	index. Read-only until the next level, so the shadow-cull workers
+		//	share them lock-free.
 		m_walk_child_begin.assign(Visuals.size() + 1, 0);
 		m_walk_children.clear();
 		for (u32 i = 0; i < Visuals.size(); ++i)
@@ -9367,15 +8540,8 @@ void CRender::render_scene_flat()
 		}
 	}
 
-	//	r__vk_walk_verify: arm the parity self-check for this frame (the camera
-	//	walk here and every sun cascade read m_walk_verify_frame) and burn one
-	//	of the requested frames. Then, with the per-level tables current,
-	//	start the sun-cascade culls so they overlap the camera walk below
-	//	(3A-4); render_scene_smap joins them.
-	m_walk_verify_frame = r__vk_walk_verify > 0 && walk_tables_ready();
-	if (r__vk_walk_verify > 0)
-		--r__vk_walk_verify;
-	r5_walk_why_arm(m_walk_verify_frame);
+	//	With the per-level tables current, start the sun-cascade culls so they
+	//	overlap the camera walk below; render_scene_smap joins them.
 	sun_cull_begin();
 
 	//	ONE portal-clipped traverse per frame, seeded at the camera's current
@@ -9495,46 +8661,15 @@ void CRender::render_scene_flat()
 	u64 t_walk_ticks = 0, t_admit_ticks = 0;
 	float t_element = 0.f, t_render = 0.f;
 
-	//	3A-3 hierarchical camera walk: R4's add_Static recursion from each
-	//	reached sector's root (per-node frustum with mask propagation, HOM
-	//	pruning whole occluded subtrees, MT_LOD child gate) yields the Visuals[]
-	//	indices the admission loop below processes, in ascending order - the
-	//	loop body is the flat walk's own, minus the per-visual walk tests the
-	//	recursion already applied. r__vk_walk_hier 0, a level whose tables are
-	//	not built, and every r__vk_walk_verify frame (which must DRAW with the
-	//	legacy walk it is checking against) use the flat Visuals[] scan.
-	const bool walk_tables_ok = walk_tables_ready();
-	const bool verify_walk = m_walk_verify_frame && walk_tables_ok;
-	const bool use_hier = r__vk_walk_hier && walk_tables_ok && !verify_walk;
+	//	Hierarchical camera walk: R4's add_Static recursion from each reached
+	//	sector's root (per-node frustum with mask propagation, HOM pruning whole
+	//	occluded subtrees, MT_LOD child gate) yields the Visuals[] indices the
+	//	admission loop below processes, in ascending order. The per-level tables
+	//	are rebuilt above, so they are unready only for a level with no visuals.
 	m_camera_walk_vis.clear();
-	m_camera_walk_vis_legacy.clear();
-	R5HierWhy cam_why; // 3A-3d: filled on verify frames with RenderDebug::Enabled() only
-	if (use_hier || verify_walk)
+	if (walk_tables_ready())
 	{
 		const u64 hier_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
-		//	CHOM::visible answers TRUE for any visual it already tested this
-		//	frame, so a second walk over the same visuals would see the first
-		//	one's cache instead of the real occlusion verdicts. A verify frame
-		//	therefore snapshots every visual's HOM cache before the hierarchical
-		//	walk and restores it before the legacy walk runs, so both walks see
-		//	the identical starting state.
-		xr_vector<std::pair<u32, u32>> hom_snapshot;
-		if (verify_walk)
-		{
-			hom_snapshot.resize(Visuals.size());
-			for (u32 i = 0; i < Visuals.size(); ++i)
-				if (dxRender_Visual* Vi = Visuals[i])
-					hom_snapshot[i] = {Vi->vis.hom_frame, Vi->vis.hom_tested};
-		}
-		auto restore_hom = [&]()
-		{
-			for (u32 i = 0; i < Visuals.size(); ++i)
-				if (dxRender_Visual* Vi = Visuals[i])
-				{
-					Vi->vis.hom_frame = hom_snapshot[i].first;
-					Vi->vis.hom_tested = hom_snapshot[i].second;
-				}
-		};
 		m_camera_walk_scratch.begin(Visuals.size());
 		R5StaticWalk cam_walk{Visuals, m_walk_child_begin, m_walk_children, m_camera_walk_scratch,
 		                      m_camera_walk_vis, false, &HOM, Device.vCameraPosition};
@@ -9545,35 +8680,18 @@ void CRender::render_scene_flat()
 		//	the residual check sums each visual exactly once.
 		hom_tests += cam_walk.hom_tests;
 		hom_rasters += cam_walk.hom_rasters;
-		if (verify_walk)
-			restore_hom();
-		if (verify_walk && RenderDebug::Enabled())
-		{
-			//	3A-3d: instrumented replay of the hierarchical walk from the same
-			//	starting HOM state, recording why each visual was not admitted; the
-			//	HOM cache is put back before the legacy walk runs.
-			R5HierExplain ex(Visuals, m_walk_child_begin, m_walk_children, cam_why, false, &HOM,
-			                 Device.vCameraPosition);
-			ex.run(m_camera_sector_frustums, m_walk_sector_root);
-			++g_r5_why.explain_walks[0];
-			g_r5_why.explain_mismatch[0] += ex.mismatch_vs(m_camera_walk_vis);
-			restore_hom();
-		}
-		if (use_hier)
-		{
-			//	Every visual the recursion pruned (sector unreached, frustum,
-			//	HOM, LOD gate) is a named disposition for the residual check
-			//	below: the loop only accounts for what it is handed.
-			culled += u32(Visuals.size()) - u32(m_camera_walk_vis.size());
-		}
+		//	Every visual the recursion pruned (sector unreached, frustum,
+		//	HOM, LOD gate) is a named disposition for the residual check
+		//	below: the loop only accounts for what it is handed.
+		culled += u32(Visuals.size()) - u32(m_camera_walk_vis.size());
 		if (RenderDebug::Enabled())
 			t_walk_ticks += CPU::QPC() - hier_t0;
 	}
 
-	const u32 loop_n = use_hier ? u32(m_camera_walk_vis.size()) : u32(Visuals.size());
+	const u32 loop_n = u32(m_camera_walk_vis.size());
 	for (u32 loop_i = 0; loop_i < loop_n; ++loop_i)
 	{
-		const u32 vi = use_hier ? m_camera_walk_vis[loop_i] : loop_i;
+		const u32 vi = m_camera_walk_vis[loop_i];
 		dxRender_Visual* V = Visuals[vi];
 		ScopedStepTick step_tick(&t_walk_ticks);
 		//	An MT_HIERRARHY parent stands in for children that are separate
@@ -9601,56 +8719,6 @@ void CRender::render_scene_flat()
 		const bool is_flora = (MT_TREE_ST == V->Type || MT_TREE_PM == V->Type);
 		if (is_flora)
 			++flora_considered;
-		//	The other half of MT_LOD, gating a CHILD rather than the parent
-		//	below. R4 (r__dsgraph_build.cpp) only recurses into an MT_LOD's
-		//	children when `ssa > r_ssaLOD_B`; R5's children are separate
-		//	top-level Visuals[] entries with no link back to the parent that
-		//	is supposed to gate them, and nothing enforced that gate here - a
-		//	far LOD's children drew unconditionally alongside its billboard,
-		//	the actual gap behind the "flat walk selects the same visuals"
-		//	filing. m_lod_owner (rebuilt once per level above) supplies the
-		//	missing link in O(1). Scoped to this walk only: render_scene_smap
-		//	and render_rain_smap already leave every LOD child unconditional,
-		//	which is correct - it is R4's `|| i_mask[fl_shmap]` half of the
-		//	same test, a shadow caster must not vanish with its billboard.
-		//	Bounds-checked, not indexed blind: the table is sized to Visuals[]
-		//	as it stood when the level's rebuild ran, and this dereferences
-		//	whatever it finds. A table that outlived its Visuals[] would read
-		//	past the end or hand back an FLOD* level_Unload already freed, and
-		//	both failures land here rather than where the staleness began.
-		if (FLOD* owner = (!use_hier && vi < m_lod_owner.size()) ? m_lod_owner[vi] : nullptr)
-		{
-			//	Fix (RevSectorPost re-triage): walk the FULL enclosing-LOD
-			//	chain, not just the immediate owner - R4's
-			//	add_Static/add_leaf_Static recursion only reaches a nested
-			//	LOD's children when EVERY enclosing LOD independently passed
-			//	its OWN ssa>r_ssaLOD_B test, conjunctive across the whole
-			//	chain, not per-level-independent. m_lod_parent_of (r5.h) links
-			//	a nested LOD to ITS OWN owner; the overwhelmingly common non-
-			//	nested case is one map lookup that misses and the loop ends
-			//	immediately, same cost the old single-owner test paid.
-			bool ancestor_gated = false;
-			float gate_dsq = 0.f;
-			for (FLOD* cur = owner; cur;)
-			{
-				gate_dsq = Device.vCameraPosition.distance_to_sqr(cur->vis.sphere.P);
-				const float cssa = (cur->vis.sphere.R * cur->vis.sphere.R / (gate_dsq + EPS)) * cur->lod_factor;
-				if (cssa <= r_ssaLOD_B)
-				{
-					ancestor_gated = true;
-					break;
-				}
-				auto it = m_lod_parent_of.find(cur);
-				cur = (it != m_lod_parent_of.end()) ? it->second : nullptr;
-			}
-			if (ancestor_gated)
-			{
-				++skip_lod_child;
-				if (is_flora)
-					++flora_rej_lod_child;
-				continue;
-			}
-		}
 		//	Nearest-rejected tracking. A distant object being dropped is expected;
 		//	a CLOSE one being dropped is the bug, and a bare count cannot tell the
 		//	two apart. A barbed-wire fence six metres away is missing on R5 and
@@ -9664,103 +8732,10 @@ void CRender::render_scene_flat()
 			continue;
 		}
 
-		//	Sector-graph admission, R4's real static-geometry gate -
-		//	r__dsgraph_render.cpp's r_dsgraph_capture_static (which sector
-		//	roots even get visited) composed with r__dsgraph_build.cpp's
-		//	add_Static testSAABB (what part of a visited root's tree survives)
-		//	- replacing the single ViewBase.testSphere_dirty sphere test that
-		//	used to sit here. `owner` resolves the STRUCTURAL sector this
-		//	Visuals[] entry sits under (m_sector_owner, built once per level
-		//	above); a null owner means R4's add_Static would never have been
-		//	called on this visual AT ALL - it is not reachable from any
-		//	sector's root subtree, so no sector's r_dsgraph_capture_static pass
-		//	would ever recurse into it, sector-graph-reached or not.
-		CSector_R5* owner = (!use_hier && vi < m_sector_owner.size()) ? m_sector_owner[vi] : nullptr;
-		if (!use_hier && !owner)
-		{
-			++no_sector;
-			if (is_flora)
-				++flora_rej_no_sector;
-			if (dsq < near_nosector) { near_nosector = dsq; near_nosector_v = V; }
-			continue;
-		}
-
-		//	Is_sector_visible: the owning sector must itself be one this
-		//	frame's camera-seeded portal walk actually reached -
-		//	m_camera_sector_frustums only holds entries for sectors
-		//	TraverseSectors visited (r5_sectors.cpp's visit callback fires
-		//	exactly once per reached sector), so a miss here is R4's
-		//	is_sector_visible() returning false.
-		const xr_vector<CFrustum>* reached = use_hier ? nullptr : m_camera_sector_frustums.frustums_of(owner);
-		if (!use_hier && !reached)
-		{
-			++sector_unreached;
-			if (is_flora)
-				++flora_rej_unreached;
-			if (dsq < near_unreached) { near_unreached = dsq; near_unreached_v = V; }
-			continue;
-		}
-
-		//	TestSAABB against every clipped frustum the owning sector was
-		//	entered through this frame - r__dsgraph_render.cpp's
-		//	frustums.size()==1 vs >1 split collapses into one loop here: a
-		//	single accumulated frustum already covers the size-1 case, and R4's
-		//	own multi-frustum path (add_Static_MultiFrustum) still tests the
-		//	SAME box against EVERY frustum in the list - only its mask-
-		//	propagation is a hierarchy optimisation this per-leaf flat test has
-		//	no parent node to propagate through. ANY match admits, matching
-		//	add_Static_MultiFrustum's anyVisible union semantics.
-		bool sector_admitted = use_hier; // the recursion already applied the frustum tests
-		if (!use_hier)
-			for (const CFrustum& fr : *reached)
-			{
-				u32 mask = fr.getMask();
-				if (fcvNone != fr.testSAABB(V->vis.sphere.P, V->vis.sphere.R, V->vis.box.data(), mask))
-				{
-					sector_admitted = true;
-					break;
-				}
-			}
-		if (!sector_admitted)
-		{
-			++culled;
-			if (is_flora)
-				++flora_rej_frustum;
-			if (dsq < near_cull) { near_cull = dsq; near_cull_v = V; }
-			continue;
-		}
-
-		//	Occlusion. The frustum test keeps everything the camera points at
-		//	whether or not a wall stands in front of it, which is why an open
-		//	view cost the same as one facing a building. HOM answers that from
-		//	the level's own occluder geometry, and caches its verdict in
-		//	vis_data so a repeat query in the same frame is free.
-		//	hom_tests/hom_rasters: `V->vis` is public (vis_data is a plain
-		//	struct - vis_common.h), so the SAME hom_frame check
-		//	CHOM::visible(vis_data&) makes internally can be peeked at here
-		//	without touching shared HOM code, to prove the existing static-path
-		//	cache actually skips most calls (rasters << tests) on the '* VK
-		//	scene sectors' census line below.
-		if (!use_hier)
-		{
-			++hom_tests;
-			if (Device.dwFrame >= V->vis.hom_frame)
-				++hom_rasters;
-		}
-		if (!use_hier && !HOM.visible(V->vis))
-		{
-			++occluded;
-			if (is_flora)
-				++flora_rej_occluded;
-			if (dsq < near_occ) { near_occ = dsq; near_occ_v = V; }
-			continue;
-		}
-		//	Walk done (hierarchy/LOD-child gate, sector owner+reach, frustum
-		//	testSAABB, HOM occlusion), admission resolve starts here - Split
+		//	Walk done (the recursion applied the hierarchy/LOD-child gate, sector
+		//	reach, frustum and HOM tests), admission resolve starts here - Split
 		//	boundary, see the guard's own comment above the loop.
 		step_tick.Switch(&t_admit_ticks);
-		if (verify_walk)
-			m_camera_walk_vis_legacy.push_back(vi);
 
 		//	MT_LOD substitution, R4's case (r__dsgraph_build.cpp). R4 weights
 		//	the parent's screen-space area by lod_factor (the fraction of the
@@ -9771,17 +8746,11 @@ void CRender::render_scene_flat()
 		//	  - above r_ssaLOD_B the children are added instead, full detail;
 		//	  - between the two BOTH draw - that is the crossfade band, and it
 		//	    is deliberate; do not collapse it to an either/or.
-		//	R5's children are separate top-level entries in this list, so the
-		//	children half of the selection happens on their own iteration - but
-		//	NOT for free: that iteration has no idea it belongs to an MT_LOD
-		//	unless told, so the m_lod_owner gate near the top of this loop is
-		//	what actually applies `ssa > r_ssaLOD_B` to it. (A previous version
-		//	of this comment claimed the band "falls out of the walk naturally" -
-		//	it does not; nothing was gating the children, and they drew at any
-		//	distance. Left as a record that a self-assessment here is a claim,
-		//	not proof - it wasn't checked against a caller.) All this arm has
-		//	to do is the billboard half, and never draw the parent itself (R4
-		//	never draws the parent through the normal path either).
+		//	The children half of the selection is made by R5StaticWalk::lod,
+		//	which only recurses into an MT_LOD's children when `ssa >
+		//	r_ssaLOD_B`. All this arm has to do is the billboard half, and never
+		//	draw the parent itself (R4 never draws the parent through the normal
+		//	path either).
 		if (MT_LOD == V->Type)
 		{
 			FLOD* pV = static_cast<FLOD*>(V);
@@ -10157,36 +9126,6 @@ void CRender::render_scene_flat()
 		}
 	}
 
-	if (verify_walk)
-	{
-		//	Both walks' admitted sets over the SAME frame: hierarchical
-		//	(m_camera_walk_vis) vs the legacy flat loop that just drew
-		//	(m_camera_walk_vis_legacy). Anything in one and not the other is a
-		//	named, intended difference (shared-geometry sector ownership, HOM
-		//	pruning at a node vs its leaves) or a bug - the log says which ids.
-		u32 only_hier = 0, only_legacy = 0, sample_hier[8] = {}, sample_legacy[8] = {};
-		r5_diff_sorted(m_camera_walk_vis, m_camera_walk_vis_legacy, only_hier, only_legacy, sample_hier,
-		               sample_legacy, 8);
-		r5_walk_verify_log("camera walk", 0, true, m_camera_walk_vis.size(), m_camera_walk_vis_legacy.size(),
-		                   only_hier, only_legacy, sample_hier, sample_legacy, Visuals);
-		//	cam_why is filled only when the replay above ran for this frame.
-		if (RenderDebug::Enabled() && cam_why.why.size() == Visuals.size())
-		{
-			const R5LegacyCtx lc{Visuals, m_sector_owner, m_lod_owner, m_lod_parent_of, m_camera_sector_frustums, false,
-			                     Device.vCameraPosition};
-			r5_walk_why_report("camera walk", 0, true, m_camera_walk_vis, m_camera_walk_vis_legacy, cam_why, lc);
-			if (0 == r__vk_walk_verify)
-			{
-				char flora[192];
-				xr_sprintf(flora, sizeof(flora),
-				           "flora last frame: considered %u rej_lod_child %u rej_frustum %u rej_occluded %u rej_ssa %u",
-				           flora_considered, flora_rej_lod_child, flora_rej_frustum, flora_rej_occluded,
-				           flora_rej_ssa);
-				r5_walk_why_summary(true, flora);
-			}
-		}
-	}
-
 	//	The former single R5P_collect bucket, split. t_walk_ticks/t_admit_ticks
 	//	are the ScopedStepTick guard's totals - together they cover the whole
 	//	loop above (every `continue` and the natural fall-through both fire the
@@ -10211,7 +9150,7 @@ void CRender::render_scene_flat()
 	//	one, then re-binds only the fields that differ from the previous packet
 	//	- `if (packet.pVS != pVS) RCache.set_VS(...)` and so on down the list.
 	//	Consecutive draws therefore share state by construction. R5 had no such
-	//	stage: render_scene_flat drew in Visuals[] load order, so two adjacent
+	//	stage: render_scene_static drew in Visuals[] load order, so two adjacent
 	//	draws almost never shared an element. The sort key here is the resolved
 	//	SPass* rather than R4's 128-bit packing, because on this renderer that
 	//	ONE pointer is the state. set_Element(E, iPass) binds P.state, P.vs,
@@ -10339,7 +9278,7 @@ void CRender::render_scene_flat()
 		//	what this answers. One ScopedStepTick per iteration, started on the
 		//	lod bucket (so the `if (d.p != cur_P)` branch test itself, on a
 		//	same-run iteration, is folded into lod as negligible overhead - the
-		//	same kind of fold render_scene_flat's own walk/admit split already
+		//	same kind of fold render_scene_static's own walk/admit split already
 		//	accepts for its loop's iteration housekeeping); Switch()ed through
 		//	bind/lmat/cull on a run change, back to lod, then to submit right
 		//	before Render(). ring0 spans the whole iteration so a run-starting
@@ -10778,7 +9717,7 @@ void CRender::render_scene_flat()
 //	Dynamic objects. The spatial query finds every renderable in the view
 //	frustum and each one calls renderable_Render, which calls back through
 //	add_Dynamic with the visual and its world-space transform. Drawing
-//	immediately is the same spirit as render_scene_flat: no dsgraph, just the
+//	immediately is the same spirit as render_scene_static: no dsgraph, just the
 //	parts underneath. Skinned visuals upload their bone matrices through the
 //	shared SkeletonX constant-array path (set_ca into the vertex constant
 //	buffer), which is live under USE_VK - skinning is not bind-pose on R5.
@@ -11097,7 +10036,7 @@ void CRender::render_scene_dynamic()
 	if (g_r5_bus_hidden)
 		r5_bus_mask_gather_hidden();
 	const u64 dyn_tc = RenderDebug::Enabled() ? CPU::QPC() : 0;
-	//	Fed unconditionally, matching render_scene_flat's own call above.
+	//	Fed unconditionally, matching render_scene_static's own call above.
 	r5_hom_census_add(dyn_hom_tests, dyn_hom_rasters, dyn_occluded);
 	if (RenderDebug::Enabled())
 	{
@@ -11416,7 +10355,7 @@ void CRender::render_scene_particles_gbuffer()
 		++part_routed;
 		r5_route_particle_item(V, r->renderable.xform, s);
 	}
-	//	Fed unconditionally, matching render_scene_flat/render_scene_dynamic's
+	//	Fed unconditionally, matching render_scene_static/render_scene_dynamic's
 	//	own calls above - this is the LAST of the three per-frame HOM walks
 	//	(static, dynamic, then this one) in CRender::Render's own call order,
 	//	so by this point the frame's aggregate is complete and safe to print.
@@ -11449,9 +10388,9 @@ void CRender::render_scene_particles_gbuffer()
 		//	reference on every call, so reusing that variable here would
 		//	advance its deadline a second time and this line would never
 		//	fire) - see r5_flora_smap_census_add's own comment (ahead of
-		//	render_scene_flat) for why this is summed across every
+		//	render_scene_static) for why this is summed across every
 		//	render_smap_static call this frame instead of printed per-call,
-		//	and why it is explicitly NOT the flora total (render_scene_flat's
+		//	and why it is explicitly NOT the flora total (render_scene_static's
 		//	'VK flora:' and render_scene_smap's 'VK flora sun-smap:' each
 		//	feed the same rs_stats FLORA counter from their own admission
 		//	surface).
@@ -11556,7 +10495,7 @@ static inline void r5_ros_pump(IRenderable* O)
 //	R4 discards as sub-pixel - the scene pass and, since the dynamic-shadow
 //	walk landed, the sun walk too.
 //	Hard cutoff, NOT the hash-weighted fade the flat static walk applies
-//	(render_scene_flat): R4 has the gradient only in r_dsgraph_insert_STATIC.
+//	(render_scene_static): R4 has the gradient only in r_dsgraph_insert_STATIC.
 //	Its dynamic insert is the plain comparison above, and a coin-flip fade on a
 //	moving object would pop it in and out as it travels rather than as the
 //	camera does.
@@ -11883,7 +10822,7 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 		//	render_forward draws. Without the exemption R5 loses the draw
 		//	outright: the only caller that reaches here with a particle is
 		//	render_scene_particles, which runs AFTER render_scene_forward has
-		//	drained and cleared m_forward, and render_scene_flat clears the
+		//	drained and cleared m_forward, and render_scene_static clears the
 		//	list again at the top of the next frame - so the entry is never
 		//	drawn by anyone. That is why shell casings were absent while muzzle
 		//	flash and campfire smoke were not: the shell effects compile
@@ -11966,7 +10905,7 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 			//	own set_HUD(TRUE)), so `!m_in_hud` alone excludes both cam and
 			//	plain HUD the same way R4's control flow does. A match files
 			//	into m_wmarks and skips the ordinary draw entirely, exactly
-			//	like the static walk's own wmark arm (render_scene_flat) and
+			//	like the static walk's own wmark arm (render_scene_static) and
 			//	R4's `return` at.
 			if (!smap && !m_in_hud && E->flags.bWmark)
 			{
@@ -12512,7 +11451,7 @@ void CRender::Render()
 	//	The frustum every visibility test reads, built exactly where R4 builds
 	//	it (r4_R_render.cpp) - top of the render entry, ahead of the scene
 	//	phase, because HOM and the dsgraph traverse will want it here too.
-	//	render_scene_flat read ViewBase without anything ever writing it. A
+	//	render_scene_static read ViewBase without anything ever writing it. A
 	//	default-constructed CFrustum carries zero planes, so testSphere_dirty
 	//	iterates nothing and returns TRUE for every sphere: the walk rejected
 	//	nothing and offered all 14023 visible-list entries to the backend every
@@ -12761,7 +11700,7 @@ void CRender::Render()
 			Target->ssfx_ice_ensure();
 		{
 			R5_PHASE(R5P_flat);
-			render_scene_flat();
+			render_scene_static();
 		}
 		//	(fluid-gate parity): R4's dx103DFluidVolume::Render() (the fluid
 		//	visual's OWN Render() override) calls BOTH FluidManager.Update() and
@@ -14015,12 +12954,12 @@ void CRender::Render()
 			//	(rt_Color+depth only, a different attachment set) - so every
 			//	phase between those two points, and ONLY those phases, belong
 			//	in this sum: sceneBg (the clears/binds themselves) + flat*
-			//	(render_scene_flat's residual) + walk + admit + sort + draw
-			//	(render_scene_flat's four sub-phases) + fluid (the
+			//	(render_scene_static's residual) + walk + admit + sort + draw
+			//	(render_scene_static's four sub-phases) + fluid (the
 			//	volumetricfog update loop between flat and dynamic) + dyn +
 			//	partG + hud + lods + details. Any gap between SUM and vk_stats'
 			//	own "scene begin" cpu figure is the loop housekeeping the
-			//	ScopedStepTick guards do not cover (render_scene_flat's own
+			//	ScopedStepTick guards do not cover (render_scene_static's own
 			//	comment) plus whatever CRenderTarget::phase_scene_begin does
 			//	outside its own R5_PHASE bracket - report it, do not absorb it.
 			{

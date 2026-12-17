@@ -982,7 +982,7 @@ bool CRender::light_visible_from_sectors(CLight_R5* L)
 		}
 
 		//	Same-shaped file-local collector as StaticSectorCollector
-		//	(r5.cpp's render_scene_flat) - detectSectorsBox/Frustum take
+		//	(r5.cpp's render_scene_static) - detectSectorsBox/Frustum take
 		//	a SectorVisitor (fastdelegate), which cannot bind a
 		//	capturing lambda directly.
 		struct LightSectorCollector

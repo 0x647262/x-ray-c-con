@@ -38,7 +38,7 @@
 // own field comments for the fuller version of this argument.
 //
 // THE PIXEL FORMULA: R5's own established ssa shape, used verbatim by
-// render_scene_flat's FlatDraw.ssa and add_Dynamic's local `ssa` (and
+// render_scene_static's FlatDraw.ssa and add_Dynamic's local `ssa` (and
 // everything filed from either - ForwardEntry, EmissiveEntry,
 // ScopeLenseEntry all thread the SAME value through, per their own header
 // comments in r5.h), is `sphere.R * sphere.R / distSQ` - proportional to
