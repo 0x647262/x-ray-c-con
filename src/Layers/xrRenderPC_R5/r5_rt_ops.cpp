@@ -91,8 +91,8 @@ R5StagedTargets::~R5StagedTargets()
 //	TakeDiscardNextOpen after it drops a latch the open did not consume (the
 //	staged set was already bound and open), so it can never leak onto the next
 //	unrelated open.
-void r5_open_overwrite(const ref_rt& dst, LPCSTR who, BOOL scale_one = TRUE,
-                      float vp_w = 0.f, float vp_h = 0.f)
+void r5_open_overwrite(const ref_rt& dst, LPCSTR who, BOOL scale_one,
+                      float vp_w, float vp_h)
 {
 	if (scale_one && FrameLoopVK.m_frame_valid && !!dst && dst->pRT && !RCache.m_scissor_enabled)
 	{
