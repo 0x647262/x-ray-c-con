@@ -1121,7 +1121,6 @@ BOOL R5_DrawPrep::ResolveGraphicsPipeline(R5_DrawPrep& p)
 	//	pure function of it, so the previous answer stands. Worth memoising for
 	//	the lookup rather than the bind: the key is hashed byte by byte and
 	//	probed under a lock, which is more work than the memcmp that replaces it.
-	VK_PipelineManager::Entry pso;
 	if (c.key_valid && c.key == key)
 	{
 		pso = c.entry;
