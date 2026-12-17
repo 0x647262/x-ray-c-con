@@ -291,6 +291,20 @@ static class cl_meatchunks_stuff : public R_constant_setup
 	}
 } binder_meatchunks_stuff;
 
+//	R4's Halton(2,3) table (r4.cpp), the jitter sequence the screen-space shaders' ssfx_jitter reads when an
+//	upscaler or the FSR native AA is active; Device.HaltonJittering is only ever filled by the renderer.
+static float r5_halton(int index, int base)
+{
+	float f = 1.f, r = 0.f;
+	while (index > 0)
+	{
+		f = f / base;
+		r = r + f * (index % base);
+		index = index / base;
+	}
+	return r;
+}
+
 //////////////////////////////////////////////////////////////////////////
 //	Model pool. Same two lines r4.cpp run, minus the render-path members
 //	(render target, occlusion, dsgraph, particle library) that have no R5
@@ -305,6 +319,11 @@ void CRender::create()
 	//	water, fog, terrain, glass - reports unavailable. The function resets
 	//	the struct first, so running it twice is harmless.
 	r5_setup_shader_options();
+	for (int iter = 0; iter < 72; iter++)
+	{
+		Device.HaltonJittering[iter].x = r5_halton(iter + 1, 2) - 0.5f;
+		Device.HaltonJittering[iter].y = r5_halton(iter + 1, 3) - 0.5f;
+	}
 	Models = xr_new<CModelPool>();
 	//	Right after the model pool, as in r4.cpp's component order. R4 builds this in level_Load and tears it down in
 	//	level_Unload; R5 owns it for the renderer's lifetime and only moves level data in and out, because MT_CALC dereferences

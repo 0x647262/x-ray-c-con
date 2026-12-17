@@ -447,6 +447,8 @@ float ps_r4_hdr10_sun_dusk_end     = 21.0f; // r4-only, 24 hour format
 //	through a grading chain.
 #if defined(USE_VK)
 int r__vkdebug_gbuffer = 0;
+int r5_fsr_native_aa = 0;
+bool r5_fsr_native_aa_frame = false;
 #endif
 // Automatic residency controller (vkResidency.cpp) - default ON.
 //
@@ -1007,6 +1009,38 @@ public:
 		RCache.RestoreQuadIBData();
 	}
 };
+
+#if defined(USE_VK)
+//	On/off switch taking 1/0, on/off and true/false (CCC_Mask takes no true/false and
+//	CCC_Integer no words). Saved to user.ltx as on/off like CCC_Mask.
+class CCC_VkBool : public IConsole_Command
+{
+	int* value;
+
+public:
+	CCC_VkBool(LPCSTR N, int* V) : IConsole_Command(N), value(V) {}
+
+	virtual void Execute(LPCSTR args)
+	{
+		if (EQ(args, "1") || EQ(args, "on") || EQ(args, "true"))
+			*value = 1;
+		else if (EQ(args, "0") || EQ(args, "off") || EQ(args, "false"))
+			*value = 0;
+		else
+			InvalidSyntax();
+	}
+
+	virtual void Status(TStatus& S) { xr_strcpy(S, *value ? "on" : "off"); }
+	virtual void Info(TInfo& I) { xr_strcpy(I, "'on/off', 'true/false' or '1/0'"); }
+
+	virtual void fill_tips(vecTips& tips, u32 mode)
+	{
+		TStatus str;
+		xr_sprintf(str, sizeof(str), "%s (current) [on/off]", *value ? "on" : "off");
+		tips.push_back(str);
+	}
+};
+#endif
 
 class CCC_ModelPoolStat : public IConsole_Command
 {
@@ -2090,6 +2124,9 @@ void xrRender_initconsole()
 	//	Buffer visualiser: see the mode table at r__vkdebug_gbuffer's definition.
 	CMD4(CCC_IntegerNoSave, "r__vkdebug_gbuffer", &r__vkdebug_gbuffer, 0, 15);
 	CMD1(CCC_VK_Residency, "vk_residency"); // r5-only: manual mip-residency demotion/promotion proof
+	//	Dev-only FSR native AA (FSR upscaling at 1.0x in place of the SSFX TAA resolve). Registered on R5 only,
+	//	default off; falls back to the SSFX TAA path, with one log line, whenever FSR cannot run.
+	CMD2(CCC_VkBool, "r5_fsr_native_aa", &r5_fsr_native_aa);
 #else
 	//	Inert here: an R4 session sharing user.ltx would otherwise print "Unknown
 	//	command" for the VK-only monitor.

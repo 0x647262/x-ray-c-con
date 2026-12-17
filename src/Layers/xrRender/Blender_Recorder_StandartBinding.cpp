@@ -1187,7 +1187,14 @@ static class ssfx_jitter : public R_constant_setup
         Fvector2 Jitter = {0,0}, Jitter_Prev = {0,0};
 
 #if defined(USE_DX11) || defined(USE_VK)
-		if (ssfx_effective_upscaler() > 0)
+		//	R5 has no engine upscaler (ssfx_effective_upscaler() is NONE there); its FSR native AA
+		//	(1.0x) needs the same Halton jitter the upscalers get, latched per frame by the renderer.
+#if defined(USE_VK)
+		const bool halton_jitter = ssfx_effective_upscaler() > 0 || r5_fsr_native_aa_frame;
+#else
+		const bool halton_jitter = ssfx_effective_upscaler() > 0;
+#endif
+		if (halton_jitter)
 		{
 			Jitter.x = (Device.HaltonJittering[Device.dwFrame % 72].x * 2) / Device.Real_Width;
 			Jitter.y = (Device.HaltonJittering[Device.dwFrame % 72].y * 2) / Device.Real_Height;

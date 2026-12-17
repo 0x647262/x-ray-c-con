@@ -135,6 +135,12 @@ void r5_set_blend_constants(const float rgba[4]);
 // Back to {0,0,0,0}. Call at the end of a replay and from RCache.Invalidate-style resets.
 void r5_blend_constants_reset();
 
+// Drops the draw path's memo of what the open command buffer already holds (pipeline, dynamic state, vertex/index
+// buffers, pushed descriptors, canonical sampler set), so the next draw re-records all of it. For a caller that
+// recorded raw commands into the frame command buffer behind the draw path's back (the FidelityFX dispatch of the
+// FSR native AA): the memo cannot know what those commands rebound. Render thread only.
+void vk_draw_state_invalidate();
+
 // Re-resolves every live vkState's samplers if the console aniso/bias changed since the last draw
 // (the sweep PrepareDrawVK runs first). For a caller that copies another state's sampler handles
 // before its draw (the shader bus object masks' derived states), so it never copies handles the
