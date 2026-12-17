@@ -3767,6 +3767,20 @@ void CRender::Render()
 	if (!menu_only && b_loaded && Target && Target->Valid())
 	{
 		phase = PHASE_NORMAL;
+		//	R4's Matrix_Prev_to_Cur (r4_R_render.cpp, non-SVP frames only), ahead of the SSFX AO/SSS/SSS-ext passes that
+		//	upload it: this frame's view composed with the inverse of the last main-camera frame's view. Identity on the first
+		//	frame after any history reset, where m_prev_view holds nothing valid to invert.
+		if (!m_svp_frame)
+		{
+			if (m_history_valid)
+			{
+				Fmatrix inv_prev;
+				inv_prev.invert(m_prev_view);
+				m_prev_to_curr.mul_43(Device.mView, inv_prev);
+			}
+			else
+				m_prev_to_curr.identity();
+		}
 		//	Dev-only FSR native AA gate, before the sky velocity pass and the G-buffer: the verdict
 		//	decides whether this frame's draws take the Halton jitter (ssfx_jitter) and whether the TAA
 		//	slot below belongs to FSR. Inert (one flag test) while r5_fsr_native_aa is off.

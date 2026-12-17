@@ -2368,7 +2368,14 @@ public:
 	//	vCameraPosition, so next frame's "previous" is what this frame actually used. MUST be skipped on an SVP frame (m_svp_frame,
 	//	latched above; R4 guards its capture with the same test) and whenever the scene block did not run (menu_only, or
 	//	!b_loaded/!Target/!Target->Valid()): such a frame has nothing valid to remember.
-	Fmatrix m_prev_view, m_prev_project, m_prev_full;
+	Fmatrix m_prev_view = Fidentity, m_prev_project = Fidentity, m_prev_full = Fidentity;
+	//	R4's Matrix_Prev_to_Cur: this frame's view * inverse(the last main-camera frame's view), i.e. the transform taking a
+	//	view-space point of the previous main frame into this frame's view space. Recomputed once per non-SVP frame, ahead of the
+	//	SSFX AO/SSS/SSS-ext passes that upload it; identity while m_history_valid is false, so an unvalidated m_prev_view is never
+	//	inverted. Because every non-SVP frame rewrites it from m_history_valid, no separate reset site is needed beside
+	//	m_history_valid's own. On an SVP frame it is left alone (those passes do not run), so it keeps pairing with the last
+	//	main-camera m_prev_view, as R4's static pair does.
+	Fmatrix m_prev_to_curr = Fidentity;
 	//	R4's Position_previous - CAMERA position, not object position -
 	//	captured at the same site and frame as the matrices above. R4's
 	//	consumers are the "cam_pos" shader constant and the blur/ssao passes'
