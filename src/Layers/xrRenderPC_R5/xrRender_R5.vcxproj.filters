@@ -156,6 +156,9 @@
     <ClInclude Include="r5_output_grade.h">
       <Filter>R5</Filter>
     </ClInclude>
+    <ClInclude Include="r5_pass_util.h">
+      <Filter>R5</Filter>
+    </ClInclude>
     <ClInclude Include="r5_hdr10.h">
       <Filter>R5</Filter>
     </ClInclude>
@@ -639,6 +642,9 @@
       <Filter>R5</Filter>
     </ClCompile>
     <ClCompile Include="r5_output_grade.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_pass_util.cpp">
       <Filter>R5</Filter>
     </ClCompile>
     <ClCompile Include="r5_hdr10.cpp">

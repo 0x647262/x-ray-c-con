@@ -7,7 +7,8 @@
 //	stays owned by the mounted file; this file owns only geometry, constants,
 //	resources, samplers and state. The ONLY engine-authored HLSL left here is
 //	infrastructure no mounted body covers: the SV_VertexID fullscreen-triangle
-//	VS, the dxdebug G-buffer visualiser PS, and three copy/resize blits.
+//	VS (r5_pass_util.cpp), the dxdebug G-buffer visualiser PS, and three
+//	copy/resize blits.
 //	Anything added here keeps that split - if R4 loads a body for it, mount
 //	the same name; never re-derive the formula in a C-string. Declarations in
 //	r5_rendertarget.h.
@@ -96,6 +97,7 @@
 #include "r5_stubs.h"
 #include "r5_corpus_shader.h"
 #include "r5_clamp.h" // r5_clamp_finite - NaN-safe scale clamps (AO / IL / SSR build)
+#include "r5_pass_util.h" // r5_fullscreen_vs_hlsl, r5_pass_barrier
 //	R4's light-volume meshes, byte-for-byte: r4_rendertarget_accum_point_geom
 //	/_spot_geom/_omnipart_geom feed these same three POD tables into
 //	dx10BufferUtils as production geometry, and draw_volume picks between them
@@ -212,17 +214,6 @@ static void r5_set_dual_RT(ID3DRenderTargetView* rt0, ID3DRenderTargetView* rt1,
 	RCache.set_ZB(zb);
 }
 
-//	Synchronization2 image barrier, the same shape vkRenderTarget.cpp uses. The
-//	device is created with the feature required, not probed (vkHW.cpp:VK_HW::
-//	CreateDevice refuses a device without it), so there is no v1 fallback path.
-static void r5_barrier(VkCommandBuffer cmd, const VkImageMemoryBarrier2* b, u32 count)
-{
-	VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-	di.imageMemoryBarrierCount = count;
-	di.pImageMemoryBarriers = b;
-	vkCmdPipelineBarrier2(cmd, &di);
-}
-
 //	The shader-read<->transfer-src barrier pair the three -dxdebug readback
 //	instruments (r5_exposure_readback, r5_spot_map_stats, r5_spot_shadow_probe,
 //	below) each build verbatim around their own vkCmdCopyImageToBuffer.
@@ -258,7 +249,7 @@ static void r5_readback_barrier(VkCommandBuffer cmd, VkImage img, VkImageAspectF
 	b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	b.image = img;
 	b.subresourceRange = {aspect, 0, 1, 0, 1};
-	r5_barrier(cmd, &b, 1);
+	r5_pass_barrier(cmd, &b, 1);
 }
 
 //	R4's single screen-space quad stream: POSITIONT plus colour plus one
@@ -472,17 +463,6 @@ static void r5_set_sampler(SimulatorStates& code, u32 slot, u32 filter,
 //	installed is a debug view that silently stops working.
 
 
-
-static LPCSTR g_CompositeVS =
-	"struct VSOut { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };\n"
-	"VSOut main(uint vid : SV_VertexID)\n"
-	"{\n"
-	"    VSOut o;\n"
-	"    float2 p = float2((vid << 1) & 2, vid & 2);\n"
-	"    o.pos = float4(p * 2.0 - 1.0, 0.0, 1.0);\n"
-	"    o.uv = float2(p.x, 1.0 - p.y);\n"
-	"    return o;\n"
-	"}\n";
 
 //	THE ENGINE DIAGNOSTIC BODY. It reports buffer contents and nothing else.
 //
@@ -722,7 +702,7 @@ static SVS* r5_fullscreen_vs()
 	if (g_comp_vs)
 		return g_comp_vs;
 	VK_StageReflection vs_stage;
-	VkShaderModule vs = r5_comp_compile(g_CompositeVS, "vs_5_0", RC_dest_vertex, vs_stage,
+	VkShaderModule vs = r5_comp_compile(r5_fullscreen_vs_hlsl, "vs_5_0", RC_dest_vertex, vs_stage,
 	                                    g_comp_table, "r5_fullscreen");
 	if (VK_NULL_HANDLE == vs)
 		return nullptr;
@@ -1880,7 +1860,7 @@ static void r5_transfer_blit(VkCommandBuffer cmd, const r5_blit_side& src, const
 	to_transfer[1].oldLayout = dst.layout_before;
 	to_transfer[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 	to_transfer[1].image = dst.image;
-	r5_barrier(cmd, to_transfer, 2);
+	r5_pass_barrier(cmd, to_transfer, 2);
 
 	VkImageBlit blit{};
 	blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -1907,7 +1887,7 @@ static void r5_transfer_blit(VkCommandBuffer cmd, const r5_blit_side& src, const
 	after[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 	after[1].newLayout = dst.layout_after;
 	after[1].image = dst.image;
-	r5_barrier(cmd, after, 2);
+	r5_pass_barrier(cmd, after, 2);
 }
 
 //	Full-resolution extent (rt_tempzb is created at m_width/m_height, same as
@@ -1938,7 +1918,7 @@ static void r5_transfer_copy_depth(VkCommandBuffer cmd, const r5_blit_side& src,
 	to_transfer[1].oldLayout = dst.layout_before;
 	to_transfer[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 	to_transfer[1].image = dst.image;
-	r5_barrier(cmd, to_transfer, 2);
+	r5_pass_barrier(cmd, to_transfer, 2);
 
 	VkImageCopy region{};
 	region.srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
@@ -1964,7 +1944,7 @@ static void r5_transfer_copy_depth(VkCommandBuffer cmd, const r5_blit_side& src,
 	after[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 	after[1].newLayout = dst.layout_after;
 	after[1].image = dst.image;
-	r5_barrier(cmd, after, 2);
+	r5_pass_barrier(cmd, after, 2);
 }
 
 //	R4 caches the resolved mode once at options-derive time, so a console
