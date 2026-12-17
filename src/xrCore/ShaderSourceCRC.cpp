@@ -5,23 +5,12 @@ namespace
 {
 void addShaderSourceCrc32(const void* sourceData, u32 sourceSize, LPCSTR shaderPath, u32& crc);
 
-// Search order MUST mirror CIncludeHandlerVK::LoadSource (vkShaderCompiler.cpp):
-// r3\ (shaderPath) -> shared\ -> root. That handler is what actually resolves
-// every #include the DXC compile sees, so the CRC has to walk the identical
-// three tiers or an edit to a shared\ header the compiler picks up silently
-// stops invalidating the cached SPIR-V (rank-38 register item).
 IReader* openShaderInclude(LPCSTR shaderPath, LPCSTR includeName)
 {
 	string_path includePath;
 	strconcat(sizeof(includePath), includePath, shaderPath ? shaderPath : "", includeName);
 
 	IReader* reader = FS.r_open("$game_shaders$", includePath);
-	if (reader)
-		return reader;
-
-	string_path sharedPath;
-	strconcat(sizeof(sharedPath), sharedPath, "shared\\", includeName);
-	reader = FS.r_open("$game_shaders$", sharedPath);
 	if (reader)
 		return reader;
 
