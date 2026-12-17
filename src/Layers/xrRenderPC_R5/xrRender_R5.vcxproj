@@ -266,7 +266,6 @@
     <ClCompile Include="..\xrRender\SH_Constant.cpp" />
     <ClCompile Include="..\xrRender\SH_Matrix.cpp" />
     <ClCompile Include="..\xrRender\tss_def.cpp" />
-    <ClCompile Include="..\xrRender\R_DStreams.cpp" />
     <ClCompile Include="..\xrRender\R_Backend.cpp" />
     <ClCompile Include="..\xrRender\R_Backend_Runtime.cpp" />
     <ClCompile Include="..\xrRender\R_Backend_xform.cpp" />
