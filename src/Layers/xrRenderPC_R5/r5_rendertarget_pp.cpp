@@ -891,6 +891,17 @@ void r5_ppchain_shutdown()
 		r5_release_state(g_nightvision_state[i]);
 	r5_release_state(g_heatvision_state);
 	r5_release_state(g_fakescope_state);
+
+	//	Assets and reflection tables held in file statics; their texture lists are
+	//	deleted above, so these drop the last references before the device goes.
+	g_lut_table.clear();
+	for (R_constant_table& t : g_nightvision_table)
+		t.clear();
+	for (ref_texture& t : g_mask_nm)
+		t.destroy();
+	g_mask_droplets.destroy();
+	g_mask_noise.destroy();
+	g_fakescope_scope.destroy();
 }
 
 //	True when the reflected body declares at least one sampler of any name.

@@ -1865,14 +1865,17 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 						//	Generation FIRST, lookup second: an insert/erase landing between
 						//	the two leaves fp_reg_gen behind the live value, so the cached
 						//	result fails its next check instead of being trusted.
-						fp_reg_gen = s_resource_manager->TextureRegistryGen();
-						t = s_resource_manager->FindTexture(s.name.c_str());
+						if (s_resource_manager)
+						{
+							fp_reg_gen = s_resource_manager->TextureRegistryGen();
+							t = s_resource_manager->FindTexture(s.name.c_str());
+						}
 						//	A shader-bus lane declared `Texture2D bus_<id>` that no
 						//	blender list bound reads its `$user$bus_<id>` alias.
 						if (!t)
 							t = r5_bus_alias_texture(s.name.c_str());
 					}
-					if (!t && 0 == xr_strcmp(s.name.c_str(), "s_tonemap"))
+					if (!t && s_resource_manager && 0 == xr_strcmp(s.name.c_str(), "s_tonemap"))
 						t = s_resource_manager->FindTexture("$user$tonemap");
 					fp_texture = t;
 					//	Token before the surface read: a surface write landing after it leaves
@@ -2224,7 +2227,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 				//	texture's surface is unchanged.
 				if (!reg_gen_read)
 				{
-					reg_gen = s_resource_manager->TextureRegistryGen();
+					reg_gen = s_resource_manager ? s_resource_manager->TextureRegistryGen() : 0;
 					reg_gen_read = true;
 				}
 				if (slot_t || e.name_fallback_reg_gen != reg_gen)
@@ -3613,7 +3616,7 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 				CTexture* const* const from =
 					(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE == s.type) ? uav_cs : textures_cs;
 				CTexture* t = (s.slot < CBackend::mtMaxPixelShaderTextures) ? from[s.slot] : nullptr;
-				if (!t)
+				if (!t && s_resource_manager)
 					t = s_resource_manager->FindTexture(s.name.c_str());
 				if (!t && VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE == s.type)
 					t = r5_bus_alias_texture(s.name.c_str());

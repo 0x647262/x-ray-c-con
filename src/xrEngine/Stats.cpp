@@ -275,26 +275,26 @@ void CStats::Show()
 				}
 			}
 
-			F.OutNext("FPS: %.1f (avg: %.1f) | RFPS: %.1f (avg: %.1f)",
-			          fFPS, s_avg_fps, fRFPS, s_avg_rfps);
+			F.OutNext("FPS/RFPS:    %.1f/%.1f (avg %.1f/%.1f)",
+			          fFPS, fRFPS, s_avg_fps, s_avg_rfps);
 
 			if (s_win.frames)
 			{
 				auto fps_from_ms = [](float ms) { return (ms > EPS_S) ? (1000.f / ms) : 0.f; };
 				// These are frame-time ranks converted to FPS; inversion makes
 				// them p50/p5/p1/worst in the true FPS distribution.
-				F.OutNext("FPS %.0fs (p50 / p5 / p1 / worst): %.1f / %.1f / %.1f / %.1f",
+				F.OutNext("FPS %.0fs:     %.0f/%.0f/%.0f/%.0f (50/5/1/min)",
 				          psStatsLowsWindow, fps_from_ms(s_win.p50_ms),
 				          fps_from_ms(s_win.p95_ms), fps_from_ms(s_win.p99_ms),
 				          fps_from_ms(s_win.p100_ms));
-				F.OutNext("Frame Time %.0fs (p50 / p95 / p99 / p100): %.2f / %.2f / %.2f / %.2f ms",
+				F.OutNext("FT  %.0fs ms:  %.1f/%.1f/%.1f/%.1f (p50/95/99/max)",
 				          psStatsLowsWindow, s_win.p50_ms, s_win.p95_ms,
 				          s_win.p99_ms, s_win.p100_ms);
 			}
 			else
 			{
-				F.OutNext("FPS %.0fs (p50 / p5 / p1 / worst): --", psStatsLowsWindow);
-				F.OutNext("Frame Time %.0fs (p50 / p95 / p99 / p100): --", psStatsLowsWindow);
+				F.OutNext("FPS %.0fs:     --", psStatsLowsWindow);
+				F.OutNext("FT  %.0fs ms:  --", psStatsLowsWindow);
 			}
 		}
 
