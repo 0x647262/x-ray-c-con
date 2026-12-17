@@ -385,8 +385,7 @@ void rain_report_pass_state(Shader* shader)
 //	the shadow exactly as this draw is about to publish it. `post` is sampled
 //	the instant Render returns, when RingOffset/RingBuffer/RingSize name the
 //	slice this draw's descriptor bound: vkDraw.cpp fills its dc.buffers entry
-//	from those same three and then MarkDrawn()s the shadow, and no other draw
-//	runs between the two samples.
+//	from those same three, and no other draw runs between the two samples.
 //
 //	Identity is DrawStatsVK.draws, which is monotonic for the run and advances
 //	only alongside a successful submission. Its before/after delta is what
@@ -433,14 +432,14 @@ void rain_report_constants(u32 draws_before, const Fvector4& configured)
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 	    RAIN_TOPIC "rain constants: frame %u draw #%u submitted %s | \"%s\" ps block %u off %u bytes %u"
 	    " | cfg (%.6f %.6f %.6f %.6f)"
-	    " | shadow cap %u active %u changed %s direct %s (%.6f %.6f %.6f %.6f)"
+	    " | shadow cap %u active %u changed %s (%.6f %.6f %.6f %.6f)"
 	    " | upload %s off %u size %u frame %u (%.6f %.6f %.6f %.6f)"
 	    " | reupload %s | cfg vs shadow %s | shadow vs upload %s | shadow across draw %s",
 	    Device.dwFrame, draws_after, submitted,
 	    g_rain_cprobe_c->name.c_str(), pre.block, pre.offset, pre.bytes,
 	    configured.x, configured.y, configured.z, configured.w,
 	    pre.shadow_capacity, pre.shadow_active,
-	    pre.shadow_changed ? "yes" : "no", pre.shadow_ring_direct ? "yes" : "no",
+	    pre.shadow_changed ? "yes" : "no",
 	    pre.shadow_value.x, pre.shadow_value.y, pre.shadow_value.z, pre.shadow_value.w,
 	    post.where, post.ring_offset, post.ring_size, post.ring_frame,
 	    post.ring_value.x, post.ring_value.y, post.ring_value.z, post.ring_value.w,
@@ -449,9 +448,8 @@ void rain_report_constants(u32 draws_before, const Fvector4& configured)
 	    (post.ring_offset != pre.ring_offset || post.ring_frame != pre.ring_frame) ? "yes" : "no",
 	    rain_lanes_verdict(configured, pre.shadow_value, lanes),
 	    post.ring_read ? rain_lanes_verdict(pre.shadow_value, post.ring_value, lanes) : "unread",
-	    //	The draw path is allowed to pull a ring-direct block back into the
-	    //	shadow (SyncFromRing), so "shadow across draw" says whether the
-	    //	pre-draw reading above is still the shadow's content afterwards.
+	    //	"shadow across draw" says whether the pre-draw reading above is
+	    //	still the shadow's content afterwards.
 	    post.found ? rain_lanes_verdict(pre.shadow_value, post.shadow_value, lanes) : "unread");
 }
 #endif // defined(USE_VK)

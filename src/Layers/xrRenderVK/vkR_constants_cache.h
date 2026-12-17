@@ -211,14 +211,10 @@ struct VK_ConstantProbe
 	u32      bytes = 0;			//	bytes its reflected class covers, 4..64
 
 	//	CPU shadow half: what set() last wrote, as the shadow holds it now.
-	//	`changed` is the upload gate - TRUE means the next draw re-uploads;
-	//	`ring_direct` means the shadow is NOT currently the authority for this
-	//	block (VK_ConstantBufferShadow::RingDirect), so a stale-looking value
-	//	here is expected rather than a finding.
+	//	`changed` is the upload gate - TRUE means the next draw re-uploads.
 	u32      shadow_capacity = 0;
 	u32      shadow_active = 0;
 	bool     shadow_changed = false;
-	bool     shadow_ring_direct = false;
 	Fvector4 shadow_value{};
 	u32      shadow_hash = 0;	//	FNV-1a of all `bytes` of the shadow's copy
 

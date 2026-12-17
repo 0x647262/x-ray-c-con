@@ -110,12 +110,9 @@
 //	Each is defined beside the pass it retires, far below; Destroy() is written
 //	ahead of all of them, so they are declared here.
 
-//	Console-owned switches and the per-walk census counters the shadow passes
-//	publish. Defined by the console and the renderer front end; declared here
-//	because this translation unit only ever reads them.
-extern int r__vk_light_scissor;
-extern int r__vk_point_unshadowed;
-extern int r__vk_sunshafts_debug;
+//	The per-walk census counters the shadow passes publish. Defined by the
+//	renderer front end; declared here because this translation unit only ever
+//	reads them.
 extern u32 g_spot_smap_static_considered;
 extern u32 g_spot_smap_static_draws;
 extern u32 g_spot_smap_static_ssa_rejected;
@@ -126,9 +123,8 @@ extern u32 g_point_smap_static_considered;
 extern u32 g_point_smap_static_draws;
 extern u32 g_point_smap_static_ssa_rejected;
 extern bool g_point_smap_detail_ran;
-//	4A-3: per-face point-light camera cull (r5.cpp) - the cvar, and the
-//	-dxdebug window census this file's six-face loop feeds.
-extern int r__vk_point_face_cull;
+//	4A-3: per-face point-light camera cull (r5.cpp) - the -dxdebug window
+//	census this file's six-face loop feeds.
 extern u32 g_point_face_cull_tested;
 extern u32 g_point_face_cull_hits;
 extern u32 g_point_light_cull_tested;
@@ -182,10 +178,6 @@ static void r5_ssfxfog_shutdown();
 static void r5_ssfxmblur_shutdown();
 static void r5_ssfxrain_shutdown();
 static void r5_ssfxtaa_shutdown();
-//	Stage-bypass bisect mask (xrRender_console.cpp) - bits SKIP restored SSFX
-//	stages=ssr 2=il 4=blur 8=dof 16=sss_ext 32=gasmask. Used by several gates
-//	in this file; declared once here, file scope.
-extern int r__vkdebug_ssfx_mask;
 extern Fvector4 ps_ssfx_ao_setup1;
 
 //	Every pass in this file binds ONE colour target (or none, for the depth-only
@@ -496,9 +488,9 @@ static LPCSTR g_CompositeVS =
 //
 //	Every packed quantity is decoded by the MOUNTED include closure, so a
 //	modpack that repacks the G-buffer also owns how this pass reads it back.
-//	Nothing here reproduces a lighting, fog, shadow or material response: a
-//	mode that would need one reports UNAVAILABLE instead of a plausible
-//	picture. Compiled only on a visualiser frame; no normal frame reaches it.
+//	Nothing here reproduces a lighting, fog, shadow or material response; a
+//	value with no mode draws a hatch instead of a plausible picture. Compiled
+//	only on a visualiser frame; no normal frame reaches it.
 static LPCSTR g_SceneDebugPS =
 	//	The G-buffer authority: the position/albedo/accumulator samplers, the
 	//	point sampler, the decompression parameters, the written-by-geometry
@@ -521,9 +513,9 @@ static LPCSTR g_SceneDebugPS =
 	"};\n"
 	"struct DbgVSOut { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };\n"
 	//	Deliberately not a plausible buffer value: a coarse magenta hatch
-	//	cannot be mistaken for data, so a retired mode reads as retired even in
-	//	a screenshot with no log beside it.
-	"float4 dbg_unavailable(float2 pos2d)\n"
+	//	cannot be mistaken for data, so a value with no mode reads as such even
+	//	in a screenshot with no log beside it.
+	"float4 dbg_no_mode(float2 pos2d)\n"
 	"{\n"
 	"    float2 cell = floor(pos2d * (1.0 / 16.0));\n"
 	"    float k = (frac((cell.x + cell.y) * 0.5) < 0.25) ? 0.0 : 1.0;\n"
@@ -628,12 +620,8 @@ static LPCSTR g_SceneDebugPS =
 	"        DBG_RET(float4(saturate(vs * 20.0), 1.0));\n"
 	"    }\n"
 	"    }\n"
-	"    //  The retired modes reported an ambient or BRDF response that only\n"
-	"    //  the mounted combine owns, or named a sky-layer target this\n"
-	"    //  renderer has no producer for. Neither is derivable from the\n"
-	"    //  mounted closure or the live buffers, so they report unavailable\n"
-	"    //  rather than something that looks like an answer.\n"
-	"    DBG_RET(dbg_unavailable(i.pos.xy));\n"
+	"    //  Values with no mode (6-8, 11) draw the hatch.\n"
+	"    DBG_RET(dbg_no_mode(i.pos.xy));\n"
 	"}\n";
 
 //////////////////////////////////////////////////////////////////////////
@@ -642,9 +630,9 @@ static LPCSTR g_SceneDebugPS =
 
 static R_constant_table g_comp_table;
 static vkState* g_scene_debug_state = nullptr;
-//	Placement-new and never destroyed: destroying an SVS routes through the
-//	resource manager this renderer does not have, and this object has to
-//	outlive every pass that binds it. One instance for the process.
+//	Placement-new and never destroyed: an SVS is normally destroyed through the
+//	resource manager (~SVS calls DEV->_DeleteVS), and this unregistered object
+//	has to outlive every pass that binds it. One instance for the process.
 alignas(SVS) static char g_comp_vs_storage[sizeof(SVS)];
 static SVS* g_comp_vs = nullptr;
 static VkShaderModule g_scene_debug_ps = VK_NULL_HANDLE;
@@ -3651,10 +3639,10 @@ static BOOL r5_pp_prog_samplers(R_constant_table& table, SimulatorStates& code, 
 static BOOL r5_table_declares_sampler(const R_constant_table& table);
 
 //	SVS storage pool for every MOUNTED vertex module this file compiles.
-//	An SVS is normally owned by CResourceManager and destroying one routes
-//	through DEV into a manager R5 does not have (the finding r5_corpus_shader.h
-//	records), so these are placement-new'd into static storage with
-//	SVS::unmanaged set and retired by an explicit destructor call instead.
+//	An SVS is normally owned by CResourceManager and ~SVS routes through DEV
+//	to _DeleteVS, which has no registry entry for these, so they are
+//	placement-new'd into static storage with SVS::unmanaged set and retired by
+//	an explicit destructor call instead.
 //	One slot per CONSUMER, and every consumer is a PASS
 //	rather than a shader: r5_corpus_shader_load reflects as it compiles and the
 //	vertex reflection has to land in THAT pass's constant table, because
@@ -6900,7 +6888,7 @@ static void r5_accum_reflected(const Fmatrix& inv_view, u32 width, u32 height, c
 		return;
 
 	Irect rect{};
-	const BOOL have_rect = r__vk_light_scissor && r5_light_scissor(posVS, range, width, height, rect);
+	const BOOL have_rect = r5_light_scissor(posVS, range, width, height, rect);
 	if (have_rect)
 	{
 		if (rect.x2 <= rect.x1 || rect.y2 <= rect.y1)
@@ -8232,7 +8220,7 @@ static BOOL r5_light_scissor(const Fvector& cVS, float radius, u32 W, u32 H, Ire
 //	never queried (a would-hide count then means 'would hide AFTER the other
 //	culls'). Same rejects, same order, same inputs:
 //	  active; POINT or SPOT; shadowed exactly as the point/spot branches decide
-//	  it (m_*_smap_ok && is_shadowing() [&& !r__vk_point_unshadowed for point]) -
+//	  it (m_*_smap_ok && is_shadowing()) -
 //	  is_shadowing() already contains the LOD admission gate (is_shadowing is
 //	  LOD > min, the drop is LOD <= min, disjoint), so the LOD reject needs no
 //	  second test; light_visible_from_sectors; fog distance from the registration
@@ -8335,7 +8323,7 @@ void CRenderTarget::phase_occq()
 		const bool is_spot = IRender_Light::SPOT == type;
 		//	The exact shadowed condition of phase_accumulate's two branches.
 		const bool shadowed = is_spot ? (m_spot_smap_ok && L->is_shadowing())
-		                              : (m_point_smap_ok && L->is_shadowing() && !r__vk_point_unshadowed);
+		                              : (m_point_smap_ok && L->is_shadowing());
 		if (!shadowed)
 			continue; // R4 R2FLAG_EXP_DONT_TEST_UNSHADOWED: unshadowed lights are never tested
 		const u32 nfaces = is_spot ? 1u : 6u;
@@ -8373,7 +8361,6 @@ void CRenderTarget::phase_occq()
 		const float effectiveRange = L->get_range() * 0.95f;
 		if (posVS.z + effectiveRange < 0.f)
 			continue;
-		if (r__vk_light_scissor)
 		{
 			Irect rect{};
 			if (r5_light_scissor(posVS, effectiveRange, m_width, m_height, rect) &&
@@ -9068,8 +9055,8 @@ void CRenderTarget::phase_accumulate()
 		//	(`rect.x2 > rect.x1 && rect.y2 > rect.y1`) as a proxy for "did
 		//	r5_light_scissor populate this". That proxy is wrong whenever
 		//	r5_light_scissor took an early-return branch (eye inside the
-		//	sphere, silhouette crossing the near plane, an unbounded axis) or
-		//	r__vk_light_scissor was off: `rect` was never written, so the
+		//	sphere, silhouette crossing the near plane, an unbounded axis):
+		//	`rect` was never written, so the
 		//	downstream reads were reading uninitialised stack memory - the SAME
 		//	memory the surrounding float locals (posVS, dirVS, light_vp) had
 		//	just occupied, so it decoded back as plausible small floats instead
@@ -9084,8 +9071,7 @@ void CRenderTarget::phase_accumulate()
 		//	so every downstream use is authoritative rather than inferred from
 		//	bytes that may never have been written.
 		Irect rect{};
-		const BOOL have_rect =
-		    r__vk_light_scissor && r5_light_scissor(posVS, effectiveRange, m_width, m_height, rect);
+		const BOOL have_rect = r5_light_scissor(posVS, effectiveRange, m_width, m_height, rect);
 		if (have_rect)
 		{
 			if (rect.x2 <= rect.x1 || rect.y2 <= rect.y1)
@@ -9889,13 +9875,9 @@ void CRenderTarget::phase_accumulate()
 			//	ever sees it. point_shadow_active mirrors the exact condition
 			//	the walk below runs under - used again below to pick six per-
 			//	face accumulate draws instead of the usual one.
-			//	r__vk_point_unshadowed: A/B probe - force the single-sphere
-			//	unshadowed arm below, skipping the six-face walk and its
-			//	per-face cube-map draws, so a seam that survives is NOT the
-			//	shadow sampling.
-			if (L->is_shadowing() && !r__vk_point_unshadowed && !rt_point_smap[0])
+			if (L->is_shadowing() && !rt_point_smap[0])
 				Debug.do_exit("VK: required point shadow map is unavailable.");
-			point_shadow_active = (m_point_smap_ok && L->is_shadowing() && !r__vk_point_unshadowed);
+			point_shadow_active = (m_point_smap_ok && L->is_shadowing());
 			u32 point_faces_considered = 0, point_faces_drawn = 0, point_faces_culled = 0;
 			//	Static-only subtotal - see the two extern globals' own comment
 			//	above for why this is not the same number as
@@ -10835,7 +10817,7 @@ void CRenderTarget::phase_accumulate()
 		    n_point, n_spot, n_shadowing, n_behind, n_offscreen, n_bounded,
 		    n_point + n_spot + n_behind + n_offscreen,
 		    (!(m_accum_ready && g_accum_pt_unshadowed.ps != VK_NULL_HANDLE))
-		        ? "OFF" : (r__vk_light_scissor ? "scissored" : "unscissored"),
+		        ? "OFF" : "scissored",
 		    n_smap_rendered, n_smap_considered, n_smap_draws,
 		    n_vol_spot, n_vol_point);
 
@@ -11411,53 +11393,6 @@ void CRenderTarget::phase_composite()
 				    "VK scene debug: setup failed, visualiser unavailable");
 				return;
 			}
-		}
-		//	INVESTIGATED (CombineAmbientProbe): whether modes 6-8 can honestly
-		//	stop being unavailable now that every tree G-buffer INPUT has
-		//	measured sound. Verdict: still no, and for a sharper reason than
-		//	"it would require reproducing the mounted lighting response" -
-		//	hdiffuse (the hemi/ambient term these modes would show) IS a real,
-		//	locally-computed value, but it lives ENTIRELY inside the MOUNTED
-		//	r3\combine_1.ps's own main(), produced by calling r3\hmodel.h's
-		//	hmodel() (hmodel.h:20-171) and consumed two lines later
-		//	(combine_1.ps:208) - never written to a G-buffer target, a spare
-		//	constant, or any other channel this embedded diagnostic PS (which
-		//	runs as a SEPARATE draw and never calls hmodel() at all) can read.
-		//	Two ways exist to expose it and both are out of reach here:
-		//	(1) reimplement hmodel()/Amb_BRDF() inline in this embedded PS -
-		//	explicitly forbidden (a mode "that would need one reports
-		//	UNAVAILABLE instead of a plausible picture", this file's own
-		//	rule two lines below); (2) add an early-return debug arm INSIDE
-		//	combine_1.ps itself, gated on a NEW compile-only define so it is
-		//	provably absent from R4's compile and from R5's own shipping
-		//	compile of the same file (only a lazily-built, r__vkdebug_gbuffer-
-		//	gated THIRD pipeline variant would ever pass that define) - this
-		//	is architecturally sound (it would reuse the SAME _out{low,high}
-		//	MRT shape the file already declares, so no render-target/pipeline-
-		//	attachment change is needed even for the debug pipeline object)
-		//	but requires editing combine_1.ps, and this port's own brief
-		//	scopes this file's edits to r5_rendertarget.cpp/.h and holds the
-		//	mounted combine/hmodel shaders READ-ONLY. Not applied. A future
-		//	pass authorised to touch that file has the concrete patch point
-		//	already found: insert the debug return right after combine_1.ps:206
-		//	(`hdiffuse.rgb = max(0.0f, hdiffuse.rgb);`) and before line 208's
-		//	`color = L.rgb + hdiffuse.rgb`, returning `float4(hdiffuse, 1.0)`
-		//	raw (unclamped - ambient legitimately exceeds 1.0, combine_1.ps's
-		//	own comment at line 205) instead of tonemapping it.
-		//	The visualiser must not answer a question it cannot answer. The retired
-		//	modes needed the lighting response reproduced in engine source, or
-		//	named a sky-layer target this renderer has no producer for; the pass
-		//	draws its unavailable pattern and says why, once per selection.
-		static int s_dbg_unavailable_logged = 0;
-		const int dbg_mode = r__vkdebug_gbuffer;
-		if ((6 == dbg_mode || 7 == dbg_mode || 8 == dbg_mode || 11 == dbg_mode) &&
-		    s_dbg_unavailable_logged != dbg_mode)
-		{
-			s_dbg_unavailable_logged = dbg_mode;
-			VkLog(ELogCategory::Pipeline, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
-			    "VK scene debug: mode %d unavailable - %s", dbg_mode,
-			    (11 == dbg_mode) ? "no sky-layer target exists in this renderer"
-			                     : "it would require reproducing the mounted lighting response");
 		}
 	}
 	else
@@ -12845,7 +12780,6 @@ void CRenderTarget::phase_volumetric_sun()
 		return;
 	if (0 == ps_r_sun_shafts)
 		return;
-	extern int r__vkdebug_smap;
 	if (!rt_smap[2] || !RImplementation.m_bSUN || !r__vkdebug_smap)
 		return;
 	const auto& env = *g_pGamePersistent->Environment().CurrentEnv;

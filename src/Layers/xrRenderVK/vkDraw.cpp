@@ -403,8 +403,6 @@ struct VK_StatsSnapshot
 	u32 draws_no_scope = 0, draws_no_pipeline = 0, draws_bad_tess = 0;
 	u32 pipeline_binds_skipped = 0, pipeline_lookups_skipped = 0, dynstate_skipped = 0, buffer_binds_skipped = 0;
 	u32 descriptor_pushes = 0, descriptor_pushes_skipped = 0;
-	u32 direct_writethrough = 0;
-	u64 direct_bytes_saved = 0;
 	u32 ui_flushes = 0, ui_empty_flushes = 0, ui_flushes_no_scope = 0;
 	u32 scissor_clamped = 0;
 
@@ -533,8 +531,6 @@ struct VK_StatsBaseline
 	u32 draws_no_scope = 0, draws_no_pipeline = 0, draws_bad_tess = 0;
 	u32 pipeline_binds_skipped = 0, pipeline_lookups_skipped = 0, dynstate_skipped = 0, buffer_binds_skipped = 0;
 	u32 descriptor_pushes = 0, descriptor_pushes_skipped = 0;
-	u32 direct_writethrough = 0;
-	u64 direct_bytes_saved = 0;
 	u32 ui_flushes = 0, ui_empty_flushes = 0, ui_flushes_no_scope = 0;
 	u32 scissor_clamped = 0;
 
@@ -727,8 +723,6 @@ void VkStatsCaptureBaseline(VK_StatsBaseline& b)
 	b.buffer_binds_skipped = d.buffer_binds_skipped;
 	b.descriptor_pushes = d.descriptor_pushes;
 	b.descriptor_pushes_skipped = d.descriptor_pushes_skipped;
-	b.direct_writethrough = d.direct_writethrough;
-	b.direct_bytes_saved = d.direct_bytes_saved;
 	b.ui_flushes = d.ui_flushes; b.ui_empty_flushes = d.ui_empty_flushes; b.ui_flushes_no_scope = d.ui_flushes_no_scope;
 	b.scissor_clamped = d.scissor_clamped;
 
@@ -1004,8 +998,6 @@ void VkStatsCloseWindow(VK_StatsSnapshot& snap, u32 now_ms)
 	snap.buffer_binds_skipped = VkStatsDeltaU32(d.buffer_binds_skipped, s_baseline.buffer_binds_skipped);
 	snap.descriptor_pushes = VkStatsDeltaU32(d.descriptor_pushes, s_baseline.descriptor_pushes);
 	snap.descriptor_pushes_skipped = VkStatsDeltaU32(d.descriptor_pushes_skipped, s_baseline.descriptor_pushes_skipped);
-	snap.direct_writethrough = VkStatsDeltaU32(d.direct_writethrough, s_baseline.direct_writethrough);
-	snap.direct_bytes_saved = VkStatsDeltaU64(d.direct_bytes_saved, s_baseline.direct_bytes_saved);
 	snap.ui_flushes = VkStatsDeltaU32(d.ui_flushes, s_baseline.ui_flushes);
 	snap.ui_empty_flushes = VkStatsDeltaU32(d.ui_empty_flushes, s_baseline.ui_empty_flushes);
 	snap.ui_flushes_no_scope = VkStatsDeltaU32(d.ui_flushes_no_scope, s_baseline.ui_flushes_no_scope);
@@ -2101,7 +2093,7 @@ void r5_vk_stats_dump()
 // when a cheap per-entry fingerprint proves none of the shader's declared
 // inputs (see that struct's own comment for the exhaustive list) changed
 // since the list currently cached there was built. A clean assembly still
-// owes the constant shadows their MarkDrawn/upload bookkeeping exactly once -
+// owes the constant shadows their upload bookkeeping exactly once -
 // it gets that from whichever draw last rebuilt the list, not from every
 // draw that reuses it; see PrepareDrawVK's clean-check for why that is sound.
 // ---------------------------------------------------------------------------
@@ -3491,7 +3483,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	//	bisect path (r__vkdebug_elision 0) keeps the old reset-on-scope
 	//	behaviour. What the new scope can change is recomputed per draw from the
 	//	live scope below (extent, depth format, key attachment formats).
-	extern int r__vkdebug_elision;
 	if (cmd_changed || (scope_changed && !r__vkdebug_elision))
 		c.Reset(cmd, RenderScopeVK.Generation(), record_serial);
 	else if (scope_changed)
@@ -3516,12 +3507,10 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	//	The cache is the only state between a healthy walk and a draw, so a
 	//	defect that heals under 0 is convicted, and one that survives 0 has
 	//	exonerated the whole cache in a single run.
-	//	The same switch also disables the constant write-through
-	//	(vkConstantBuffer.cpp:AccessDirect), the descriptor-ASSEMBLY cache
+	//	The same switch also disables the descriptor-ASSEMBLY cache
 	//	(VK_DescAssemblyCache above) and the descriptor-push elision below,
-	//	so 0 takes the whole CPU-saving layer out at once; the write-through
-	//	and descriptor counts on the elision line below are what separate
-	//	them afterwards.
+	//	so 0 takes the whole CPU-saving layer out at once; the descriptor
+	//	counts on the elision line below are what separate them afterwards.
 	if (!r__vkdebug_elision)
 	{
 		++DrawStatsVK.dynstate_cache_reset_bisect;
@@ -4123,7 +4112,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 				else if (shadow.Changed() || shadow.RingFrame() != Device.dwFrame ||
 				    shadow.RingSize() < shadow.ActiveSize())
 				{
-					shadow.SyncFromRing();
 					void* dst = ConstantRingVK.Alloc(shadow.ActiveSize(), offset, offset_buffer);
 					if (!dst)
 					{
@@ -4135,10 +4123,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 					r5_skin_note_block(u32(shadow.ActiveSize()));
 					shadow.MarkUploaded(offset_buffer, offset, Device.dwFrame, shadow.ActiveSize());
 				}
-				//	This command reads that slice when the GPU reaches it, so
-				//	the next direct write has to take a fresh one.
-				if (!skin)
-					shadow.MarkDrawn();
 
 				out_buffers[out_count] = {offset_buffer, offset, range};
 
@@ -4698,7 +4682,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 		//	sufficient; the write itself names the same binding/type it
 		//	always did (dependency 1: unchanged while `same_shader` holds)
 		//	and does not need touching. Mirrors assemble()'s own buffer loop
-		//	exactly - same upload-or-not branch, same MarkDrawn cadence - so
+		//	exactly - same upload-or-not branch - so
 		//	a refreshed entry is byte-identical to what a full assemble() of
 		//	this same live state would have produced.
 		DrawStatsVK.descriptor_image_entries_reused += (dc.write_count - buffer_entry_count) - stale_count;
@@ -4718,7 +4702,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 			if (shadow.Changed() || shadow.RingFrame() != Device.dwFrame ||
 			    shadow.RingSize() < shadow.ActiveSize())
 			{
-				shadow.SyncFromRing();
 				void* dst = ConstantRingVK.Alloc(shadow.ActiveSize(), offset, offset_buffer);
 				if (!dst)
 				{
@@ -4733,11 +4716,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 				r5_skin_note_block(u32(shadow.ActiveSize()));
 				shadow.MarkUploaded(offset_buffer, offset, Device.dwFrame, shadow.ActiveSize());
 			}
-			//	This command reads that slice when the GPU reaches it, so the
-			//	next direct write through this shadow must take a fresh one -
-			//	the same bookkeeping assemble()'s buffer loop does, paid every
-			//	draw because the refresh happens every draw.
-			shadow.MarkDrawn();
 			dc.buffers[i] = {offset_buffer, offset, shadow.ActiveSize()};
 			++DrawStatsVK.descriptor_buffer_entries_refreshed;
 		}
@@ -5234,8 +5212,7 @@ void vk_submit_draw(u32 count, u32 first, u32 baseVertex, BOOL indexed, u32 vert
 	//	collapses toward zero means something upstream started alternating state
 	//	between draws - the batching regressed, not this cache.
 	static u32 next_pulse = 0;
-	static u32 prev_draws = 0, prev_binds = 0, prev_lookups = 0, prev_dyn = 0, prev_bufs = 0, prev_wt = 0;
-	static u64 prev_wt_bytes = 0;
+	static u32 prev_draws = 0, prev_binds = 0, prev_lookups = 0, prev_dyn = 0, prev_bufs = 0;
 	//	Descriptor pushes report BOTH arms, not just the saving: the pair is the
 	//	measurement this optimisation stands or falls on. Skipped/(skipped+pushed)
 	//	near 1 says the assembled set is genuinely per-run rather than per-draw;
@@ -5252,15 +5229,13 @@ void vk_submit_draw(u32 count, u32 first, u32 baseVertex, BOOL indexed, u32 vert
 	{
 		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 			"VK elision: %u draws | %u pipeline binds, %u lookups | %u dynamic state calls | "
-		    "%u buffer binds skipped | %u constant write-throughs, %llu KB not copied | "
+		    "%u buffer binds skipped | "
 		    "%u descriptor pushes skipped, %u issued (last second)",
 		    DrawStatsVK.draws - prev_draws,
 		    DrawStatsVK.pipeline_binds_skipped - prev_binds,
 		    DrawStatsVK.pipeline_lookups_skipped - prev_lookups,
 		    DrawStatsVK.dynstate_skipped - prev_dyn,
 		    DrawStatsVK.buffer_binds_skipped - prev_bufs,
-		    DrawStatsVK.direct_writethrough - prev_wt,
-		    (DrawStatsVK.direct_bytes_saved - prev_wt_bytes) / 1024,
 		    DrawStatsVK.descriptor_pushes_skipped - prev_dskip,
 		    DrawStatsVK.descriptor_pushes - prev_dpush);
 		prev_draws = DrawStatsVK.draws;
@@ -5268,8 +5243,6 @@ void vk_submit_draw(u32 count, u32 first, u32 baseVertex, BOOL indexed, u32 vert
 		prev_lookups = DrawStatsVK.pipeline_lookups_skipped;
 		prev_dyn = DrawStatsVK.dynstate_skipped;
 		prev_bufs = DrawStatsVK.buffer_binds_skipped;
-		prev_wt = DrawStatsVK.direct_writethrough;
-		prev_wt_bytes = DrawStatsVK.direct_bytes_saved;
 		prev_dskip = DrawStatsVK.descriptor_pushes_skipped;
 		prev_dpush = DrawStatsVK.descriptor_pushes;
 
@@ -5643,9 +5616,6 @@ void vk_submit_draw_group(const VkDrawArgs* a, u32 n)
 		return;
 	}
 
-	//	Defined (CCC_R5IntNoSave) in r5.cpp; same extern-from-r5 pattern as
-	//	r__vkdebug_elision above.
-	extern int r__vk_shadow_mdi_indirect;
 
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
 	++s_mdi_window.groups;
@@ -5987,7 +5957,6 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 			if (shadow.Changed() || shadow.RingFrame() != Device.dwFrame ||
 			    shadow.RingSize() < shadow.ActiveSize())
 			{
-				shadow.SyncFromRing();
 				void* dst = ConstantRingVK.Alloc(shadow.ActiveSize(), offset, offset_buffer);
 				if (!dst)
 				{
@@ -5998,7 +5967,6 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 				memcpy(dst, shadow.Data(), shadow.ActiveSize());
 				shadow.MarkUploaded(offset_buffer, offset, Device.dwFrame, shadow.ActiveSize());
 			}
-			shadow.MarkDrawn();
 
 			//	shadow.RingBuffer(), not ConstantRingVK.buffer: see the same
 			//	note on the draw-path upload above this mirrors.

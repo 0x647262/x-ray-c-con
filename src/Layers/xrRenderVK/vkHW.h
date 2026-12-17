@@ -385,23 +385,11 @@ public:
 	BOOL has_occlusion_query_precise = FALSE;
 
 	// Optional extension capabilities, probed at device creation and enabled only
-	// when the device both advertises the extension and reports the feature. This
-	// round publishes flags + a capability log line only; no consumer is wired
+	// when the device both advertises the extension and reports the feature
 	// (consumers must read the flag, never the extension name).
-	//  - has_maintenance5: VK_KHR_maintenance5.
-	//  - has_host_image_copy: VK_EXT_host_image_copy (vkCopyMemoryToImageEXT /
-	//    vkTransitionImageLayoutEXT: zero-staging small uploads). Its entry points
-	//    are not loaded yet.
-	//  - has_eds3_polygon_mode / has_eds3_color_write_mask:
-	//    VK_EXT_extended_dynamic_state3 with extendedDynamicState3PolygonMode /
-	//    extendedDynamicState3ColorWriteMask enabled (and only those two).
 	//  - has_custom_border_color(_without_format) + max_custom_border_color_samplers:
 	//    VK_EXT_custom_border_color (customBorderColors /
 	//    customBorderColorWithoutFormat, maxCustomBorderColorSamplers).
-	BOOL has_maintenance5 = FALSE;
-	BOOL has_host_image_copy = FALSE;
-	BOOL has_eds3_polygon_mode = FALSE;
-	BOOL has_eds3_color_write_mask = FALSE;
 	BOOL has_custom_border_color = FALSE;
 	BOOL has_custom_border_color_without_format = FALSE;
 	u32 max_custom_border_color_samplers = 0;
@@ -1350,8 +1338,8 @@ public:
 	u64 occq_result_epoch = 0;
 	VK_OccqStats occq_stats;
 	// Per slot, the CURRENT use: which frame its reset was recorded in and
-	// whether that reset was the GPU command (r__vk_occq_cmd_reset 1 or no host
-	// reset support) rather than the host call. Moved into occq_harvest_info when
+	// whether that reset was the GPU command (no host reset support) rather
+	// than the host call. Moved into occq_harvest_info when
 	// the use is harvested; see VK_OccqHarvestInfo.
 	u32 occq_reset_frame[R5_FRAMES_IN_FLIGHT] = {};
 	bool occq_reset_cmd[R5_FRAMES_IN_FLIGHT] = {};
@@ -1362,10 +1350,8 @@ public:
 	bool OccqAvailable() const { return VK_NULL_HANDLE != occq_pool; }
 
 	// Resets the slot's whole range - on the host (vkResetQueryPool) when
-	// has_host_query_reset and r__vk_occq_cmd_reset is 0, else by recording
-	// vkCmdResetQueryPool (the cvar is the S2.7a A/B for a driver that
-	// mishandles host reset; 0 = the original behaviour) - and zeroes the slot's
-	// current-use bookkeeping (used, submitted, harvested, cancel marks) and
+	// has_host_query_reset, else by recording vkCmdResetQueryPool - and zeroes
+	// the slot's current-use bookkeeping (used, submitted, harvested, cancel marks) and
 	// stamps its epoch. Called by BeginFrame next to GpuTimestampResetSlot:
 	// outside any render scope, unconditional (not gated on RenderDebug::Enabled()).
 	void OccqResetSlot(VkCommandBuffer cmd, u32 slot);
@@ -2106,3 +2092,5 @@ extern VK_FrameLoop FrameLoopVK;
 // recorded between the two calls.
 void vk_compute_chain_begin();
 void vk_compute_chain_end();
+
+#include "vkDevTools.h"

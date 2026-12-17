@@ -1,7 +1,6 @@
-// stdafx.h : R5 (Vulkan) renderer precompiled header.
-// Deliberately thin: the shared xrRender headers (HW.h, R_Backend.h, ...)
-// join here one by one as they grow USE_VK branches. Until then only the
-// engine base and the Vulkan device layer.
+// stdafx.h : R5 (Vulkan) renderer precompiled header: the engine base, the
+// shared xrRender headers R5 compiles against, the Vulkan device layer and the
+// R5 engine-facing surface (r5_stubs.h).
 
 #pragma once
 

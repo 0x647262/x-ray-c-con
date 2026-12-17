@@ -429,12 +429,6 @@ float ps_r4_hdr10_sun_dusk_begin   = 18.5f; // r4-only, 24 hour format
 float ps_r4_hdr10_sun_dusk_end     = 21.0f; // r4-only, 24 hour format
 
 
-// VK-only: skip water draws in the forward pass. A/B toggle for the water bug:
-// with water off, a still-black lakebed region means the composite already
-// wrote black there (geometry fault), a revealed bed means the water draw
-// itself produces the black. Default off so behaviour is unchanged.
-int ps_r_vkwater_skip = 0; // r5-only, default = off
-
 //	VK-only BUFFER VISUALISER, and the single most productive instrument in
 //	this port: the composite branches on it before the tonemap, so what
 //	reaches the screen is what is IN the buffer, ungraded. It has located the
@@ -449,33 +443,29 @@ int ps_r_vkwater_skip = 0; // r5-only, default = off
 //	     4  written-by-geometry classification: GREEN geometry, RED sky/unwritten
 //	     5  the live occlusion producer, raw (no no-occlusion substitution)
 //	     9  R hemi as stored, G material word x0.75, B nDotV
-//	   6-8  UNAVAILABLE - these reported the ambient/BRDF response, which only
-//	        the mounted combine owns; the visualiser draws a magenta hatch and
-//	        logs the reason rather than reproducing it
 //	    10  rt_Accumulator, raw (dynamic lights before the composite)
-//	    11  UNAVAILABLE - no sky-layer target exists in this renderer
 //	    12  rt_Distort: R/G |offset| off the 127/255 neutral x10, B unused
 //	    13  scene depth attachment, raw: BLUE far-clear, RED written (green
 //	        ramps how near) - the buffer no other mode can show
 //	    14  rt_spot_smap, the per-light spot shadow map, same colour key as 13
 //	    15  rt_vol_spot raw, x20 - the volumetric sum BEFORE its tonemap
 //
+//	6-8 and 11 have no mode and draw a magenta hatch.
 //	Read by r5_rendertarget.cpp (the composite's debug arm) only. Every mode
 //	suppresses bloom, SMAA and the PP tier so an instrument never ships
 //	through a grading chain.
+//	The bring-up and bisect variables below (r__vkdebug_*, r__vk_sunshafts_debug,
+//	r__vk_pressure_skip) are live only under R5_DEV_TOOLS; see vkDevTools.h.
+#ifdef R5_DEV_TOOLS
 int r__vkdebug_gbuffer = 0;
+#endif
 //	BISECT SWITCHES. Each turns a suspicion into one console toggle instead of
 //	a build cycle; every one of them has convicted or exonerated a subsystem
 //	at least once. Defaults are always the SHIPPING behaviour.
 //	0 = record every draw fully, bypassing the per-command-buffer state memo.
+#ifdef R5_DEV_TOOLS
 int r__vkdebug_elision = 1;
-//	Constant-ring write-through for large blocks. OFF: measured a net LOSS -
-//	it trades a cached 4 KB memcpy for an uncached read out of write-combined
-//	memory whenever the same block is touched again, which the detail path
-//	does every batch (19.9 us/batch against DX11's 3.8). The mechanism is kept
-//	behind this switch; see the gate in vkConstantBuffer.cpp:AccessDirect for
-//	what would have to change for it to pay.
-int r__vk_const_writethrough = 0;
+#endif
 // RES-01 automatic residency controller (vkResidency.cpp) - default ON.
 //
 // It has to be on by default because r__vk_streaming_budget below is on by
@@ -565,28 +555,20 @@ int r__vk_prewarm_ms = 1500;
 //	texture is bound. 0 = no byte cap (the low-physical-RAM headroom guard stays
 //	active either way). Live-settable; applies from the next payload publish.
 int r__vk_ram_payload_mb = 1536;
-// r5-only kill switch for the per-light accumulation scissor bound. 1 = bound
-// each light to its projected screen rect (default), 0 = every light fullscreen,
-// which is the pre-2026-08-10 behaviour. Here so a suspected missing-light bug
-// can be convicted or cleared in ONE run instead of a build cycle.
-int r__vk_light_scissor = 1;
-// r5-only A/B probe for the point-light "wedge rays" defect (six-face hull
-// seams around a shadowed point light). Default OFF: deployed behaviour is
-// unchanged until an operator flips it live at the affected light.
-// r__vk_point_unshadowed 1: every point light accumulates through the
-// single-sphere UNSHADOWED element, skipping the six per-face cube-map draws
-// entirely. Rays vanish -> the per-face shadow sampling is the mechanism.
-int r__vk_point_unshadowed = 0;
 // r5-only sun-shaft visualiser. 0 = normal blend. 1 = write the BLURRED shaft
 // texture (rt_sunshafts_1) straight to the scene, opaque, so the mask and the
 // radial fade can be read directly instead of inferred from a blown-out frame.
+#ifdef R5_DEV_TOOLS
 int r__vk_sunshafts_debug = 0;
+#endif
 // r5-only DIAGNOSTIC for the sun shadow pass. 1 = draw it (default, R4 behaviour);
 // 0 = skip it, for measuring its cost. It exists because the pass was enabled with
 // its cost UNMEASURED and the scene walk then went from 6.57 ms to 44-68 ms - and
 // with no switch there was no way to attribute that. Not a correctness switch: the
 // default is R4's behaviour and 0 is for measurement only.
+#ifdef R5_DEV_TOOLS
 int r__vkdebug_smap = 1;
+#endif
 // r5-only DIAGNOSTIC. 1 (default) = VK_HW::HeapPressureSkip's load-time mip
 // degradation is active, which is shipping behaviour. 0 = bypass it entirely
 // and let the driver decide, which is only meaningful on a device advertising
@@ -602,17 +584,23 @@ int r__vkdebug_smap = 1;
 //
 // NOT a shipping toggle - on a driver that does not page this trades blur for
 // missing textures. Deliberately unpersisted.
+#ifdef R5_DEV_TOOLS
 int r__vk_pressure_skip = 1;
+#endif
 
 
 
+#ifdef R5_DEV_TOOLS
 int r__vkdebug_rainpasses = 3; // r5-only rain-pass bisect: 3 = all passes (default), 0 = off
+#endif
 //	r5-only stage-bypass bitmask for the SSFX stages restored 2026-08-25
 //	(d0f920c6 + follow-ups) - convicts/exonerates one stage per console
 //	toggle instead of a build cycle, same doctrine as the switches above.
 //	Bits SKIP a stage: 1=ssfx_ssr 2=ssfx_il 4=pp blur draws 8=dof draws
 //	16=ssfx_sss_ext 32=gasmask dudv/drops. 0 = shipping behaviour.
+#ifdef R5_DEV_TOOLS
 int r__vkdebug_ssfx_mask = 0;
+#endif
 
 float ps_r2_img_exposure = 1.0f; // r2-only
 float ps_r2_img_gamma = 1.0f; // r2-only
@@ -1264,8 +1252,7 @@ public:
 	}
 };
 
-//	GATE-07 audit (docs/r5/gate07-inert-controls.md) re-derived: R3's and
-//	R4's own "consumer" of this cvar (r4_rendertarget_accum_direct.cpp:
+//	R3's and R4's own "consumer" of this cvar (r4_rendertarget_accum_direct.cpp:
 //	256-282, r4_rendertarget_draw_rain.cpp:201-216) computes zMin/zMax from
 //	OLES_SUN_LIMIT_27_01_07 and then never uses either value - the one call
 //	that would (`u_DBT_enable`, R2's nv-DBT early-z hint) is commented out
@@ -1292,7 +1279,7 @@ public:
 
 	virtual void Info(TInfo& I)
 	{
-		xr_strcpy(I, "accepted, no effect on any renderer (equally inert - docs/r5/gate07-inert-controls.md)");
+		xr_strcpy(I, "accepted, no effect on any renderer (equally inert)");
 	}
 };
 #endif
@@ -1907,27 +1894,6 @@ public:
 	virtual void Save(IWriter* F) { ; }
 };
 
-//	r__vk_const_writethrough is locked to 0: enabling it measured a ~22 ms/frame
-//	loss (uncached write-combined readback in the detail path, see the comment
-//	at its definition above). The variable stays because vkConstantBuffer.cpp
-//	still gates on it; the console just cannot turn it on - a stale
-//	`r__vk_const_writethrough 1` in user.ltx is forced back to 0 with a warning.
-class CCC_IntegerLockedOff : public CCC_Integer
-{
-public:
-	CCC_IntegerLockedOff(LPCSTR N, int* V) : CCC_Integer(N, V, 0, 1) { ; }
-
-	virtual void Execute(LPCSTR args)
-	{
-		CCC_Integer::Execute(args);
-		if (*value)
-		{
-			*value = 0;
-			Msg("! %s is locked to 0: enabling it measured a ~22 ms/frame regression", cName);
-		}
-	}
-};
-
 class CCC_DumpResources : public IConsole_Command
 {
 public:
@@ -2286,19 +2252,18 @@ void xrRender_initconsole()
 #if defined(USE_VK)
 	//	R5 debug / bisect switches. CCC_IntegerNoSave: a diagnostic bypass must not
 	//	survive a restart - see the class comment for the measured cost of it
-	//	latching into user.ltx. USE_VK-only: R1-R4 have no consumer for any of them
-	//	(the variables stay defined above for the shared extern declarations).
+	//	latching into user.ltx. USE_VK-only: R1-R4 have no consumer for any of them.
+	//	Registered only under R5_DEV_TOOLS (vkDevTools.h).
+#ifdef R5_DEV_TOOLS
 	CMD4(CCC_IntegerNoSave, "r__vkdebug_smap", &r__vkdebug_smap, 0, 1); // r5-only: 0 = skip the sun shadow pass (cost measurement)
 	CMD4(CCC_IntegerNoSave, "r__vk_sunshafts_debug", &r__vk_sunshafts_debug, 0, 1); // r5-only: 1 = show the blurred sun-shaft texture opaque
 	CMD4(CCC_IntegerNoSave, "r__vk_pressure_skip", &r__vk_pressure_skip, 0, 1); // r5-only DIAGNOSTIC: 0 = bypass load-time mip degradation, rely on driver paging
-	CMD4(CCC_IntegerNoSave, "r__vk_light_scissor", &r__vk_light_scissor, 0, 1); // r5-only: 0 = disable the per-light scissor bound (every light fullscreen)
-	CMD4(CCC_IntegerNoSave, "r__vk_point_unshadowed", &r__vk_point_unshadowed, 0, 1); // r5-only A/B: point lights via the unshadowed sphere
 	//	Buffer visualiser: see the mode table at r__vkdebug_gbuffer's definition.
 	CMD4(CCC_IntegerNoSave, "r__vkdebug_gbuffer", &r__vkdebug_gbuffer, 0, 15);
 	CMD4(CCC_IntegerNoSave, "r__vkdebug_elision", &r__vkdebug_elision, 0, 1); // 0 = no draw-state memo
 	CMD4(CCC_IntegerNoSave, "r__vkdebug_rainpasses", &r__vkdebug_rainpasses, 0, 3); // r5-only: 0=rain passes off, 1=E1, 2=E1+E2, 3=all
 	CMD4(CCC_IntegerNoSave, "r__vkdebug_ssfx_mask", &r__vkdebug_ssfx_mask, 0, 63); // r5-only: bit SKIPS a stage - 1=ssr 2=il 4=blur 8=dof 16=sss_ext 32=gasmask
-	CMD4(CCC_IntegerNoSave, "vkwater_skip", &ps_r_vkwater_skip, 0, 1);
+#endif
 	CMD1(CCC_R5_Sentinels, "r5_sentinels"); // r5-only: dump the Phase 0 failure-sentinel + validation counters on demand
 	CMD1(CCC_VK_Stats, "vk_stats"); // r5-only: one-second Vulkan draw/CPU/pipeline/ring performance window
 	CMD1(CCC_VK_Residency, "vk_residency"); // r5-only: RES-01 manual mip-residency demotion/promotion proof
@@ -2323,7 +2288,6 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r__vk_skin_bone_cache", &r__vk_skin_bone_cache, 0, 1);
 	CMD4(CCC_Integer, "r__vk_grade_windowed", &r__vk_grade_windowed, 0, 1); // r5-only: 1 = also grade windowed/borderless (0 = DX11 parity, SetGammaControl is fullscreen-only)
 	CMD4(CCC_Float, "r__vk_streaming_budget", &r__vk_streaming_budget, 0.10f, 1.00f); // r5-only: ceiling as a fraction of PHYSICAL device-local heap - see r__vk_streaming_budget's own definition comment
-	CMD2(CCC_IntegerLockedOff, "r__vk_const_writethrough", &r__vk_const_writethrough); // locked to 0: large-block write-through measured ~22 ms slower
 	CMD4(CCC_Integer, "r__vk_prewarm_ms", &r__vk_prewarm_ms, 0, 10000); // r5-only: level-load pipeline pre-warm budget in ms, 0 = off
 	CMD4(CCC_Integer, "r__vk_ram_payload_mb", &r__vk_ram_payload_mb, 0, 65536); // r5-only: cap on parked decoded-DDS payloads in MB (default 1536), 0 = no byte cap
 	CMD4(CCC_Integer, "r__blood_decals_on_objects", &r_blood_decals_on_objects, 0, 1);
@@ -2406,7 +2370,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Float, "r2_sun_near", &ps_r2_sun_near, 1.f, /*50.f*/150.f); //AVO: extended from 50 to 150
 #if RENDER!=R_R1
 #if defined(USE_VK)
-	CMD2(CCC_SunFar_Inert, "r2_sun_far", &OLES_SUN_LIMIT_27_01_07); //GATE-07: equally inert on every renderer generation, log-only hide - see docs/r5/gate07-inert-controls.md
+	CMD2(CCC_SunFar_Inert, "r2_sun_far", &OLES_SUN_LIMIT_27_01_07); // equally inert on every renderer generation, log-only hide
 #else
 	CMD4(CCC_Float, "r2_sun_far", &OLES_SUN_LIMIT_27_01_07, 51.f, 180.f);
 #endif

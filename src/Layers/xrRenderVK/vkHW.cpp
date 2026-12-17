@@ -54,7 +54,6 @@ VK_HW HWVK;
 //	exists in a -dxdebug run, the one state where the dedicated sink opens.
 extern float r__vk_streaming_budget;
 extern int r__vk_light_occq_precise; // r5.cpp: 0 = occlusion queries begin with flags 0, 1 = PRECISE_BIT
-extern int r__vk_occq_cmd_reset;     // r5.cpp: 0 = occlusion pool reset on the host when supported, 1 = vkCmdResetQueryPool
 
 namespace
 {
@@ -1308,12 +1307,8 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 	xr_vector<const char*> extensions;
 	extensions.assign(r5_device_extensions, r5_device_extensions + std::size(r5_device_extensions));
 	BOOL have_budget = FALSE;
-	//	VK_EXT_extended_dynamic_state3 is probed below (VK-14) but ONLY the
-	//	polygon-mode and colour-write-mask features are enabled, and nothing in
-	//	the tree calls its vkCmdSet*EXT entry points or lists its
-	//	VK_DYNAMIC_STATE_*_EXT values yet: colorwrite_mask and fill_mode stay
-	//	baked into VK_PipelineKey (static in core Vulkan 1.3) until a consumer
-	//	reads has_eds3_polygon_mode / has_eds3_color_write_mask.
+	//	colorwrite_mask and fill_mode stay baked into VK_PipelineKey (static in
+	//	core Vulkan 1.3): VK_EXT_extended_dynamic_state3 is not enabled.
 
 	//	Residency accelerator features (vkHW.h has the full member comment).
 	//	Declared here, outside the enumeration block below: both structs must
@@ -1325,20 +1320,12 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT};
 	BOOL want_memory_priority = FALSE;
 	BOOL want_pageable = FALSE;
-	//	VK-14 optional extension features (enabled structs; the matching
-	//	supported_* query structs live inside the probe block below). Declared
-	//	here so they outlive the block, same reason as the structs above.
-	VkPhysicalDeviceMaintenance5FeaturesKHR m5_feat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR};
-	VkPhysicalDeviceHostImageCopyFeaturesEXT hic_feat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_FEATURES_EXT};
-	VkPhysicalDeviceExtendedDynamicState3FeaturesEXT eds3_feat{
-		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
+	//	Optional extension features (enabled structs; the matching supported_*
+	//	query structs live inside the probe block below). Declared here so they
+	//	outlive the block, same reason as the structs above.
 	VkPhysicalDeviceCustomBorderColorFeaturesEXT cbc_feat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
 	VkPhysicalDeviceVertexAttributeRobustnessFeaturesEXT var_feat{
 		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_ROBUSTNESS_FEATURES_EXT};
-	has_maintenance5 = FALSE;
-	has_host_image_copy = FALSE;
-	has_eds3_polygon_mode = FALSE;
-	has_eds3_color_write_mask = FALSE;
 	has_custom_border_color = FALSE;
 	has_custom_border_color_without_format = FALSE;
 	max_custom_border_color_samplers = 0;
@@ -1434,60 +1421,24 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 			VkLog(ELogCategory::Device, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
 				"VK: VK_EXT_pageable_device_local_memory not available - memory priority alone still usable, portable streamer unaffected");
 
-		//	VK-14 optional extensions. Each is requested only when its extension
-		//	is advertised AND the matching feature reads TRUE in a query whose
+		//	Optional extensions. Each is requested only when its extension is
+		//	advertised AND the matching feature reads TRUE in a query whose
 		//	structs are only chained for advertised extensions (an unknown sType
-		//	in vkGetPhysicalDeviceFeatures2 is undefined). All four depend only
-		//	on Vulkan 1.3 core, which r5_device_suitable already required.
+		//	in vkGetPhysicalDeviceFeatures2 is undefined). Both depend only on
+		//	Vulkan 1.3 core, which r5_device_suitable already required.
 		{
-			VkPhysicalDeviceMaintenance5FeaturesKHR m5_q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR};
-			VkPhysicalDeviceHostImageCopyFeaturesEXT hic_q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_FEATURES_EXT};
-			VkPhysicalDeviceExtendedDynamicState3FeaturesEXT eds3_q{
-				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
 			VkPhysicalDeviceCustomBorderColorFeaturesEXT cbc_q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
-			const bool adv_m5 = advertised(VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
-			const bool adv_hic = advertised(VK_EXT_HOST_IMAGE_COPY_EXTENSION_NAME);
-			const bool adv_eds3 = advertised(VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
 			const bool adv_cbc = advertised(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
 			VkPhysicalDeviceVertexAttributeRobustnessFeaturesEXT var_q{
 				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_ROBUSTNESS_FEATURES_EXT};
 			const bool adv_var = advertised(VK_EXT_VERTEX_ATTRIBUTE_ROBUSTNESS_EXTENSION_NAME);
-			if (adv_m5 || adv_hic || adv_eds3 || adv_cbc || adv_var)
+			if (adv_cbc || adv_var)
 			{
 				VkPhysicalDeviceFeatures2 q2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
 				void** tail = &q2.pNext;
-				if (adv_m5) { *tail = &m5_q; tail = &m5_q.pNext; }
-				if (adv_hic) { *tail = &hic_q; tail = &hic_q.pNext; }
-				if (adv_eds3) { *tail = &eds3_q; tail = &eds3_q.pNext; }
 				if (adv_cbc) { *tail = &cbc_q; tail = &cbc_q.pNext; }
 				if (adv_var) { *tail = &var_q; tail = &var_q.pNext; }
 				vkGetPhysicalDeviceFeatures2(physical_device, &q2);
-			}
-			if (adv_m5 && m5_q.maintenance5)
-			{
-				m5_feat.maintenance5 = VK_TRUE;
-				m5_feat.pNext = f2.pNext;
-				f2.pNext = &m5_feat;
-				extensions.push_back(VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
-				has_maintenance5 = TRUE;
-			}
-			if (adv_hic && hic_q.hostImageCopy)
-			{
-				hic_feat.hostImageCopy = VK_TRUE;
-				hic_feat.pNext = f2.pNext;
-				f2.pNext = &hic_feat;
-				extensions.push_back(VK_EXT_HOST_IMAGE_COPY_EXTENSION_NAME);
-				has_host_image_copy = TRUE;
-			}
-			if (adv_eds3 && (eds3_q.extendedDynamicState3PolygonMode || eds3_q.extendedDynamicState3ColorWriteMask))
-			{
-				eds3_feat.extendedDynamicState3PolygonMode = eds3_q.extendedDynamicState3PolygonMode;
-				eds3_feat.extendedDynamicState3ColorWriteMask = eds3_q.extendedDynamicState3ColorWriteMask;
-				eds3_feat.pNext = f2.pNext;
-				f2.pNext = &eds3_feat;
-				extensions.push_back(VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
-				has_eds3_polygon_mode = eds3_q.extendedDynamicState3PolygonMode ? TRUE : FALSE;
-				has_eds3_color_write_mask = eds3_q.extendedDynamicState3ColorWriteMask ? TRUE : FALSE;
 			}
 			if (adv_cbc && cbc_q.customBorderColors)
 			{
@@ -1585,12 +1536,11 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 		max_custom_border_color_samplers = cbc_props.maxCustomBorderColorSamplers;
 	}
 	VkLog(ELogCategory::Device, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
-		"VK: API instance %u.%u device %u.%u; hostQueryReset %d; maintenance5 %d, host_image_copy %d, "
-		"eds3(polygon_mode %d, color_write_mask %d), custom_border_color %d (without_format %d, max samplers %u)",
+		"VK: API instance %u.%u device %u.%u; hostQueryReset %d; "
+		"custom_border_color %d (without_format %d, max samplers %u)",
 		VK_VERSION_MAJOR(instance_api_version), VK_VERSION_MINOR(instance_api_version),
 		VK_VERSION_MAJOR(device_api_version), VK_VERSION_MINOR(device_api_version),
-		int(has_host_query_reset), int(has_maintenance5), int(has_host_image_copy),
-		int(has_eds3_polygon_mode), int(has_eds3_color_write_mask), int(has_custom_border_color),
+		int(has_host_query_reset), int(has_custom_border_color),
 		int(has_custom_border_color_without_format), max_custom_border_color_samplers);
 
 	//	vkSetDeviceMemoryPriorityEXT is deliberately not loaded: its only caller
@@ -4087,7 +4037,6 @@ u32 VK_HW::HeapPressureSkip()
 	//	NOT a shipping option: leaving it off on a driver that does not page
 	//	trades blur for missing textures, which is strictly worse. It is
 	//	deliberately not persisted and deliberately logged once when armed.
-	extern int r__vk_pressure_skip;
 	if (!r__vk_pressure_skip)
 	{
 		//	Atomic, not a plain static bool: this runs on the
@@ -4490,6 +4439,10 @@ void VK_HW::DestroyAllStaticBuffers()
 
 void VK_HW::DestroyDevice()
 {
+	//	One idle wait up front: everything below is destroyed against an idle
+	//	device.
+	if (VK_NULL_HANDLE != device)
+		vkDeviceWaitIdle(device); // teardown only; never in the frame loop
 	//	The staging ring (and asynchronously submitted upload work) must be
 	//	retired against an idle device before any of its pool/semaphore/VMA
 	//	owners below go away. Unlike VK_FrameLoop::Destroy this DISCARDS the
@@ -4512,8 +4465,6 @@ void VK_HW::DestroyDevice()
 		vkDestroyCommandPool(device, upload_pool, nullptr);
 		upload_pool = VK_NULL_HANDLE;
 	}
-	if (VK_NULL_HANDLE != device)
-		vkDeviceWaitIdle(device); // teardown only; never in the frame loop
 	//	Deferred shader-module destroys: the device is idle, so no pipeline
 	//	build can still be reading them.
 	FlushRetiredShaderModules(TRUE);
@@ -4851,14 +4802,12 @@ void VK_HW::OccqResetSlot(VkCommandBuffer cmd, u32 slot)
 	occq_epoch[slot] = FrameLoopVK.timeline_epoch.load(std::memory_order_acquire);
 	for (u64& w : occq_invalid[slot])
 		w = 0;
-	//	Host reset when enabled: BeginFrame already waited out the slot's previous
-	//	submit and OccqCollectSlot already read its results, so nothing can still
-	//	be using or need these queries (VUID-vkResetQueryPool-firstQuery-02741).
-	//	r__vk_occq_cmd_reset 1 (S2.7a, hypothesis H5: a driver that mishandles the
-	//	host reset) records the GPU command instead, exactly what the no-host-reset
-	//	fallback has always done; the cvar is re-read per slot reset so it toggles
-	//	live. Default 0 keeps the original choice.
-	const bool host_reset = has_host_query_reset && !r__vk_occq_cmd_reset;
+	//	Host reset when supported: BeginFrame already waited out the slot's
+	//	previous submit and OccqCollectSlot already read its results, so nothing
+	//	can still be using or need these queries
+	//	(VUID-vkResetQueryPool-firstQuery-02741). Otherwise the GPU command is
+	//	recorded.
+	const bool host_reset = has_host_query_reset;
 	occq_reset_frame[slot] = Device.dwFrame;
 	occq_reset_cmd[slot] = !host_reset;
 	if (host_reset)

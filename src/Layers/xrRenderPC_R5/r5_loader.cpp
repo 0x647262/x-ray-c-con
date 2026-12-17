@@ -98,7 +98,7 @@
 // PASSES, in priority order, all inside the one r__vk_prewarm_ms budget:
 //   1. Visuals[] against the G-buffer scope and the shadow scope (the base
 //      pass, kept exactly as it was);
-//   2. Visuals[] elements pass 1 had to skip because render_scene_flat routes
+//   2. Visuals[] elements pass 1 had to skip because render_scene_static routes
 //      them elsewhere - forward/strict-B2F (and water when ssfx_water is off),
 //      the ssfx water override, wallmarks, the E[4] emissive element - plus the
 //      MT_LOD billboards. Each is warmed against ITS OWN scope's formats;
@@ -753,7 +753,7 @@ void CRender::PrewarmPipelines()
 			ShaderElement* E = V->shader->E[id]._get();
 			if (!E)
 				continue;
-			//	render_scene_flat's routing, so the G-buffer formats are only
+			//	render_scene_static's routing, so the G-buffer formats are only
 			//	applied to elements that actually draw into the G-buffer.
 			if (E->flags.iPriority / 2 != 0 || E->flags.bStrictB2F || E->flags.bWmark ||
 				(E->flags.isWater && o.ssfx_water))
@@ -781,7 +781,7 @@ void CRender::PrewarmPipelines()
 	}
 
 	//	Pass 2 - what pass 1 skipped, each against its own scope. Same routing
-	//	order render_scene_flat applies to the selected element: water override,
+	//	order render_scene_static applies to the selected element: water override,
 	//	forward (priority half / strict-B2F; ssfx_water-off water lands here),
 	//	then emissive (collects E[4] and keeps drawing normally) and wallmark.
 	//	Elements carrying a 3DSS scope-lens routing draw into the scope's own
@@ -1397,26 +1397,22 @@ void CRender::level_Unload()
 	//	sitting live until the next level's first walk.
 	m_distort.clear();
 
-	//	Same hazard as m_distort above, one level deeper: the LOD-child gate's
-	//	table holds FLOD* borrowed out of Visuals[], indexed by position in it.
-	//	Both halves go, because leaving the level stamp set would let a reload
-	//	that reused the freed IGame_Level address keep a table of dead pointers.
-	m_lod_owner.clear();
-	m_lod_owner_level = nullptr;
-	//	Wave 3A walk/cull state, cleared after the joins at the top: the CSR
-	//	walk tables and m_sector_owner index/point into this level's Visuals[]
-	//	and sectors, the frustum maps and scratch are keyed by its sector
-	//	ids/visual count, and the cascade/light jobs carry visual, element,
-	//	light and sector pointers. walk_tables_ready() is already false here
-	//	(m_lod_owner_level nulled above); this makes sure nothing holds the old
-	//	level's data until render_scene_flat rebuilds the tables.
-	m_sector_owner.clear();
+	//	Same hazard as m_distort above, one level deeper: the walk tables index
+	//	into Visuals[]. Leaving the level stamp set would let a reload that
+	//	reused the freed IGame_Level address keep a table of dead indices.
+	m_walk_level = nullptr;
+	//	Walk/cull state, cleared after the joins at the top: the CSR walk tables
+	//	index into this level's Visuals[] and sectors, the frustum maps and
+	//	scratch are keyed by its sector ids/visual count, and the cascade/light
+	//	jobs carry visual, element, light and sector pointers.
+	//	walk_tables_ready() is already false here (m_walk_level nulled above);
+	//	this makes sure nothing holds the old level's data until
+	//	render_scene_static rebuilds the tables.
 	m_walk_child_begin.clear();
 	m_walk_children.clear();
 	m_walk_sector_root.clear();
 	m_camera_walk_scratch = R5_WalkScratch();
 	m_camera_walk_vis.clear();
-	m_camera_walk_vis_legacy.clear();
 	m_gather_frustums = R5_SectorFrustums();
 	m_gather_scratch = R5_WalkScratch();
 	m_camera_sector_frustums = R5_SectorFrustums();
@@ -1427,12 +1423,9 @@ void CRender::level_Unload()
 	m_lightpf_jobs.clear();
 	m_lightpf_count = 0;
 	m_inline_job = R5LightWalkJob();
-	//	The ancestor-chain map keyed by FLOD* carries the same dead-pointer
-	//	hazard as m_lod_owner above - clear it in lockstep.
-	m_lod_parent_of.clear();
 	//	SunCastableList holds indices, not pointers, so no dangling-pointer
 	//	read is possible here - cleared anyway so nothing between this unload
-	//	and the next level's first render_scene_flat rebuild can read a stale
+	//	and the next level's first render_scene_static rebuild can read a stale
 	//	index count against a Visuals[] that no longer matches it.
 	m_sun_castable.clear();
 	m_sun_castable_excluded = 0;

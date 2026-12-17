@@ -333,14 +333,6 @@ struct VK_DrawStats
 	u32 descriptor_stale_mismatches = 0;
 	u32 descriptor_audit_samples = 0;
 
-	// Whole-block copies the constant write-through avoided (AccessDirect) -
-	// one per direct epoch that took ring memory instead of the shadow, times
-	// the bytes that copy would have moved.
-	// Zero here with grass on screen means the admission rule rejected the
-	// detail `array` block and the ring traffic is unchanged.
-	u32 direct_writethrough = 0;
-	u64 direct_bytes_saved = 0;
-
 	// UI submission, counted in dxUIRender::FlushPrimitive. Separates "the UI
 	// never asked us to draw" from "it asked and the draw was dropped" - the
 	// two look identical from the draw counter alone, and the first is an

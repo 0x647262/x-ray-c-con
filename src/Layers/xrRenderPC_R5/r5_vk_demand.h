@@ -22,7 +22,7 @@ struct ShaderElement;
 // projected pixels and flags, never a path.
 enum class EVkDemandPath : u32
 {
-	Static,        // render_scene_flat's main sorted static walk - walls/floors/level architecture
+	Static,        // render_scene_static's main sorted static walk - walls/floors/level architecture
 	Dynamic,       // add_Dynamic's leaf-draw site for ordinary dynamics/skinned/opaque smap casters
 	Particles,     // add_Dynamic's SAME leaf-draw site, V->Type==MT_PARTICLE_EFFECT (group unwrap lands here)
 	SmapStatic,    // static shadow-caster walks/replays (fresh gather + frozen cache replay)

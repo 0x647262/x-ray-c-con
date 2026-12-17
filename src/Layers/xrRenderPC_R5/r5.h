@@ -95,7 +95,7 @@ bool r5_throttled(u32& next, u32 period_ms);
 // Slots are EXCLUSIVE: a scope charges itself its own span MINUS whatever
 // nested scopes charged inside it, so phase_luminance (nested inside
 // CRenderTarget::phase_bloom) and the walk/admit/sort/draw split (nested
-// inside CRender::render_scene_flat) do not double-count and the printed
+// inside CRender::render_scene_static) do not double-count and the printed
 // TOTAL is a true sum rather than a number with the same milliseconds in it
 // twice. walk/admit are the one exception to "never inside a loop": RenderDebug::Enabled()-
 // gated per-iteration QPC over Visuals[] via a local RAII guard (render_
@@ -106,9 +106,9 @@ enum eR5Phase
 	R5P_hom,        // HOM.MT_RENDER - occluder rasterisation
 	R5P_sky_layer,  // phase_sky_begin + RenderSky/RenderClouds (the fog layer)
 	R5P_scene_begin,// CRenderTarget::phase_scene_begin - the RT clears/binds
-	                // OUTSIDE render_scene_flat proper; the "scene begin"
+	                // OUTSIDE render_scene_static proper; the "scene begin"
 	                // PassCost bracket starts here, not at R5P_flat
-	R5P_flat,       // render_scene_flat MINUS walk/admit/sort/draw: clears + report
+	R5P_flat,       // render_scene_static MINUS walk/admit/sort/draw: clears + report
 	R5P_walk,       //   its walk over Visuals[] UP TO the point admission
 	                //   starts - hierarchy/LOD-child gate, sector-owner and
 	                //   sector-reached lookup, frustum testSAABB, HOM
@@ -120,7 +120,7 @@ enum eR5Phase
 	R5P_sort,       //   the (pipeline key, SPass*, depth) sort over m_flat_draws
 	R5P_draw,       //   the sorted draw loop
 	R5P_fluid,      // r5_fluid_update over visible volumetricfog volumes,
-	                //   between render_scene_flat and render_scene_dynamic
+	                //   between render_scene_static and render_scene_dynamic
 	R5P_dynamic,    // render_scene_dynamic
 	R5P_part_gb,    // render_scene_particles_gbuffer
 	R5P_hud,        // g_hud->Render_Last (the viewmodel into the G-buffer)
@@ -586,17 +586,11 @@ struct R5CascadeWork
 {
 	R5_SectorFrustums frustums;
 	R5_WalkScratch scratch;
-	xr_vector<u32> cand; // visual indices the chosen walk admitted, ascending
-	xr_vector<u32> cand_alt; // verify only: the other walk's set, ascending
+	xr_vector<u32> cand; // visual indices the walk admitted, ascending
 	xr_vector<R5SunDraw> draws;
 	SectorTraverseStats trav;
 	u32 sectors_visited_cb = 0; // TraverseSectors' visitor count
 	u64 cpu_ticks = 0; // worker wall time for this cascade's cull
-	bool verify = false; // run both walks and diff them
-	bool used_hier = false;
-	//	Verify output: first few ids unique to each walk, and the full counts.
-	u32 verify_only_hier = 0, verify_only_legacy = 0;
-	u32 verify_sample_hier[8] = {}, verify_sample_legacy[8] = {};
 	//	Counters (reduced into render_scene_smap's frame totals).
 	struct Counters
 	{
@@ -670,17 +664,14 @@ extern float r_ssaGLOD_start, r_ssaGLOD_end;
 extern int r__vk_light_occq;
 extern int r__vk_light_occq_hysteresis;
 extern int r__vk_light_occq_precise; // A/B: 1 = VK_QUERY_CONTROL_PRECISE_BIT on light occlusion queries (r5.cpp)
-extern int r__vk_occq_cmd_reset;     // A/B: 1 = reset the occlusion query pool with vkCmdResetQueryPool even where host reset exists (r5.cpp)
 //	5B (shadow static multi-draw-indirect), console only, never saved.
 //	r__vk_shadow_mdi: 0 = per-draw replay, 1 (default) = the sun-cascade and
 //	frozen local-light static replays are ordered by (SPass*, SGeometry*) and
-//	submitted one group per pair (CBackend::RenderGroupVK), 2 = 1 plus a
-//	per-draw cross-check of the resolved arguments on every 64th frame.
+//	submitted one group per pair (CBackend::RenderGroupVK).
 //	r__vk_shadow_mdi_indirect: 1 (default) lets a group of two or more draws
 //	use vkCmdDrawIndexedIndirect; 0 forces the direct-loop fallback so the
-//	ring's own contribution can be A/B'd. Read by vkDraw.cpp.
-extern int r__vk_shadow_mdi;
-extern int r__vk_shadow_mdi_indirect;
+//	ring's own contribution can be A/B'd. Read by vkDraw.cpp. Declared in
+//	vkDevTools.h.
 //	A face that is not visible and has had no result for MORE than this many
 //	frames is treated as visible again (review correction 9, the replacement for
 //	the spec's fast-pan reset): its hull was off-screen or culled and never
@@ -2384,7 +2375,7 @@ public:
 		BOOL cam;
 		//	See DistortEntry::robj.
 		IRenderable* robj;
-		//	The ssa add_Dynamic/render_scene_flat already computed for this
+		//	The ssa add_Dynamic/render_scene_static already computed for this
 		//	visual, carried forward so the forward drain's demand touch
 		//	reflects genuine projected size instead of an assumed full-screen
 		//	one. Every push site, static and dynamic alike, MUST set this from
@@ -2451,7 +2442,7 @@ public:
 	//	strict-descending back-to-front respectively.
 	//	No hud/cam flags: every 3DSS lens shader lives on a weapon scope mesh,
 	//	reached almost always through add_Dynamic's own switch (gated on
-	//	m_in_hud there). render_scene_flat's static walk carries the identical
+	//	m_in_hud there). render_scene_static's static walk carries the identical
 	//	switch, ungated on m_in_hud since the static walk has no such concept,
 	//	as a defensive counterpart R4 itself does not implement.
 	//
@@ -2513,10 +2504,6 @@ public:
 	//	CRenderTarget::phase_ssfx_afterupscaling draws them after TAA, without
 	//	jitter, into the scene with the HUD depth. key is EPS (R4 sorts them by it).
 	xr_vector<ScopeLenseEntry> m_after_upscaling;
-	//	Water draws skipped in the forward pass while ps_r_vkwater_skip is
-	//	set. Counted separately from every disposition so the scene report's
-	//	accounting stays closing; reported on the forward line.
-	u32 m_forward_water_skipped = 0;
 	//	Particles whose selected element is a single-output forward shader,
 	//	collected by the G-buffer-section particle pass and drawn by
 	//	render_scene_particles in the forward section. The G-buffer-class
@@ -2582,44 +2569,11 @@ public:
 	};
 	xr_vector<LODEntry> m_lods;
 
-	//	The other half of R4's MT_LOD selection: a child only enters the graph
-	//	when its parent's `ssa > r_ssaLOD_B`. R5's static walk sees LOD
-	//	children as ordinary top-level Visuals[] entries carrying no link back
-	//	to the parent whose ssa is supposed to gate them, so this index
-	//	supplies one - slot `i` holds the FLOD parent that owns Visuals[i], or
-	//	null for everything else. Built once per level (m_lod_owner_level
-	//	tracks g_pGameLevel, a fresh object on every load including a
-	//	same-level reload, which is what keeps a stale FLOD* from surviving
-	//	level_Unload's delete of the previous level's visuals) rather than
-	//	every frame.
-	xr_vector<FLOD*> m_lod_owner;
-	void* m_lod_owner_level = nullptr;
-	//	A nested MT_LOD's OWN link to ITS enclosing LOD, keyed by the nested
-	//	LOD's own FLOD*, built alongside m_lod_owner above exactly when a
-	//	nested LOD is assigned an owner. R4's add_Static recursion only
-	//	reaches a grandchild when EVERY enclosing LOD in the chain
-	//	independently passed its OWN ssa>r_ssaLOD_B test - conjunctive across
-	//	the whole ancestor chain, not just the immediate parent. The
-	//	render-time gate walks owner -> parent_of[owner] -> ... until null,
-	//	testing each link's own ssa, so a grandchild whose immediate owner
-	//	passes but whose outer ancestor does not still loses its full-detail
-	//	draw - the same double-draw ghosting m_lod_owner prevents, one level
-	//	deeper. Empty for the common non-nested case: one map lookup, miss,
-	//	chain ends at length 1.
-	xr_unordered_map<FLOD*, FLOD*> m_lod_parent_of;
-
-	//	Per-Visuals[]-index OWNING sector, built once per level in the SAME
-	//	rebuild block as m_lod_owner above, sharing its g_pGameLevel and
-	//	size-mismatch invalidation and its index_of map - a second stamp
-	//	nothing writes would only misdescribe the two tables as independently
-	//	invalidated.
-	//	Purely structural: "which sector's root subtree reaches this
-	//	Visuals[] entry". The recursive walk over each CSector_R5::root that
-	//	fills it mirrors shared add_Static/add_leaf_Static's
-	//	MT_HIERRARHY/MT_LOD switch structurally, with the frustum/HOM test
-	//	left out - that test runs per frame, per leaf, against
-	//	m_camera_sector_frustums below, inside render_scene_flat's walk.
-	xr_vector<CSector_R5*> m_sector_owner;
+	//	The IGame_Level the walk tables below were built for (g_pGameLevel is
+	//	a fresh object on every load, including a same-level reload, which is
+	//	what keeps a table of freed visuals from surviving level_Unload).
+	//	Nulled by level_Unload.
+	void* m_walk_level = nullptr;
 
 	//	Precomputed subset of Visuals[] indices that pass render_scene_smap's
 	//	sun-cascade static gate (!V || MT_HIERRARHY==V->Type ||
@@ -2627,9 +2581,9 @@ public:
 	//	is a property of the VISUAL, not of the frame or the cascade, so
 	//	retesting it once per static per cascade every frame is pure waste for
 	//	an answer that cannot change without a level reload.
-	//	Built ONCE per level in the SAME rebuild block as m_lod_owner and
-	//	m_sector_owner above (identical g_pGameLevel/size-mismatch gate), so
-	//	it can never go stale independently of those two: Visuals[] has
+	//	Built ONCE per level in the SAME rebuild block as the walk tables
+	//	below (identical g_pGameLevel/size-mismatch gate), so
+	//	it can never go stale independently of them: Visuals[] has
 	//	exactly three mutation sites - LoadVisuals' push_back and
 	//	level_Unload's two clears - and every one of them already invalidates
 	//	this same gate. The sun loop iterates THIS list instead of raw
@@ -2640,8 +2594,8 @@ public:
 	xr_vector<u32> m_sun_castable;
 	u32 m_sun_castable_excluded = 0;
 
-	//	3A-3 hierarchical static walk tables, rebuilt in the SAME per-level
-	//	block as m_lod_owner/m_sector_owner/m_sun_castable (identical
+	//	Hierarchical static walk tables, rebuilt in the SAME per-level
+	//	block as m_sun_castable (identical
 	//	g_pGameLevel/size gate) and read-only for the rest of the level, so
 	//	concurrent shadow-cull workers share them without synchronisation.
 	//	CSR child lists indexed by Visuals[] index: visual `vi`'s children (as
@@ -2651,10 +2605,10 @@ public:
 	//	for MT_HIERRARHY/MT_LOD, the same switch R4's add_Static has.
 	//	m_walk_sector_root[sector id] is the Visuals[] index of that sector's
 	//	root visual, or R5_NO_VISUAL. Sized Visuals.size()+1 / m_sectors.size()
-	//	when valid and stamped with the live IGame_Level (m_lod_owner_level,
+	//	when valid and stamped with the live IGame_Level (m_walk_level,
 	//	nulled by level_Unload, so a same-size reload cannot reuse them); any
-	//	other state means "not built yet" and the walks fall back to the legacy
-	//	flat path. Defined in r5.cpp (needs g_pGameLevel).
+	//	other state means "not built yet". Defined in r5.cpp (needs
+	//	g_pGameLevel).
 	xr_vector<u32> m_walk_child_begin;
 	xr_vector<u32> m_walk_children;
 	xr_vector<u32> m_walk_sector_root;
@@ -2663,13 +2617,12 @@ public:
 	//	scratch (gather_sector_casters called without a worker context).
 	R5_WalkScratch m_camera_walk_scratch;
 	xr_vector<u32> m_camera_walk_vis;
-	xr_vector<u32> m_camera_walk_vis_legacy;
 	R5_SectorFrustums m_gather_frustums;
 	R5_WalkScratch m_gather_scratch;
 
 	//	This frame's reached-sector -> accumulated-clipped-portal-frustum-list
 	//	map, R4's dsgraph-manager m_sector_frustums made explicit rather than
-	//	reintroducing that class. Filled ONCE per frame by render_scene_flat's
+	//	reintroducing that class. Filled ONCE per frame by render_scene_static's
 	//	TraverseSectors call, with R4's main-camera-walk option bits, the same
 	//	way R4's single camera traverse feeds BOTH its static and dynamic
 	//	captures - render_scene_dynamic/particles read this same map instead
@@ -2722,7 +2675,7 @@ public:
 	//	This frame's collected fading-portal list - R4's dsgraph-manager
 	//	f_portals (a critical-section-guarded member) made an explicit CRender
 	//	member instead. No lock is needed here because the fill is
-	//	single-threaded: render_scene_flat's one TraverseSectors call passes
+	//	single-threaded: render_scene_static's one TraverseSectors call passes
 	//	&m_faded_portals as out_faded and fills it synchronously, unlike R4's
 	//	set_object entry points, which can call fade_portal from several
 	//	threads. Drained and cleared every frame by fade_portals_render(), so
@@ -2738,7 +2691,7 @@ public:
 	ref_shader m_fade_shader;
 	ref_geom m_fade_geom;
 
-	//	Base-pass draw list. render_scene_flat's walk collects into this instead
+	//	Base-pass draw list. render_scene_static's walk collects into this instead
 	//	of drawing at visit time, then sorts it and draws the sorted runs - see
 	//	the draw phase at the end of that function for why that is R4's own
 	//	design and why it is legal here.
@@ -2746,7 +2699,7 @@ public:
 	//	Member, not a local: cleared per frame so the capacity survives, which
 	//	is the whole point - a per-frame xr_vector of ~10k entries on the hot
 	//	path would trade the state saving straight back for allocator time.
-	//	Drained inside render_scene_flat, so no pointer here outlives the frame
+	//	Drained inside render_scene_static, so no pointer here outlives the frame
 	//	that filled it.
 	struct FlatDraw
 	{
@@ -3044,7 +2997,7 @@ public:
 	void build_sun_xform(u32 cascade);
 	void render_scene_smap();
 	//	3A-4 sun-cascade cull fan-out. sun_cull_begin (render thread, called
-	//	from render_scene_flat once the per-level tables are current) runs
+	//	from render_scene_static once the per-level tables are current) runs
 	//	build_sun_xform for ALL cascades serially (hazard 7: it chains
 	//	m_sun_rays/m_smap_center_prev between cascades) and, when
 	//	r__vk_mt_smap_cull is on, spawns one pure-CPU cull task per cascade on
@@ -3056,7 +3009,6 @@ public:
 	void sun_prepare_xforms();
 	void sun_cull_begin();
 	void sun_cull_join();
-	bool m_walk_verify_frame = false; // r__vk_walk_verify armed for this frame (set by render_scene_flat)
 	void sun_cascade_collect(u32 cascade, R5CascadeWork& W) const;
 	R5CascadeWork m_sun_work[R5_SMAP_CASCADES];
 	xr_task_group m_smap_tasks;
@@ -3498,8 +3450,8 @@ public:
 	virtual void Calculate();
 	virtual void Render();
 	// the level walk behind Render(); see the note on the definition
-	void render_scene_flat();
-	//	Drains m_faded_portals (filled by render_scene_flat's TraverseSectors
+	void render_scene_static();
+	//	Drains m_faded_portals (filled by render_scene_static's TraverseSectors
 	//	call) into one back-to-front triangle-fan draw, R4's fade_render
 	//	ported - see the definition in r5_sectors.cpp. Called from
 	//	render_scene_forward() at R4's exact slot: after the priority-1

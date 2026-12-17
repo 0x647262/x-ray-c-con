@@ -12,7 +12,7 @@
 //     applies unconditionally to every instance has a counterpart here:
 //     GMBase itself is never populated on R5 (no DSGraphManager walk), so
 //     the port reads the camera's own TraverseSectors result,
-//     m_camera_sector_frustums - the same reject r5.cpp's render_scene_flat
+//     m_camera_sector_frustums - the same reject r5.cpp's render_scene_static
 //     admission test applies to statics - seeded at pLastSector exactly as
 //     GMBase.traverse is on dx10. See the instance loop below
 //     (hw_Render_dump) for the actual check. The PHASE_SMAP-scoped
@@ -475,7 +475,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 	//	function for the length of one hw_Render_dump call - pOutdoorSector/
 	//	pLastSector only change in LoadSectors/UnloadSectors (level load) and
 	//	once per frame in CRender::Calculate; m_camera_sector_frustums is
-	//	only cleared+refilled by render_scene_flat (R5P_flat, a sibling
+	//	only cleared+refilled by render_scene_static (R5P_flat, a sibling
 	//	top-level phase never called from here); light_sector_visible is a
 	//	caller-set member, written only by r5.cpp immediately around its own
 	//	hw_Render(...) call sites (saved/restored there), never inside this
@@ -728,14 +728,14 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 						//	populated on R5 (no DSGraphManager walk), so
 						//	this reads the camera's own TraverseSectors
 						//	result instead - m_camera_sector_frustums,
-						//	filled ONCE a frame by render_scene_flat seeded
+						//	filled ONCE a frame by render_scene_static seeded
 						//	at pLastSector, the exact camera walk
 						//	GMBase.traverse(pLastSector, ...) feeds on dx10
 						//	- with pLastSector standing in for i_start (it
 						//	IS the seed) and map membership standing in for
 						//	m_sector_frustums, matching the established R5
 						//	answer to this same question for statics
-						//	(render_scene_flat's admission test) and for
+						//	(render_scene_static's admission test) and for
 						//	dynamics/particles. Those sites skip the
 						//	`sector == i_start` fast path because they never
 						//	test the seed sector against itself; this one
@@ -839,16 +839,10 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 
 							//	Re-arm the constant block after the flush. On D3D
 							//	this genuinely remapped a buffer the draw had
-							//	consumed; under VK it does the same thing again -
-							//	VK_ConstantBufferShadow::AccessDirect hands this
-							//	block RING memory, and the batch just flushed
-							//	recorded a draw naming that slice, so this call is
-							//	what takes the next one. Before the write-through
-							//	it was still load-bearing for a weaker reason (the
-							//	dirty flag Access() sets, without which every batch
-							//	after the first drew with the first batch's
-							//	transforms). Either way it must not be hoisted out
-							//	of the loop.
+							//	consumed; under VK it sets the dirty flag Access()
+							//	raises, without which every batch after the first
+							//	drew with the first batch's transforms. It must
+							//	not be hoisted out of the loop.
 							{
 								void* pVData;
 								RCache.get_ConstantDirect(C_array, hw_BatchSize * sizeof(Fvector4) * 4, &pVData, 0, 0);
