@@ -206,13 +206,19 @@ struct hdr10_quad
 
 // One draw of R4's sequence: bind `dst` alone, the element, the per-draw parameters, the quad.
 // `cname` is the pass family's `*_sparams` uniform, null where the pass has none (the upsamples).
-void draw_pass(const hdr10_quad& q, u32 pass, u32 element, CRT* dst, LPCSTR cname, float x, float y, float z)
+// Every pass writes opaque alpha 1 for every pixel: blend and depth off, no discard in the pixel
+// bodies, and the quad spans the whole clip space of `dst` (screen_res maps it, the scope extent
+// is the viewport, R5StagedTargets took the scissor and the viewport override off). No pass
+// reads `dst`, and nothing reads the old contents afterwards, so the scope opens without
+// loading them.
+void draw_pass(const hdr10_quad& q, u32 pass, u32 element, const ref_rt& dst, LPCSTR cname, float x, float y, float z)
 {
 	RCache.set_RT(dst->pRT, 0);
 	RCache.set_RT(nullptr, 1);
 	RCache.set_RT(nullptr, 2);
 	RCache.set_RT(nullptr, 3);
 	RCache.set_ZB(nullptr);
+	r5_open_overwrite(dst, g_defs[pass].ps);
 	RCache.set_Element(g_hdr10.shader[pass]->E[element]);
 	RCache.set_CullMode(CULL_NONE);
 	RCache.set_c("screen_res", q.w, q.h, 1.f / q.w, 1.f / q.h);
@@ -291,13 +297,13 @@ void run_phase(CRenderTarget& t, hdr10_family f)
 	u32 dst = 1;
 
 	// downsample: the screen image into half-res
-	draw_pass(q, p_down, 0, g_hdr10.half[dst]._get(), sparams, src_dx, src_dy, 0.f);
+	draw_pass(q, p_down, 0, g_hdr10.half[dst], sparams, src_dx, src_dy, 0.f);
 
 	// feature generation (flare only), reading what the downsample wrote
 	if (!bloom)
 	{
 		std::swap(src, dst);
-		draw_pass(q, P_FLARE_FGEN, src, g_hdr10.half[dst]._get(), sparams, src_dx, src_dy, 0.f);
+		draw_pass(q, P_FLARE_FGEN, src, g_hdr10.half[dst], sparams, src_dx, src_dy, 0.f);
 	}
 
 	// blur: ping-pong between the pair, horizontal then vertical per pass at a growing step
@@ -307,11 +313,11 @@ void run_phase(CRenderTarget& t, hdr10_family f)
 		{
 			std::swap(src, dst);
 			const float k = blur_scale * float(pass + 1);
-			draw_pass(q, p_blur, src, g_hdr10.half[dst]._get(), sparams, k / half_w, k / half_h, float(dir % 2));
+			draw_pass(q, p_blur, src, g_hdr10.half[dst], sparams, k / half_w, k / half_h, float(dir % 2));
 		}
 
 	// upsample: blend with the screen copy and write the result back into rt_pp
-	draw_pass(q, p_up, dst, t.rt_pp._get(), nullptr, 0.f, 0.f, 0.f);
+	draw_pass(q, p_up, dst, t.rt_pp, nullptr, 0.f, 0.f, 0.f);
 }
 } // namespace
 
