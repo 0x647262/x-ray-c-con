@@ -821,7 +821,7 @@ void r5_fluid_sim_shutdown()
 	// fluid_volume_destroy calls so a device shutdown mid-level does not
 	// leak s_sim's 3D volumes and a fresh device always starts with an
 	// empty s_sim, with no double-destroy versus a prior level unload.
-	//	DR-4: r5_fluid_sim_shutdown() runs from CRenderTarget::Destroy() on
+	//	r5_fluid_sim_shutdown() runs from CRenderTarget::Destroy() on
 	//	both a bare device reset (vid_restart) and a full level/device
 	//	teardown, and Destroy() itself cannot tell the two apart - "reset"
 	//	is the only caller-local tag available here, distinct from the

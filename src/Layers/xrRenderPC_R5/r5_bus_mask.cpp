@@ -38,7 +38,7 @@
 #include "../../xrEngine/IRenderable.h"
 #include "../../xrEngine/shader_bus.h"
 
-// Declared by vkDraw.h (S2.5a): the blend factor the next draws use, and back to zero.
+// Declared by vkDraw.h: the blend factor the next draws use, and back to zero.
 void r5_set_blend_constants(const float rgba[4]);
 void r5_blend_constants_reset();
 void vk_sync_sampler_generation();

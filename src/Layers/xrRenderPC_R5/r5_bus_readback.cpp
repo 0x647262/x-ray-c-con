@@ -576,7 +576,7 @@ void r5_bus_readback_capture(u32 source, CRT* rt)
 	if (lanes.empty())
 		return;
 	// Same latch BeginFrame used to pick the frame's target (suppress_present in
-	// r5_stubs.cpp): a suppressed frame's colour image is the scope view, and its
+	// r5_device_render.cpp): a suppressed frame's colour image is the scope view, and its
 	// layout is not the presented swapchain's.
 	if (FrameLoopVK.m_offscreen_active || Device.m_SecondViewport.IsSVPFrame() || Device.m_SecondViewport.isCamReady)
 		return;

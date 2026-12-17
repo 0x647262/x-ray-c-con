@@ -19,7 +19,7 @@
 // (`$user$albedo`, `$user$accum`, `$user$heat`, `$user$generic0`, `$user$pp`); `s_image` is the
 // copy of the scene before the pass and is fine.
 //
-// Compute passes (`cs`, registered once ShaderBus::enable_gpu_lanes is on, see r5_stubs.cpp):
+// Compute passes (`cs`, registered once ShaderBus::enable_gpu_lanes is on, see r5_device_render.cpp):
 // the shader declares each output as `RWTexture2D<T> bus_<id>` (a target of the owner, written at
 // level 0, any mip chain rebuilt after each run) or, as its only output, a buffer lane of the
 // owner as `RWBuffer<float4>` (float lane), `RWBuffer<uint4>` or `RWBuffer<uint>` (uint lane, the
@@ -38,7 +38,7 @@
 // do not fit the contract above, a buffer lane the device cannot write as a storage texel buffer
 // with atomics (r5_bus_buffers_gpu_supported), a pass that reads its own output.
 //
-// Stages, and where R5 runs them (r5.cpp):
+// Stages, and where R5 runs them (r5_scene.cpp):
 //  frame     after Target->phase_frame_begin, before the frame's first draw
 //  gbuffer   after the rain, before the SSFX SSS passes
 //  lighting  after the volumetric blur, before the SSAO/AO/IL passes and the combine

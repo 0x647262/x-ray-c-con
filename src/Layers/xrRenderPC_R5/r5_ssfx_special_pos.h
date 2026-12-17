@@ -23,7 +23,7 @@
 // so it records no GPU work: the first clear is prime().
 //
 // ---------------------------------------------------------------------------------------------
-// For the wiring agent: the pre-HUD Position snapshot (CRenderTarget::gbuffer_prehud_snapshot)
+// Wiring: the pre-HUD Position snapshot (CRenderTarget::gbuffer_prehud_snapshot)
 // ---------------------------------------------------------------------------------------------
 // pos_special's `.y` (Pdepth_noHUD) is read from `s_position2.z`, and `s_position2` is
 // `$user$accum`. R4 fills rt_Accumulator with a copy of rt_Position BEFORE the HUD weapon is drawn
@@ -39,9 +39,8 @@
 // phase_scene_begin), so nothing of the lighting is lost, and the draw below MUST run before that
 // clear (it does: R5P_wmarks .. R5P_rain, before the SSS passes and the light loop).
 //
-// R5 position: the existing scope3dss_tempzb_update() call site (r5.cpp, after
-// render_scene_particles_gbuffer / phase_occq, before the R5P_hud block). Known deviation from R4:
-// R5 draws details after the HUD, so the snapshot lacks grass (R4's lacks LODs only).
+// R5 position: CRender::Render (r5_scene.cpp), after render_scene_particles_gbuffer / phase_occq and
+// Details->Render(), before the R5P_hud block.
 //
 // Implementation contract:
 //  1. Do it only when RImplementation.o.ssfx_core && r5_ssfx_special_pos_active() (otherwise it is a

@@ -125,7 +125,7 @@ void r5_fluid_unload();
 
 // The loaded volume set (empty when the gate is off, the level ships no
 // level.fog_vol, or nothing loaded yet). Defined in r5_fluid.cpp; the
-// per-frame caller in r5.cpp iterates it index-aligned with
+// per-frame caller in r5_scene.cpp iterates it index-aligned with
 // r5_fluid_update below.
 const xr_vector<R5FluidVolume>& r5_fluid_volumes();
 
@@ -144,7 +144,7 @@ const xr_vector<R5FluidVolume>& r5_fluid_volumes();
 // The R5-native match is a per-volume test: world-space bounding sphere vs
 // RImplementation.ViewBase, AND volume.sector_id reachable from
 // RImplementation.pLastSector via TraverseSectors. It is shared so the sim
-// loop (r5.cpp, CRender::Render - ahead of the draw call in frame order)
+// loop (r5_scene.cpp, CRender::Render - ahead of the draw call in frame order)
 // gates identically to the draw call itself. Cached per Device.dwFrame: the
 // first caller each frame (always the sim loop, since it runs first) pays
 // the TraverseSectors walk once; every later call - the draw loop, plus any
@@ -152,7 +152,7 @@ const xr_vector<R5FluidVolume>& r5_fluid_volumes();
 // visible/culled counts for the RenderDebug::Enabled() fluid summary.
 bool r5_fluid_visible(u32 index);
 
-// The per-frame simulation entry point. The caller (CRender::Render, r5.cpp)
+// The per-frame simulation entry point. The caller (CRender::Render, r5_scene.cpp)
 // iterates r5_fluid_volumes() and passes each volume plus its position in
 // that vector - r5_fluid_sim.cpp keeps its own index-aligned GPU-state
 // vector the same way r5.h's v_static/v_static_feed split does for static
@@ -197,7 +197,7 @@ void r5_fluid_update(const R5FluidVolume& volume, u32 index);
 // the same way r5_fluid_unload() itself is split from a process-lifetime
 // teardown: this runs every level unload, that one runs once at renderer
 // device-target teardown.
-//	DR-4: `caller` names why THIS call happened ("level unload" vs
+//	`caller` names why THIS call happened ("level unload" vs
 //	"reset") for the sim-unload telemetry record below - CRenderTarget::
 //	Destroy() cannot distinguish its own two reasons, so each of this
 //	function's two call sites passes its own caller-local literal instead.
@@ -225,12 +225,12 @@ BOOL r5_fluid_sim_view(u32 index, ref_texture& out_color, Fmatrix& out_world_to_
 // dx103DFluidRenderer (Draw/ComputeRayData/ComputeEdgeTexture/
 // CalculateLighting/PrepareCBuffer) with the pass/state table from the same
 // layer's fluid raydata and raycast blenders. Iterates r5_fluid_volumes()
-// (index-aligned with r5_fluid_sim_view above, the same way r5.cpp's own
+// (index-aligned with r5_fluid_sim_view above, the same way r5_scene.cpp's own
 // r5_fluid_update loop is); gated on RImplementation.o.volumetricfog, a
 // non-empty volume list, and - per volume - r5_fluid_sim_view returning
 // ready, ViewBase frustum containment, and the volume's sector_id being
 // reachable from the camera's current sector this frame. Call site:
-// r5_rendertarget.cpp's CRenderTarget::phase_volumetric_spot(), the
+// r5_rendertarget_accum.cpp's CRenderTarget::phase_volumetric_spot(), the
 // forward/blended stage after opaque that matches R4's own
 // dx103DFluidVolume::Render() timing - called unconditionally, ahead of
 // that function's own m_vol_spot_ready gate, so a volumetric-spot-disabled
@@ -241,7 +241,7 @@ void r5_fluid_draw();
 // objects (shader modules/states/geometry/render targets/jitter texture).
 // Called from r5_fluid_sim_shutdown() above rather than from its own
 // CRenderTarget::Destroy() site: this file pair reaches
-// r5_rendertarget.cpp only through the phase_volumetric_spot draw call.
+// r5_rendertarget_accum.cpp only through the phase_volumetric_spot draw call.
 void r5_fluid_draw_shutdown();
 
 // One compile path every mounted shader this file pair draws with, defined in
