@@ -1,0 +1,11 @@
+--- a/gamedata/scripts/ui_options.script
++++ b/gamedata/scripts/ui_options.script
+@@ -778,6 +778,8 @@
+ function for_renderer(...)
+ 	local rend = {...}
+ 	local curr_rend = get_console_cmd(0, "renderer")
++	-- R5 (Vulkan) reports "renderer_r5" and is R4-class: treat it exactly like "renderer_r4"
++	if curr_rend == "renderer_r5" then curr_rend = "renderer_r4" end
+ 	local result = false
+ 	for i=1,#rend do
+ 		result = result or curr_rend == rend[i]

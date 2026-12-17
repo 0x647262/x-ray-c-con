@@ -101,35 +101,45 @@ void xrDebug::RemoveCrashHandler(crashhandler* _handler)
 
 void xrDebug::invoke_crashhandlers()
 {
-	InterlockedIncrement(&handler_depth);
+	// Per-thread chain state: two threads crashing at once must not see or
+	// clear each other's latches (the slot exclusion across threads is
+	// handler_busy). t_ran marks the slots this thread's chain already ran, so
+	// a re-entered (nested) chain that returns cannot make the outer loop run
+	// a slot twice; it is re-armed when the outermost call on the thread
+	// returns, so a later fatal path (an assert the user continued past) runs
+	// the handlers again. The __finally also covers an SEH unwind out of a
+	// handler, which would otherwise leave the depth raised for good.
+	static __declspec(thread) u32 t_depth = 0;
+	static __declspec(thread) bool t_ran[kMaxCrashHandlers];
 
-	for (u32 i = 0; i < kMaxCrashHandlers; ++i)
-	{
-		crashhandler* h = handlers[i];
-		if (h == nullptr)
-			continue;
-
-		// Already started in this chain (an outer frame of a re-entered chain
-		// reaching a slot the nested chain ran): never run a slot twice.
-		if (InterlockedCompareExchange(&handler_ran[i], 1, 0) != 0)
-			continue;
-
-		// If a handler itself faults, the unhandled-exception filter re-enters
-		// here with its busy flag still set: skip it (no infinite recursion)
-		// and still run the remaining slots.
-		if (InterlockedCompareExchange(&handler_busy[i], 1, 0) != 0)
-			continue;
-
-		h();
-		InterlockedExchange(&handler_busy[i], 0);
-	}
-
-	// Outermost call done: re-arm the latches so a later, separate fatal
-	// path (e.g. an assert the user chose to continue past) runs them again.
-	if (InterlockedDecrement(&handler_depth) == 0)
+	++t_depth;
+	__try
 	{
 		for (u32 i = 0; i < kMaxCrashHandlers; ++i)
-			InterlockedExchange(&handler_ran[i], 0);
+		{
+			crashhandler* h = handlers[i];
+			if (h == nullptr || t_ran[i])
+				continue;
+			t_ran[i] = true;
+
+			// If a handler itself faults, the unhandled-exception filter re-enters
+			// here with its busy flag still set: skip it (no infinite recursion)
+			// and still run the remaining slots. The flag is deliberately not
+			// reset on an unwind: a handler that faulted stays skipped.
+			if (InterlockedCompareExchange(&handler_busy[i], 1, 0) != 0)
+				continue;
+
+			h();
+			InterlockedExchange(&handler_busy[i], 0);
+		}
+	}
+	__finally
+	{
+		if (--t_depth == 0)
+		{
+			for (u32 i = 0; i < kMaxCrashHandlers; ++i)
+				t_ran[i] = false;
+		}
 	}
 }
 

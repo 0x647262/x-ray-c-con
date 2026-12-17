@@ -1102,6 +1102,18 @@ BOOL VK_HW::SelectPhysicalDevice()
 	vkGetPhysicalDeviceProperties(physical_device, &physical_device_props);
 	device_api_version = _min(instance_api_version, physical_device_props.apiVersion);
 
+	//	The driver's own name/info strings and the raw packed driverVersion:
+	//	VK_VERSION_* decoding is only right for vendors that follow the Vulkan
+	//	packing (NVIDIA and Intel pack it their own way), so the hex value is
+	//	logged undecoded next to what the driver says about itself. Device API
+	//	1.3 was required by r5_device_suitable, so the 1.2 properties exist.
+	//	Queried first: the device-context record below prints driver_desc.
+	VkPhysicalDeviceVulkan12Properties p12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
+	VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+	p2.pNext = &p12;
+	vkGetPhysicalDeviceProperties2(physical_device, &p2);
+	xr_sprintf(driver_desc, sizeof(driver_desc), "%s %s (raw 0x%08X)", p12.driverName, p12.driverInfo,
+	    physical_device_props.driverVersion);
 	// Capture-loss guard (see vkHW.h's gate contract). -dxdebug is the sole
 	// producer and sink gate: open the timestamped Vulkan log once, after
 	// physical_device_props is available for the context record and before the
@@ -1120,17 +1132,6 @@ BOOL VK_HW::SelectPhysicalDevice()
 			VkLogWriteDeviceContext();
 		}
 	}
-	//	The driver's own name/info strings and the raw packed driverVersion:
-	//	VK_VERSION_* decoding is only right for vendors that follow the Vulkan
-	//	packing (NVIDIA and Intel pack it their own way), so the hex value is
-	//	logged undecoded next to what the driver says about itself. Device API
-	//	1.3 was required by r5_device_suitable, so the 1.2 properties exist.
-	VkPhysicalDeviceVulkan12Properties p12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
-	VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-	p2.pNext = &p12;
-	vkGetPhysicalDeviceProperties2(physical_device, &p2);
-	xr_sprintf(driver_desc, sizeof(driver_desc), "%s %s (raw 0x%08X)", p12.driverName, p12.driverInfo,
-	    physical_device_props.driverVersion);
 	VkLog(ELogCategory::Device, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
 	    "VK: GPU [vendor:%04X] %s, driver \"%s\" \"%s\" (driverID %d, raw version 0x%08X), device API %u.%u.%u",
 	    physical_device_props.vendorID, physical_device_props.deviceName,

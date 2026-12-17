@@ -71,6 +71,7 @@ public:
 	void SetParams(int iPriority, bool bStrictB2F);
 	void SetMapping();
 
+#if defined(USE_VK)
 	// Applies the SetMapping registry to a constant table this compiler never
 	// recorded - one reflected straight out of a shader module rather than
 	// built by a blender pass. Entries, blocks, ordering and refcounts are
@@ -78,6 +79,7 @@ public:
 	// knows is written, so re-applying it is idempotent and a later explicit
 	// per-pass set_c still overrides the binder.
 	static void ApplyStandardMapping(R_constant_table& t);
+#endif
 
 	// R1-compiler
 	void PassBegin();

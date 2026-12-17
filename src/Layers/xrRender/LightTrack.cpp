@@ -31,7 +31,7 @@ CROS_impl::~CROS_impl()
 void CROS_impl::copy_lighting_from(const IRender_ObjectSpecific* src)
 {
 	const CROS_impl* from = smart_cast<CROS_impl*>(const_cast<IRender_ObjectSpecific*>(src));
-	if (!from) return;
+	if (!from || from == this) return;
 
 	dwFrameSmooth = from->dwFrameSmooth;
 	hemi_value = from->hemi_value;

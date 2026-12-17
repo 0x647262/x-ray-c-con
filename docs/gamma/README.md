@@ -33,7 +33,8 @@ volumetric_lights, soft_water, soft_particles, dof_enable, mblur_enable, mblur,
 dynamic_wet_surfaces, volumetric_smoke.
 
 ## Install
-Create a new MO2 mod ordered AFTER `G.A.M.M.A. UI`, with this file at
-`gamedata/scripts/ui_options.script`. Remove the mod to revert. If GAMMA updates `ui_options.script`,
-re-apply the one-line remap to the new copy rather than reusing this full file.
+The full script is GAMMA's and is not vendored here; `ui_options.script.patch` is the whole change (2 added
+lines in `for_renderer`, CRLF context). Copy the winner's `gamedata/scripts/ui_options.script` into a new MO2
+mod ordered AFTER `G.A.M.M.A. UI`, run `patch -p1 < ui_options.script.patch` in that mod's folder (or add
+the 2 lines by hand), and remove the mod to revert. Re-apply to the new copy after a GAMMA update.
 R5 backend support for each un-hidden command (tessellation, MSAA) is a renderer question, not covered here.

@@ -766,7 +766,7 @@ namespace
 				if (!isxdigit((unsigned char)*c))
 					return false;
 		}
-		else if (idLen > 5 && strncmp(p, "build", 5) == 0)
+		else if (idLen > 5 && _strnicmp(p, "build", 5) == 0)
 		{
 			for (const char* c = p + 5; c < idEnd; ++c)
 				if (!IsAsciiDigit(*c))
@@ -778,18 +778,20 @@ namespace
 		p = idEnd + 1;
 		const size_t producerLen = strlen(producer);
 		if ((size_t)(end - p) < producerLen + 1 ||
-			strncmp(p, producer, producerLen) != 0 || p[producerLen] != '-')
+			_strnicmp(p, producer, producerLen) != 0 || p[producerLen] != '-')
 			return false;
 		p += producerLen + 1;
 
-		// "20260818T184203.417Z"
+		// "20260818T184203.417Z". The file system layer lower-cases every path it
+		// opens, so the files on disk read "20260818t184203.417z": compare the
+		// letters case-insensitively.
 		static const char kStamp[] = "dddddddd" "T" "dddddd" "." "ddd" "Z";
 		const size_t stampLen = sizeof(kStamp) - 1;
 		if ((size_t)(end - p) < stampLen)
 			return false;
 		for (size_t i = 0; i < stampLen; ++i)
 		{
-			if (kStamp[i] == 'd' ? !IsAsciiDigit(p[i]) : p[i] != kStamp[i])
+			if (kStamp[i] == 'd' ? !IsAsciiDigit(p[i]) : tolower((unsigned char)p[i]) != tolower((unsigned char)kStamp[i]))
 				return false;
 		}
 		p += stampLen;
@@ -798,7 +800,7 @@ namespace
 			return true;
 
 		// optional "-pid<N>" or "-pid<N>-<N>"
-		if (end - p < 5 || strncmp(p, "-pid", 4) != 0 || !IsAsciiDigit(p[4]))
+		if (end - p < 5 || _strnicmp(p, "-pid", 4) != 0 || !IsAsciiDigit(p[4]))
 			return false;
 		p += 4;
 		while (p < end && IsAsciiDigit(*p))
@@ -851,12 +853,15 @@ namespace
 		if (entries.size() <= kRendererLogRetention)
 			return;
 
-		// Newest first; name (which embeds the launch UTC) breaks ties.
+		// Newest first; the launch UTC embedded in the name (everything after the
+		// identity token, which is a hash and says nothing about age) breaks ties.
 		std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b)
 		{
 			if (a.writeTime != b.writeTime)
 				return a.writeTime > b.writeTime;
-			return a.name > b.name;
+			const size_t ai = a.name.find('-');
+			const size_t bi = b.name.find('-');
+			return _stricmp(a.name.c_str() + (ai == xr_string::npos ? 0 : ai), b.name.c_str() + (bi == xr_string::npos ? 0 : bi)) > 0;
 		});
 
 		for (size_t i = kRendererLogRetention; i < entries.size(); ++i)

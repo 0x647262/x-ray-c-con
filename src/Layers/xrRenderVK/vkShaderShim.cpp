@@ -1294,7 +1294,7 @@ bool CShaderShimVK::IsDepthOnlyCasterPs(LPCSTR shaderName)
 // the define alone selects the branch, and it is part of every cache key.
 // ---------------------------------------------------------------------------
 #if defined(R5_STANDALONE_VALIDATOR)
-static const int r__vk_skin_bone_ubo = 0;
+static const int r__vk_skin_bone_ubo = 1; // matches the R5_SKIN_BONE_UBO=1 the validator presets define
 #else
 extern int r__vk_skin_bone_ubo;
 #endif

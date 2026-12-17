@@ -274,7 +274,10 @@ std::vector<Variant> VariantsFor(const std::string& key, const std::string& sour
     // is a console flag, but r5_build_shader_defines emits exactly this when it
     // is on: USE_HBAO, SSAO_OPT_DATA, and texture2D=Texture2D, which ssao_hbao.ps
     // needs (it spells `uniform texture2D jitter4;`, rejected by DXC).
-    if (Contains(source, "USE_HBAO") || Contains(source, "ssao_hbao"))
+    // ssao_blur.ps only mentions USE_HBAO in an #ifndef and fails the same way
+    // with or without the define, so the variant would just duplicate its failure.
+    const bool ssaoBlur = key.size() >= 12 && 0 == key.compare(key.size() - 12, 12, "ssao_blur.ps");
+    if (!ssaoBlur && (Contains(source, "USE_HBAO") || Contains(source, "ssao_hbao")))
     {
         Variant hv = MakeVariant("HBAO", {"USE_HBAO", "SSAO_OPT_DATA"});
         Define tex;

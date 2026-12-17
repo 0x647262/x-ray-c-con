@@ -325,6 +325,7 @@ private:
 #	endif
 #endif	//	USE_DX10
 
+#if defined(USE_VK)
 	//	Which slots of one stage/class window currently hold a texture, on VK
 	//	only. set_Textures (R_Backend_Runtime.cpp) uses this bitmask to drop
 	//	every slot the OUTGOING list populated that the incoming one does not
@@ -369,6 +370,7 @@ private:
 	SlotOccupancy occupied_cs;
 #	endif
 #endif	//	USE_DX10
+#endif	// USE_VK: the occupancy masks are VK-only
 #ifdef _EDITOR
 	CMatrix*						matrices	[8	];	// matrices are supported only for FFP
 #endif
@@ -853,7 +855,7 @@ private:
 
 #if defined(USE_VK)
 	//	VK-only data members live in this one block, so the other configurations
-	//	carry none of them (the shared SlotOccupancy masks above excepted).
+	//	carry none of them.
 public:
 	//	Owns QuadIB's allocation; QuadIB above is its VkBuffer.
 	VK_DynBuffer QuadIBvk;
