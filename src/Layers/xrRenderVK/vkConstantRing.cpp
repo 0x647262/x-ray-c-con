@@ -2,6 +2,7 @@
 
 #include "stdafx.h"
 #include "vkConstantRing.h"
+#include "vkSkinBones.h"
 #include "vkRenderTarget.h"
 #include "vkLog.h"
 #include "../xrRender/RenderDebug.h"
@@ -68,6 +69,7 @@ BOOL VK_ConstantRing::Create(VkDeviceSize per_frame_bytes)
 
 void VK_ConstantRing::Destroy()
 {
+	vk_skin_reset();
 	if (buffer)
 	{
 		vmaDestroyBuffer(HWVK.vma_allocator, buffer, allocation);

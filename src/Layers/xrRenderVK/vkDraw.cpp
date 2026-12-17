@@ -952,10 +952,18 @@ BOOL R5_DrawPrep::ResolveGraphicsPipeline(R5_DrawPrep& p)
 	key.gs = (VkShaderModule)gs;
 	key.hs = (VkShaderModule)hs;
 	key.ds = (VkShaderModule)ds;
-	key.SetState((const vkState*)state);
+	const vkState* vk_st = (const vkState*)state;
+	key.SetState(vk_st);
 	key.SetDecl(decl);
-	key.colorwrite_mask = colorwrite_mask;
-	key.colorwrite_override = colorwrite_override;
+	//	The pipeline builder reads write_mask[0] when no override is in force,
+	//	so an override equal to it builds the same pipeline as none. Fold it to
+	//	the no-override form (mask = the state's own, as set_States seeds it and
+	//	as the prewarm keys carry it) so both spellings share one key. With no
+	//	state the builder falls back to the key's mask, which must survive.
+	const bool effective_override =
+		colorwrite_override && (!vk_st || colorwrite_mask != vk_st->write_mask[0]);
+	key.colorwrite_override = effective_override ? 1u : 0u;
+	key.colorwrite_mask = (effective_override || !vk_st) ? colorwrite_mask : vk_st->write_mask[0];
 	key.fill_mode = fill_mode;
 
 	key.topology_class = r5_topology_class(m_PrimitiveTopology, tessellated);
