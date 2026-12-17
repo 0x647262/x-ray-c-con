@@ -442,12 +442,6 @@ float ps_r4_hdr10_sun_dusk_begin   = 18.5f; // r4-only, 24 hour format
 float ps_r4_hdr10_sun_dusk_end     = 21.0f; // r4-only, 24 hour format
 
 
-// VK-only: skip water draws in the forward pass. A/B toggle for the water bug:
-// with water off, a still-black lakebed region means the composite already
-// wrote black there (geometry fault), a revealed bed means the water draw
-// itself produces the black. Default off so behaviour is unchanged.
-int ps_r_vkwater_skip = 0; // r5-only, default = off
-
 //	VK-only BUFFER VISUALISER, and the single most productive instrument in
 //	this port: the composite branches on it before the tonemap, so what
 //	reaches the screen is what is IN the buffer, ungraded. It has located the
@@ -571,18 +565,6 @@ int r__vk_prewarm_ms = 1500;
 //	texture is bound. 0 = no byte cap (the low-physical-RAM headroom guard stays
 //	active either way). Live-settable; applies from the next payload publish.
 int r__vk_ram_payload_mb = 1536;
-// r5-only kill switch for the per-light accumulation scissor bound. 1 = bound
-// each light to its projected screen rect (default), 0 = every light fullscreen,
-// which is the pre-2026-08-10 behaviour. Here so a suspected missing-light bug
-// can be convicted or cleared in ONE run instead of a build cycle.
-int r__vk_light_scissor = 1;
-// r5-only A/B probe for the point-light "wedge rays" defect (six-face hull
-// seams around a shadowed point light). Default OFF: deployed behaviour is
-// unchanged until an operator flips it live at the affected light.
-// r__vk_point_unshadowed 1: every point light accumulates through the
-// single-sphere UNSHADOWED element, skipping the six per-face cube-map draws
-// entirely. Rays vanish -> the per-face shadow sampling is the mechanism.
-int r__vk_point_unshadowed = 0;
 // r5-only sun-shaft visualiser. 0 = normal blend. 1 = write the BLURRED shaft
 // texture (rt_sunshafts_1) straight to the scene, opaque, so the mask and the
 // radial fade can be read directly instead of inferred from a blown-out frame.
@@ -2596,14 +2578,11 @@ void xrRender_initconsole()
 	CMD4(CCC_IntegerNoSave, "r__vkdebug_smap", &r__vkdebug_smap, 0, 1); // r5-only: 0 = skip the sun shadow pass (cost measurement)
 	CMD4(CCC_IntegerNoSave, "r__vk_sunshafts_debug", &r__vk_sunshafts_debug, 0, 1); // r5-only: 1 = show the blurred sun-shaft texture opaque
 	CMD4(CCC_IntegerNoSave, "r__vk_pressure_skip", &r__vk_pressure_skip, 0, 1); // r5-only DIAGNOSTIC: 0 = bypass load-time mip degradation, rely on driver paging
-	CMD4(CCC_IntegerNoSave, "r__vk_light_scissor", &r__vk_light_scissor, 0, 1); // r5-only: 0 = disable the per-light scissor bound (every light fullscreen)
-	CMD4(CCC_IntegerNoSave, "r__vk_point_unshadowed", &r__vk_point_unshadowed, 0, 1); // r5-only A/B: point lights via the unshadowed sphere
 	//	Buffer visualiser: see the mode table at r__vkdebug_gbuffer's definition.
 	CMD4(CCC_IntegerNoSave, "r__vkdebug_gbuffer", &r__vkdebug_gbuffer, 0, 15);
 	CMD4(CCC_IntegerNoSave, "r__vkdebug_elision", &r__vkdebug_elision, 0, 1); // 0 = no draw-state memo
 	CMD4(CCC_IntegerNoSave, "r__vkdebug_rainpasses", &r__vkdebug_rainpasses, 0, 3); // r5-only: 0=rain passes off, 1=E1, 2=E1+E2, 3=all
 	CMD4(CCC_IntegerNoSave, "r__vkdebug_ssfx_mask", &r__vkdebug_ssfx_mask, 0, 63); // r5-only: bit SKIPS a stage - 1=ssr 2=il 4=blur 8=dof 16=sss_ext 32=gasmask
-	CMD4(CCC_IntegerNoSave, "vkwater_skip", &ps_r_vkwater_skip, 0, 1);
 	CMD1(CCC_R5_Sentinels, "r5_sentinels"); // r5-only: dump the Phase 0 failure-sentinel + validation counters on demand
 	CMD1(CCC_VK_Stats, "vk_stats"); // r5-only: one-second Vulkan draw/CPU/pipeline/ring performance window
 	CMD1(CCC_VK_Residency, "vk_residency"); // r5-only: RES-01 manual mip-residency demotion/promotion proof

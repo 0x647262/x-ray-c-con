@@ -54,7 +54,6 @@ VK_HW HWVK;
 //	exists in a -dxdebug run, the one state where the dedicated sink opens.
 extern float r__vk_streaming_budget;
 extern int r__vk_light_occq_precise; // r5.cpp: 0 = occlusion queries begin with flags 0, 1 = PRECISE_BIT
-extern int r__vk_occq_cmd_reset;     // r5.cpp: 0 = occlusion pool reset on the host when supported, 1 = vkCmdResetQueryPool
 
 namespace
 {
@@ -4851,14 +4850,12 @@ void VK_HW::OccqResetSlot(VkCommandBuffer cmd, u32 slot)
 	occq_epoch[slot] = FrameLoopVK.timeline_epoch.load(std::memory_order_acquire);
 	for (u64& w : occq_invalid[slot])
 		w = 0;
-	//	Host reset when enabled: BeginFrame already waited out the slot's previous
-	//	submit and OccqCollectSlot already read its results, so nothing can still
-	//	be using or need these queries (VUID-vkResetQueryPool-firstQuery-02741).
-	//	r__vk_occq_cmd_reset 1 (S2.7a, hypothesis H5: a driver that mishandles the
-	//	host reset) records the GPU command instead, exactly what the no-host-reset
-	//	fallback has always done; the cvar is re-read per slot reset so it toggles
-	//	live. Default 0 keeps the original choice.
-	const bool host_reset = has_host_query_reset && !r__vk_occq_cmd_reset;
+	//	Host reset when supported: BeginFrame already waited out the slot's
+	//	previous submit and OccqCollectSlot already read its results, so nothing
+	//	can still be using or need these queries
+	//	(VUID-vkResetQueryPool-firstQuery-02741). Otherwise the GPU command is
+	//	recorded.
+	const bool host_reset = has_host_query_reset;
 	occq_reset_frame[slot] = Device.dwFrame;
 	occq_reset_cmd[slot] = !host_reset;
 	if (host_reset)

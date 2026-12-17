@@ -113,8 +113,6 @@
 //	Console-owned switches and the per-walk census counters the shadow passes
 //	publish. Defined by the console and the renderer front end; declared here
 //	because this translation unit only ever reads them.
-extern int r__vk_light_scissor;
-extern int r__vk_point_unshadowed;
 extern int r__vk_sunshafts_debug;
 extern u32 g_spot_smap_static_considered;
 extern u32 g_spot_smap_static_draws;
@@ -6900,7 +6898,7 @@ static void r5_accum_reflected(const Fmatrix& inv_view, u32 width, u32 height, c
 		return;
 
 	Irect rect{};
-	const BOOL have_rect = r__vk_light_scissor && r5_light_scissor(posVS, range, width, height, rect);
+	const BOOL have_rect = r5_light_scissor(posVS, range, width, height, rect);
 	if (have_rect)
 	{
 		if (rect.x2 <= rect.x1 || rect.y2 <= rect.y1)
@@ -8232,7 +8230,7 @@ static BOOL r5_light_scissor(const Fvector& cVS, float radius, u32 W, u32 H, Ire
 //	never queried (a would-hide count then means 'would hide AFTER the other
 //	culls'). Same rejects, same order, same inputs:
 //	  active; POINT or SPOT; shadowed exactly as the point/spot branches decide
-//	  it (m_*_smap_ok && is_shadowing() [&& !r__vk_point_unshadowed for point]) -
+//	  it (m_*_smap_ok && is_shadowing()) -
 //	  is_shadowing() already contains the LOD admission gate (is_shadowing is
 //	  LOD > min, the drop is LOD <= min, disjoint), so the LOD reject needs no
 //	  second test; light_visible_from_sectors; fog distance from the registration
@@ -8335,7 +8333,7 @@ void CRenderTarget::phase_occq()
 		const bool is_spot = IRender_Light::SPOT == type;
 		//	The exact shadowed condition of phase_accumulate's two branches.
 		const bool shadowed = is_spot ? (m_spot_smap_ok && L->is_shadowing())
-		                              : (m_point_smap_ok && L->is_shadowing() && !r__vk_point_unshadowed);
+		                              : (m_point_smap_ok && L->is_shadowing());
 		if (!shadowed)
 			continue; // R4 R2FLAG_EXP_DONT_TEST_UNSHADOWED: unshadowed lights are never tested
 		const u32 nfaces = is_spot ? 1u : 6u;
@@ -8373,7 +8371,6 @@ void CRenderTarget::phase_occq()
 		const float effectiveRange = L->get_range() * 0.95f;
 		if (posVS.z + effectiveRange < 0.f)
 			continue;
-		if (r__vk_light_scissor)
 		{
 			Irect rect{};
 			if (r5_light_scissor(posVS, effectiveRange, m_width, m_height, rect) &&
@@ -9068,8 +9065,8 @@ void CRenderTarget::phase_accumulate()
 		//	(`rect.x2 > rect.x1 && rect.y2 > rect.y1`) as a proxy for "did
 		//	r5_light_scissor populate this". That proxy is wrong whenever
 		//	r5_light_scissor took an early-return branch (eye inside the
-		//	sphere, silhouette crossing the near plane, an unbounded axis) or
-		//	r__vk_light_scissor was off: `rect` was never written, so the
+		//	sphere, silhouette crossing the near plane, an unbounded axis):
+		//	`rect` was never written, so the
 		//	downstream reads were reading uninitialised stack memory - the SAME
 		//	memory the surrounding float locals (posVS, dirVS, light_vp) had
 		//	just occupied, so it decoded back as plausible small floats instead
@@ -9084,8 +9081,7 @@ void CRenderTarget::phase_accumulate()
 		//	so every downstream use is authoritative rather than inferred from
 		//	bytes that may never have been written.
 		Irect rect{};
-		const BOOL have_rect =
-		    r__vk_light_scissor && r5_light_scissor(posVS, effectiveRange, m_width, m_height, rect);
+		const BOOL have_rect = r5_light_scissor(posVS, effectiveRange, m_width, m_height, rect);
 		if (have_rect)
 		{
 			if (rect.x2 <= rect.x1 || rect.y2 <= rect.y1)
@@ -9889,13 +9885,9 @@ void CRenderTarget::phase_accumulate()
 			//	ever sees it. point_shadow_active mirrors the exact condition
 			//	the walk below runs under - used again below to pick six per-
 			//	face accumulate draws instead of the usual one.
-			//	r__vk_point_unshadowed: A/B probe - force the single-sphere
-			//	unshadowed arm below, skipping the six-face walk and its
-			//	per-face cube-map draws, so a seam that survives is NOT the
-			//	shadow sampling.
-			if (L->is_shadowing() && !r__vk_point_unshadowed && !rt_point_smap[0])
+			if (L->is_shadowing() && !rt_point_smap[0])
 				Debug.do_exit("VK: required point shadow map is unavailable.");
-			point_shadow_active = (m_point_smap_ok && L->is_shadowing() && !r__vk_point_unshadowed);
+			point_shadow_active = (m_point_smap_ok && L->is_shadowing());
 			u32 point_faces_considered = 0, point_faces_drawn = 0, point_faces_culled = 0;
 			//	Static-only subtotal - see the two extern globals' own comment
 			//	above for why this is not the same number as
@@ -10835,7 +10827,7 @@ void CRenderTarget::phase_accumulate()
 		    n_point, n_spot, n_shadowing, n_behind, n_offscreen, n_bounded,
 		    n_point + n_spot + n_behind + n_offscreen,
 		    (!(m_accum_ready && g_accum_pt_unshadowed.ps != VK_NULL_HANDLE))
-		        ? "OFF" : (r__vk_light_scissor ? "scissored" : "unscissored"),
+		        ? "OFF" : "scissored",
 		    n_smap_rendered, n_smap_considered, n_smap_draws,
 		    n_vol_spot, n_vol_point);
 

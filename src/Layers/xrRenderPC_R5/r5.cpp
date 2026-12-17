@@ -322,28 +322,15 @@ int r__vk_light_occq_hysteresis = 4;
 //	                    only appeared with precise on or during level load.
 //	                    Read at every vkCmdBeginQuery, so it toggles live.
 int r__vk_light_occq_precise = 1;
-//	  r__vk_occq_cmd_reset  S2.7a diagnostic A/B for the occlusion pool reset
-//	                    (VK_HW::OccqResetSlot). 0 (default) = the original
-//	                    behaviour: vkResetQueryPool on the host where the device
-//	                    supports hostQueryReset. 1 = record vkCmdResetQueryPool
-//	                    into the frame's command buffer instead (what a device
-//	                    without hostQueryReset always does). Tests the hypothesis
-//	                    that the false-visible flips come from the driver's host
-//	                    reset path; a harvest line's `reset=host|cmd` says which a
-//	                    use really took. No effect on devices without host reset.
-//	                    Re-read at every slot reset, so it toggles live.
-int r__vk_occq_cmd_reset = 0;
 //	  r__vk_smap_dyn_apply  5A-1 (wave5a §2.3), shadow-caster dynamic draws only;
 //	                    the scene walk is untouched. 0 = apply_object then
 //	                    apply_lmaterial, as before. 1 (default) = ROS pump only
 //	                    (CROS_impl::update_smooth), apply_lmaterial skipped - the
 //	                    hemi/material outputs it writes are not read by any
-//	                    shadow element shader. 2 = skip both: measurement
-//	                    ceiling only, freezes ROS of shadow-only casters. Live
-//	                    toggle, no restart.
+//	                    shadow element shader. Live toggle, no restart.
 int r__vk_smap_dyn_apply = 1;
 //	5B: see the declaration comment in r5.h. Default 1 = grouped static shadow replay
-//	(0 = the per-draw replay, 2 = grouped + 1-in-64 cross-check).
+//	(0 = the per-draw replay).
 int r__vk_shadow_mdi = 1;
 int r__vk_shadow_mdi_indirect = 1;
 
@@ -373,9 +360,8 @@ namespace
 		CMD4(CCC_R5IntNoSave, "r__vk_light_occq", &r__vk_light_occq, 0, 2);
 		CMD4(CCC_R5IntNoSave, "r__vk_light_occq_hysteresis", &r__vk_light_occq_hysteresis, 1, 8);
 		CMD4(CCC_R5IntNoSave, "r__vk_light_occq_precise", &r__vk_light_occq_precise, 0, 1);
-		CMD4(CCC_R5IntNoSave, "r__vk_occq_cmd_reset", &r__vk_occq_cmd_reset, 0, 1);
-		CMD4(CCC_R5IntNoSave, "r__vk_smap_dyn_apply", &r__vk_smap_dyn_apply, 0, 2);
-		CMD4(CCC_R5IntNoSave, "r__vk_shadow_mdi", &r__vk_shadow_mdi, 0, 2);
+		CMD4(CCC_R5IntNoSave, "r__vk_smap_dyn_apply", &r__vk_smap_dyn_apply, 0, 1);
+		CMD4(CCC_R5IntNoSave, "r__vk_shadow_mdi", &r__vk_shadow_mdi, 0, 1);
 		CMD4(CCC_R5IntNoSave, "r__vk_shadow_mdi_indirect", &r__vk_shadow_mdi_indirect, 0, 1);
 		//	Developer override of the shader bus object masks (r5_bus_mask.h): 0 follows the shader
 		//	bus, 1 off, 2 on with every dynamic object tagged, 3 also through the forward and hidden
@@ -2068,8 +2054,6 @@ struct R5MdiStats
 {
 	u32 inelig[R5MDI_WHY_COUNT];
 	u32 groups[2], draws[2];
-	u32 xcheck, xcheck_bad;
-	u32 plan_elig, plan_groups, plan_max; // mode 2 census frames: the group plan the cross-check saw
 };
 static R5MdiStats s_mdi_stats;
 
@@ -2086,7 +2070,6 @@ struct R5MdiFrame
 	};
 	u32 stamp = 0; // Device.dwFrame + 1 of the last frame decided
 	u8 mode = 0;
-	bool xcheck = false; // mode 2 and a census frame: legacy per-draw path + cross-check
 	SPass* last_p = nullptr;
 	u8 last_why = R5MDI_OK;
 	xr_vector<Ent> memo;
@@ -2101,7 +2084,6 @@ static const R5MdiFrame& r5_mdi_frame()
 	{
 		F.stamp = Device.dwFrame + 1;
 		F.mode = u8(r__vk_shadow_mdi);
-		F.xcheck = (2 == F.mode) && 0 == (Device.dwFrame & 63u);
 		F.last_p = nullptr;
 		F.memo.clear();
 	}
@@ -2167,25 +2149,19 @@ static inline ref_geom& r5_mdi_rm_geom(dxRender_Visual* V)
 
 struct R5MdiReplay
 {
-	bool on; // queue() groups draws (mode != 0, not a cross-check frame)
-	bool xcheck; // render() cross-checks eligible draws against vk_resolve_draw
+	bool on; // queue() groups draws (mode != 0)
 	bool scope_ok; // the open scope has no colour attachment
 	const u32 site;
 	u64* const ticks; // -dxdebug: the draw-time bucket the end-of-pass flush is added to
 	xr_vector<VkDrawArgs>& args;
 	SPass* gp;
 	const SGeometry* gg;
-	SPass* xp; // cross-check frames: the group plan
-	const SGeometry* xg;
-	u32 xrun;
 
 	R5MdiReplay(u32 site_, u64* flush_ticks)
-	    : site(site_), ticks(flush_ticks), args(s_mdi_args), gp(nullptr), gg(nullptr), xp(nullptr),
-	      xg(nullptr), xrun(0)
+	    : site(site_), ticks(flush_ticks), args(s_mdi_args), gp(nullptr), gg(nullptr)
 	{
 		const R5MdiFrame& F = r5_mdi_frame();
-		on = F.mode != 0 && !F.xcheck;
-		xcheck = F.xcheck;
+		on = F.mode != 0;
 		scope_ok = F.mode != 0 && 0 == RenderScopeVK.ColorCount();
 		args.clear();
 	}
@@ -2257,60 +2233,6 @@ struct R5MdiReplay
 			*ticks += CPU::QPC() - t0;
 	}
 	void finish() { flush(true); }
-
-	//	The per-draw path's V->Render(LOD). On a mode 2 census frame, eligible
-	//	draws are also checked: the (draws, verts, polys) Render really added to
-	//	DrawStatsVK must equal what vk_resolve_draw says for the same (V, LOD).
-	//	A draws delta of 0 (PrepareDrawVK refused) is skipped.
-	void render(dxRender_Visual* V, ShaderElement* E, u32 iPass, float LOD)
-	{
-		if (!xcheck)
-		{
-			V->Render(LOD);
-			return;
-		}
-		if (R5MDI_OK != classify(V, E, iPass))
-		{
-			xp = nullptr;
-			xg = nullptr;
-			V->Render(LOD);
-			return;
-		}
-		SPass* p = E->passes[iPass]._get();
-		const SGeometry* g = r5_mdi_rm_geom(V)._get();
-		++s_mdi_stats.plan_elig;
-		if (p != xp || g != xg)
-		{
-			xp = p;
-			xg = g;
-			xrun = 0;
-			++s_mdi_stats.plan_groups;
-		}
-		if (++xrun > s_mdi_stats.plan_max)
-			s_mdi_stats.plan_max = xrun;
-		const u32 d0 = DrawStatsVK.draws;
-		const u64 v0 = DrawStatsVK.draw_verts;
-		const u64 q0 = DrawStatsVK.draw_polys;
-		V->Render(LOD);
-		if (DrawStatsVK.draws == d0)
-			return;
-		VkDrawArgs a;
-		r5_mdi_resolve(V, LOD, a);
-		++s_mdi_stats.xcheck;
-		const u32 dd = DrawStatsVK.draws - d0;
-		const u64 dv = DrawStatsVK.draw_verts - v0;
-		const u64 dq = DrawStatsVK.draw_polys - q0;
-		if (1 != dd || dv != u64(a.countV) || dq != u64(a.PC))
-		{
-			++s_mdi_stats.xcheck_bad;
-			if (r5_report_once("VK mdi xcheck: resolve mismatch", 8))
-			{
-				VkLog(ELogCategory::Gap, ELogSeverity::Warning, EVkLogVisibility::DedicatedOnly,
-				    "VK mdi xcheck: visual type %u resolve verts %u polys %u, Render added draws %u verts %llu polys %llu",
-				    u32(V->Type), a.countV, a.PC, dd, (unsigned long long)dv, (unsigned long long)dq);
-			}
-		}
-	}
 };
 
 //	Re-sorts one local-light static cache slot in place: mdi = (SPass*,
@@ -2402,32 +2324,27 @@ static void r5_mdi_probe_flush(u32 census_frames)
 	P.lod_cache.clear();
 }
 
-//	5B: 'VK mdi:' once per window that queued a draw or ran a cross-check, then
-//	reset; the vk layer's half comes from vk_mdi_window_take (which also zeroes
-//	it, so it is taken every window). Figures are per census frame except the
-//	cross-check totals and the ring peak.
+//	5B: 'VK mdi:' once per window that queued a draw, then reset; the vk
+//	layer's half comes from vk_mdi_window_take (which also zeroes it, so it is
+//	taken every window). Figures are per census frame except the ring peak.
 static void r5_mdi_stats_flush(u32 census_frames)
 {
 	R5MdiStats& S = s_mdi_stats;
 	VkMdiWindow w;
 	vk_mdi_window_take(w);
-	if (census_frames && (w.groups || S.xcheck))
+	if (census_frames && w.groups)
 	{
 		const double f = 1.0 / double(census_frames);
 		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
 		    "VK mdi: groups=%.0f logical=%.0f indirect=%.0f/%.0f direct=%.0f ring_full=%.0f nofeature=%.0f ring_peak=%u | "
 		    "inelig[tree=%.0f type=%.0f lod=%.0f state=%.0f nogeom=%.0f] | sun[g=%.0f d=%.0f] local[g=%.0f d=%.0f] | "
-		    "xcheck=%u bad=%u (per census frame; indirect = calls/cmds)",
+		    "(per census frame; indirect = calls/cmds)",
 		    double(w.groups) * f, double(S.draws[0] + S.draws[1]) * f, double(w.indirect_calls) * f,
 		    double(w.indirect_cmds) * f, double(w.direct_cmds) * f, double(w.ring_full_groups) * f,
 		    double(w.nofeature_groups) * f, w.ring_peak_cmds, double(S.inelig[R5MDI_TREE]) * f,
 		    double(S.inelig[R5MDI_TYPE]) * f, double(S.inelig[R5MDI_LOD]) * f, double(S.inelig[R5MDI_STATE]) * f,
 		    double(S.inelig[R5MDI_NOGEOM]) * f, double(S.groups[0]) * f, double(S.draws[0]) * f,
-		    double(S.groups[1]) * f, double(S.draws[1]) * f, S.xcheck, S.xcheck_bad);
-		if (S.plan_elig)
-			VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-			    "VK mdi plan: xcheck frames eligible=%u planned_groups=%u max_group=%u (window totals)",
-			    S.plan_elig, S.plan_groups, S.plan_max);
+		    double(S.groups[1]) * f, double(S.draws[1]) * f);
 	}
 	S = R5MdiStats{};
 }
@@ -3527,7 +3444,7 @@ void CRender::render_scene_smap()
 				if (!replay.on)
 					r5_vk_demand_touch_pass(D.pass, D.ssa, r5_vk_demand_flags_for(D.V, D.E),
 					                        EVkDemandPath::SmapStatic);
-				replay.render(D.V, D.E, D.iPass, D.LOD);
+				D.V->Render(D.LOD);
 			}
 			//	Mask publish moves to this cascade's tail (below the
 			//	detail draw) now that a bit must reflect the WHOLE
@@ -4237,11 +4154,9 @@ static const Fvector r5_point_face_up[6] = {
 //	straight dark/bright rays converging on every shadowed point light,
 //	worst while the light moves (the clamped edge texel changes per frame).
 //	The mechanism above is the shadow SAMPLING, derived from the consumer
-//	rather than from an A/B: r__vk_point_unshadowed cannot separate sampling
-//	from hull topology, because it forces point_shadow_active FALSE and that
-//	also swaps this light's six R5_LV_SPHERE_PART wedge draws for one
-//	R5_LV_SPHERE. What the probe does support is the one-way inference its
-//	own comment records (point_shadow_active, r5_rendertarget.cpp).
+//	rather than from an A/B: forcing point_shadow_active FALSE cannot separate
+//	sampling from hull topology, because that also swaps this light's six
+//	R5_LV_SPHERE_PART wedge draws for one R5_LV_SPHERE.
 //	The margin is the mechanism R4's 0.3f was calibrated for; both
 //	renderers mount the same corpus. The camera-cull frustum below is built
 //	from the same widened matrix, so the caster set widens with the map.
@@ -5946,7 +5861,7 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 				set_LOD(D.LOD);
 				if (!replay.on)
 					r5_vk_demand_touch_pass(D.E->passes[D.iPass]._get(), D.ssa, r5_vk_demand_flags_for(D.V, D.E), EVkDemandPath::SmapStatic);
-				replay.render(D.V, D.E, D.iPass, D.LOD);
+				D.V->Render(D.LOD);
 				t2 = CPU::QPC();
 				g_smap_replay_setelem_ticks += t1 - t0;
 				g_smap_replay_render_ticks += t2 - t1;
@@ -5982,7 +5897,7 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 				set_LOD(D.LOD);
 				if (!replay.on)
 					r5_vk_demand_touch_pass(D.E->passes[D.iPass]._get(), D.ssa, r5_vk_demand_flags_for(D.V, D.E), EVkDemandPath::SmapStatic);
-				replay.render(D.V, D.E, D.iPass, D.LOD);
+				D.V->Render(D.LOD);
 			}
 		}
 		++draws;
@@ -7587,7 +7502,6 @@ void CRender::render_scene_forward()
 	//	R4's r_dsgraph_render_sorted opens with the renderable UI drain, ahead of
 	//	the strict-sorted geometry; the same slot here, ahead of m_forward.
 	render_renderable_ui();
-	m_forward_water_skipped = 0;
 	if (m_forward.empty())
 	{
 		//	R4's render_forward calls fade_render() unconditionally between its
@@ -7692,18 +7606,6 @@ void CRender::render_scene_forward()
 		//	order without changing what either half draws.
 		auto draw_entry = [&](const ForwardEntry& f)
 		{
-			//	ps_r_vkwater_skip (console command vkwater_skip): A/B toggle
-			//	for the water bug. With the water draws skipped, a still-black
-			//	lakebed region means the composite already wrote black there
-			//	(geometry fault); a revealed bed means the water draw itself
-			//	produces the black. The walk accounting is untouched - water
-			//	still counts as blended forward - and the skip is counted
-			//	separately on the forward report line.
-			if (f.e->flags.isWater && ps_r_vkwater_skip)
-			{
-				++m_forward_water_skipped;
-				return;
-			}
 			//	World before element - see render_scene_distort for why that
 			//	order is load-bearing. Do not re-swap these two lines.
 			//	Own field of view: R4's queue-1 packet draw takes the near depth
@@ -7794,11 +7696,6 @@ void CRender::render_scene_forward()
 			rmNear();
 			for (const ForwardEntry* f : s_cam_plain)
 			{
-				if (f->e->flags.isWater && ps_r_vkwater_skip)
-				{
-					++m_forward_water_skipped;
-					continue;
-				}
 				//	Own field of view; the cam bracket already holds the near range.
 				CCustomFOVInitializer fov_projection(f->fov);
 				RCache.set_xform_world(f->xform);
@@ -7854,11 +7751,6 @@ void CRender::render_scene_forward()
 			{
 				if (!f.cam || !f.e->flags.bStrictB2F)
 					continue;
-				if (f.e->flags.isWater && ps_r_vkwater_skip)
-				{
-					++m_forward_water_skipped;
-					continue;
-				}
 				//	Own field of view; the cam bracket already holds the near range.
 				CCustomFOVInitializer fov_projection(f.fov);
 				RCache.set_xform_world(f.xform);
@@ -7923,10 +7815,10 @@ void CRender::render_scene_forward()
 		const Fvector4& hp = g_pGamePersistent->m_pGShaderConstants->hud_params;
 		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK forward: %u world, %u hud, %u cam (%u imm, %u sorted) | water %u drawn (%u unique visuals) | "
 		    "screen_res %ux%u | hud_params %.4f %.4f %.4f %.4f | "
-		    "heap-pressure mip skip %u | water skipped %u | fade portals %u",
+		    "heap-pressure mip skip %u | fade portals %u",
 		    world, hud, cam_imm + cam_sorted, cam_imm, cam_sorted, water_drawn, water_unique,
 		    Device.dwWidth, Device.dwHeight, hp.x, hp.y, hp.z, hp.w,
-		    HWVK.HeapPressureSkip(), m_forward_water_skipped, fade_portals_drained);
+		    HWVK.HeapPressureSkip(), fade_portals_drained);
 
 		//	Every texture the HUD forward elements sample, with its ACTUAL extent.
 		//	The reticle shader sizes its lookup from a hardcoded 512.0 and reads
@@ -11021,10 +10913,9 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 						const bool smap_probe = smap && RenderDebug::Enabled();
 						const u64 smap_t0 = smap_probe ? CPU::QPC() : 0;
 						//	5A-1 (wave5a §2.3): a shadow caster skips apply_lmaterial
-						//	(its outputs are dead for shadow element shaders) and, in
-						//	mode 2, apply_object too. Mode 1 keeps the ROS pump -
-						//	update_smooth feeds get_luminocity() and rain for casters
-						//	outside the camera frustum - so it is never skipped.
+						//	(its outputs are dead for shadow element shaders). Mode 1
+						//	keeps the ROS pump - update_smooth feeds get_luminocity()
+						//	and rain for casters outside the camera frustum.
 						const bool smap_full = !smap || r__vk_smap_dyn_apply == 0;
 						if (smap_full)
 						{
@@ -11037,8 +10928,7 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 							//	(particle tint) must follow the caster, or they
 							//	carry the previous draw's values.
 							RCache.bus_object.apply(val_pObject);
-							if (r__vk_smap_dyn_apply == 1)
-								r5_ros_pump(val_pObject);
+							r5_ros_pump(val_pObject);
 						}
 						if (s_dyn_probe.on)
 							s_dyn_probe.apply_ticks += CPU::QPC() - dyn_apply_t0;

@@ -664,12 +664,10 @@ extern float r_ssaGLOD_start, r_ssaGLOD_end;
 extern int r__vk_light_occq;
 extern int r__vk_light_occq_hysteresis;
 extern int r__vk_light_occq_precise; // A/B: 1 = VK_QUERY_CONTROL_PRECISE_BIT on light occlusion queries (r5.cpp)
-extern int r__vk_occq_cmd_reset;     // A/B: 1 = reset the occlusion query pool with vkCmdResetQueryPool even where host reset exists (r5.cpp)
 //	5B (shadow static multi-draw-indirect), console only, never saved.
 //	r__vk_shadow_mdi: 0 = per-draw replay, 1 (default) = the sun-cascade and
 //	frozen local-light static replays are ordered by (SPass*, SGeometry*) and
-//	submitted one group per pair (CBackend::RenderGroupVK), 2 = 1 plus a
-//	per-draw cross-check of the resolved arguments on every 64th frame.
+//	submitted one group per pair (CBackend::RenderGroupVK).
 //	r__vk_shadow_mdi_indirect: 1 (default) lets a group of two or more draws
 //	use vkCmdDrawIndexedIndirect; 0 forces the direct-loop fallback so the
 //	ring's own contribution can be A/B'd. Read by vkDraw.cpp.
@@ -2507,10 +2505,6 @@ public:
 	//	CRenderTarget::phase_ssfx_afterupscaling draws them after TAA, without
 	//	jitter, into the scene with the HUD depth. key is EPS (R4 sorts them by it).
 	xr_vector<ScopeLenseEntry> m_after_upscaling;
-	//	Water draws skipped in the forward pass while ps_r_vkwater_skip is
-	//	set. Counted separately from every disposition so the scene report's
-	//	accounting stays closing; reported on the forward line.
-	u32 m_forward_water_skipped = 0;
 	//	Particles whose selected element is a single-output forward shader,
 	//	collected by the G-buffer-section particle pass and drawn by
 	//	render_scene_particles in the forward section. The G-buffer-class

@@ -1350,8 +1350,8 @@ public:
 	u64 occq_result_epoch = 0;
 	VK_OccqStats occq_stats;
 	// Per slot, the CURRENT use: which frame its reset was recorded in and
-	// whether that reset was the GPU command (r__vk_occq_cmd_reset 1 or no host
-	// reset support) rather than the host call. Moved into occq_harvest_info when
+	// whether that reset was the GPU command (no host reset support) rather
+	// than the host call. Moved into occq_harvest_info when
 	// the use is harvested; see VK_OccqHarvestInfo.
 	u32 occq_reset_frame[R5_FRAMES_IN_FLIGHT] = {};
 	bool occq_reset_cmd[R5_FRAMES_IN_FLIGHT] = {};
@@ -1362,10 +1362,8 @@ public:
 	bool OccqAvailable() const { return VK_NULL_HANDLE != occq_pool; }
 
 	// Resets the slot's whole range - on the host (vkResetQueryPool) when
-	// has_host_query_reset and r__vk_occq_cmd_reset is 0, else by recording
-	// vkCmdResetQueryPool (the cvar is the S2.7a A/B for a driver that
-	// mishandles host reset; 0 = the original behaviour) - and zeroes the slot's
-	// current-use bookkeeping (used, submitted, harvested, cancel marks) and
+	// has_host_query_reset, else by recording vkCmdResetQueryPool - and zeroes
+	// the slot's current-use bookkeeping (used, submitted, harvested, cancel marks) and
 	// stamps its epoch. Called by BeginFrame next to GpuTimestampResetSlot:
 	// outside any render scope, unconditional (not gated on RenderDebug::Enabled()).
 	void OccqResetSlot(VkCommandBuffer cmd, u32 slot);
