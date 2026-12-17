@@ -10437,8 +10437,7 @@ void CRender::render_scene_flat()
 			//	R_constant_table::get() is a plain search, not a mutation, so
 			//	this cannot perturb the draw that just happened - unlike
 			//	RCache.get_ConstantDirect, which hands out a writable ring
-			//	pointer and would flip the block into producer/direct mode
-			//	(vkConstantBuffer.h's AccessDirect contract) for a probe that
+			//	pointer and would mark the block changed for a probe that
 			//	never intends to write. That is why this reports PRESENCE and
 			//	STAGE only, never the uploaded bytes: a safe by-value reader
 			//	over vk_block_record/VK_ConstantBufferShadow would have to

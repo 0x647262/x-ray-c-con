@@ -53,7 +53,7 @@ public:
 	//	after the timeline semaphore has waited out every user of the old
 	//	slot) - every shadow that already cached an offset into
 	//	`buffer`/`mapped` earlier this same frame
-	//	(VK_ConstantBufferShadow::RingBuffer/SyncFromRing) depends on that
+	//	(VK_ConstantBufferShadow::RingBuffer) depends on that
 	//	identity staying put for the rest of the frame. Swapping the primary
 	//	mid-frame instead of spilling would silently rebind a later,
 	//	unrelated draw's already-cached offset against the NEW buffer -

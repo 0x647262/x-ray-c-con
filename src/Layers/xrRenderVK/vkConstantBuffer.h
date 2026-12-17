@@ -78,33 +78,12 @@ public:
         m_ring_frame = frame;
         m_ring_size = size;
         m_changed = false;
-        //	The caller copied the SHADOW into that slice, so the shadow is the
-        //	authority again whatever it was before, and any direct pointer into
-        //	it has been consumed by the draw that follows.
-        m_ring_direct = false;
-        m_ring_drawn = false;
-        m_direct_shadow_out = false;
     }
     // How many bytes the cached offset actually covers. A later binding can ask
     // for a larger block without growing capacity, and reusing the offset would
     // then advertise a range longer than what was written - whose tail is other
     // draws' constants, with nothing to flag it.
     u32             RingSize() const { return m_ring_size; }
-
-    // TRUE while the ring slice named by RingOffset - not m_data - holds this
-    // block's live bytes. Set by AccessDirect when it hands a large block's
-    // producer ring memory to write into; see the note there.
-    bool            RingDirect() const { return m_ring_direct; }
-
-    // A recorded draw has named the current slice. The GPU reads those bytes
-    // when it reaches that command, so the next direct write must take a fresh
-    // slice instead of overwriting them.
-    void            MarkDrawn() { m_ring_drawn = true; m_direct_shadow_out = false; }
-
-    // Copies a ring-resident block back into the shadow. Every path that
-    // uploads from m_data must call this first, or it publishes whatever the
-    // shadow held before the direct writes began. No-op unless ring-direct.
-    void            SyncFromRing();
 
     void set(R_constant* C, R_constant_load& L, const Fmatrix& A);
     void set(R_constant* C, R_constant_load& L, const Fvector4& A);
@@ -124,8 +103,8 @@ public:
     // byte-identical to row_count calls of seta(C, L, e + i, rows[i]): the same
     // first row offset (L.index + 16*e), one row at a time dropped once it would
     // leave the block (the shared overflow log fires once, as it does per row),
-    // and a single Access() - so a single SyncFromRing / dirty-flag set - for
-    // the rows that fit instead of one per row.
+    // and a single Access() - so a single dirty-flag set - for the rows that
+    // fit instead of one per row.
     void seta_rows(R_constant* C, R_constant_load& L, u32 e, const Fvector4* rows, u32 row_count);
 
     // -dxdebug: how many of `rows` (as the legacy per-row path would have left
@@ -150,23 +129,12 @@ private:
     bool            m_active_logged = false;
     // Ring reuse bookkeeping; see MarkUploaded/RingBuffer. u32(-1) is "never
     // uploaded", which no engine frame number matches. m_ring_buffer is
-    // which VkBuffer m_ring_offset is relative to; m_ring_mapped is the
-    // matching CPU-mapped base, used only by the ring-direct path
-    // (SyncFromRing, AccessDirect) which reads the ring back on the CPU -
-    // the ordinary upload path (MarkUploaded) never reads its own upload
-    // back, so it has no need for a mapped pointer, only the VkBuffer handle
-    // for the next draw's descriptor bind.
+    // which VkBuffer m_ring_offset is relative to: the upload path never reads
+    // its own upload back, so only the VkBuffer handle is kept, for the next
+    // draw's descriptor bind.
     VkBuffer        m_ring_buffer = VK_NULL_HANDLE;
-    u8*             m_ring_mapped = nullptr;
     u32             m_ring_offset = 0;
     u32             m_ring_frame = u32(-1);
-    // Write-through bookkeeping; see RingDirect / MarkDrawn.
-    bool            m_ring_direct = false;
-    bool            m_ring_drawn = false;
-    // TRUE while a producer still holds a raw pointer into m_data handed out by
-    // AccessDirect. Opening a write-through epoch under one is what would
-    // silently drop that producer's writes - see AccessDirect.
-    bool            m_direct_shadow_out = false;
     // Current binding's requirement; see ActiveSize.
     u32             m_active = 0;
     bool            m_overflow_logged = false;

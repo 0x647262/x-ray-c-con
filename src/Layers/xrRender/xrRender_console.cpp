@@ -482,13 +482,6 @@ int r__vkdebug_gbuffer = 0;
 //	at least once. Defaults are always the SHIPPING behaviour.
 //	0 = record every draw fully, bypassing the per-command-buffer state memo.
 int r__vkdebug_elision = 1;
-//	Constant-ring write-through for large blocks. OFF: measured a net LOSS -
-//	it trades a cached 4 KB memcpy for an uncached read out of write-combined
-//	memory whenever the same block is touched again, which the detail path
-//	does every batch (19.9 us/batch against DX11's 3.8). The mechanism is kept
-//	behind this switch; see the gate in vkConstantBuffer.cpp:AccessDirect for
-//	what would have to change for it to pay.
-int r__vk_const_writethrough = 0;
 // RES-01 automatic residency controller (vkResidency.cpp) - default ON.
 //
 // It has to be on by default because r__vk_streaming_budget below is on by
@@ -2211,27 +2204,6 @@ public:
 	virtual void Save(IWriter* F) { ; }
 };
 
-//	r__vk_const_writethrough is locked to 0: enabling it measured a ~22 ms/frame
-//	loss (uncached write-combined readback in the detail path, see the comment
-//	at its definition above). The variable stays because vkConstantBuffer.cpp
-//	still gates on it; the console just cannot turn it on - a stale
-//	`r__vk_const_writethrough 1` in user.ltx is forced back to 0 with a warning.
-class CCC_IntegerLockedOff : public CCC_Integer
-{
-public:
-	CCC_IntegerLockedOff(LPCSTR N, int* V) : CCC_Integer(N, V, 0, 1) { ; }
-
-	virtual void Execute(LPCSTR args)
-	{
-		CCC_Integer::Execute(args);
-		if (*value)
-		{
-			*value = 0;
-			Msg("! %s is locked to 0: enabling it measured a ~22 ms/frame regression", cName);
-		}
-	}
-};
-
 class CCC_DumpResources : public IConsole_Command
 {
 public:
@@ -2656,7 +2628,6 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r__vk_skin_bone_cache", &r__vk_skin_bone_cache, 0, 1);
 	CMD4(CCC_Integer, "r__vk_grade_windowed", &r__vk_grade_windowed, 0, 1); // r5-only: 1 = also grade windowed/borderless (0 = DX11 parity, SetGammaControl is fullscreen-only)
 	CMD4(CCC_Float, "r__vk_streaming_budget", &r__vk_streaming_budget, 0.10f, 1.00f); // r5-only: ceiling as a fraction of PHYSICAL device-local heap - see r__vk_streaming_budget's own definition comment
-	CMD2(CCC_IntegerLockedOff, "r__vk_const_writethrough", &r__vk_const_writethrough); // locked to 0: large-block write-through measured ~22 ms slower
 	CMD4(CCC_Integer, "r__vk_prewarm_ms", &r__vk_prewarm_ms, 0, 10000); // r5-only: level-load pipeline pre-warm budget in ms, 0 = off
 	CMD4(CCC_Integer, "r__vk_ram_payload_mb", &r__vk_ram_payload_mb, 0, 65536); // r5-only: cap on parked decoded-DDS payloads in MB (default 1536), 0 = no byte cap
 	CMD4(CCC_Integer, "r__blood_decals_on_objects", &r_blood_decals_on_objects, 0, 1);

@@ -171,7 +171,6 @@ void vk_probe_constant(const R_constant* C, R_constants::BufferType stage, VK_Co
 	out.shadow_capacity = S.Size();
 	out.shadow_active = S.ActiveSize();
 	out.shadow_changed = S.Changed();
-	out.shadow_ring_direct = S.RingDirect();
 	//	shadow_value/ring_value hold one float4: a matrix reports its first row there
 	//	and the hash of its whole extent.
 	const u32 copy_bytes = bytes < u32(sizeof(Fvector4)) ? bytes : u32(sizeof(Fvector4));

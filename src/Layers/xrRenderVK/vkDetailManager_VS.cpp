@@ -839,16 +839,10 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 
 							//	Re-arm the constant block after the flush. On D3D
 							//	this genuinely remapped a buffer the draw had
-							//	consumed; under VK it does the same thing again -
-							//	VK_ConstantBufferShadow::AccessDirect hands this
-							//	block RING memory, and the batch just flushed
-							//	recorded a draw naming that slice, so this call is
-							//	what takes the next one. Before the write-through
-							//	it was still load-bearing for a weaker reason (the
-							//	dirty flag Access() sets, without which every batch
-							//	after the first drew with the first batch's
-							//	transforms). Either way it must not be hoisted out
-							//	of the loop.
+							//	consumed; under VK it sets the dirty flag Access()
+							//	raises, without which every batch after the first
+							//	drew with the first batch's transforms. It must
+							//	not be hoisted out of the loop.
 							{
 								void* pVData;
 								RCache.get_ConstantDirect(C_array, hw_BatchSize * sizeof(Fvector4) * 4, &pVData, 0, 0);
