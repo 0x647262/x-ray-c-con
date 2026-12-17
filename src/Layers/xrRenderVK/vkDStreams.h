@@ -1,39 +1,35 @@
 // vkDStreams.h : VMA-backed storage behind _VertexStream / _IndexStream.
 //
-// vkDStreams.cpp keeps the ring logic - position, discard id, flush vs
-// append - on top of this buffer; the DX renderers' copy of it is
-// xrRender/R_DStreams.cpp, which R5 does not compile. The two backends differ in
-// how "discard" is made safe:
+// vkDStreams.cpp keeps the ring logic (position, discard id, flush vs append)
+// on top of this buffer; the DX renderers' copy is xrRender/R_DStreams.cpp,
+// which R5 does not compile. The backends differ in how "discard" is made safe:
 //
 //   D3D11 asks the driver: MAP_WRITE_DISCARD hands back fresh storage and the
 //   driver keeps the old contents alive for as long as queued draws need them.
-//   Vulkan has no such call. A persistently mapped VkBuffer rewritten from
-//   offset 0 while last frame's draws are still reading it is a live data race
-//   with no validation error.
+//   Vulkan has no such call: a persistently mapped VkBuffer rewritten from
+//   offset 0 while last frame's draws still read it is a live data race with
+//   no validation error.
 //
 // So the allocation is R5_FRAMES_IN_FLIGHT slices of the requested size and a
-// frame only ever writes its own slice, which the frame loop has already
-// waited on. Offsets handed back by Lock stay slice-relative; the byte base of
-// the current slice comes from FrameBase() and belongs in the vertex/index
-// buffer bind, not in the offsets.
+// frame only writes its own slice, which the frame loop has already waited on.
+// Offsets handed back by Lock stay slice-relative; the byte base of the current
+// slice comes from FrameBase() and belongs in the vertex/index buffer bind, not
+// in the offsets.
 //
-// The slices protect against OTHER frames only. A wrap WITHIN a frame - the
-// engine discards mid-frame routinely, D3D renames the pages for free - used
-// to overwrite this frame's own earliest geometry before the GPU had read
-// any of it, which is how the sky dome layer (the frame's first lock, offset
-// 0 in both streams) could go missing silently. GrowNow (below) removes that
-// failure mode instead of converging on it after the fact: the Lock call
-// that would have wrapped grows the slice right there, copies forward only
-// the bytes THIS frame has already written (the OTHER frames-in-flight
-// slices belong to command buffers already recorded against the OLD buffer,
-// which stays alive - retired, not freed, the same handoff VK_ConstantRing
-// uses - for exactly as long as those command buffers need it), and swaps
-// the buffer in place. The shared stream's mPosition never resets for this;
-// only a genuine new frame does. Draws already recorded before the grow keep
-// naming the OLD VkBuffer object (baked into their own vkCmdBindVertexBuffers
-// call) and are untouched. Draws recorded after it read the CURRENT handle
-// through the embedded wrapper (Buffer()/Handle(), vkDraw.cpp's bind path),
-// so they pick up the new buffer for free with no cache to invalidate.
+// The slices protect against OTHER frames only. A wrap WITHIN a frame (the
+// engine discards mid-frame routinely; D3D renames the pages for free) would
+// overwrite this frame's own earliest geometry before the GPU has read it,
+// silently dropping e.g. the sky dome layer (the frame's first lock). GrowNow
+// (below) prevents that: the Lock call that would have wrapped grows the slice
+// right there, copies forward only the bytes THIS frame has already written,
+// and swaps the buffer in place. The OTHER frames-in-flight slices belong to
+// command buffers already recorded against the OLD buffer, which stays alive
+// (retired, not freed, the same handoff VK_ConstantRing uses) for as long as
+// those need it. The shared stream's mPosition resets only on a genuine new
+// frame. Draws recorded before the grow keep naming the OLD VkBuffer (baked
+// into their vkCmdBindVertexBuffers call); draws recorded after it read the
+// CURRENT handle through the embedded wrapper (Buffer()/Handle(), vkDraw.cpp's
+// bind path), so no cache needs invalidating.
 
 #pragma once
 
@@ -101,7 +97,7 @@ public:
 	//	pointer into a slice too small for the request.
 	BOOL GrowNow(u32 used_prefix_bytes, u32 required_end_bytes);
 
-	// PERF-03a: true high-water for the shared streams, same idea as
+	// True high-water for the shared streams, same idea as
 	// VK_ConstantRing::frame_peak. R_DStreams.h's vk_frame_begin() calls this
 	// with mPosition as its FIRST statement, before mPosition resets to 0
 	// for the new frame - that is the only moment mPosition still reads

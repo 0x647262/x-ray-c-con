@@ -25,7 +25,7 @@
 struct R_constant;
 struct R_constant_load;
 
-// 4A-1 bulk bone-palette write counters (-dxdebug only; increments test
+// Bulk bone-palette write counters (-dxdebug only; increments test
 // dxdebug first). verify_* belong to the 1-in-64-frame check that compares
 // the shadow bytes with what the legacy per-row path writes.
 struct VK_BonePaletteStats

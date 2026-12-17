@@ -60,11 +60,11 @@ struct VkMdiWindow
 };
 void vk_mdi_window_take(VkMdiWindow& out);
 
-// 4A-0a: -dxdebug bone-count histogram, called once per skinned draw from the
+// -dxdebug bone-count histogram, called once per skinned draw from the
 // shared CSkeletonX::_Render (under USE_VK there). Callers test dxdebug first.
 void vk_note_skin_bones(u32 bone_count, bool normal_phase);
 
-// 5A-0a: -dxdebug skinned-draw probe. CSkeletonX::_Render (under USE_VK, after
+// -dxdebug skinned-draw probe. CSkeletonX::_Render (under USE_VK, after
 // testing dxdebug) brackets the one RCache.Render of a skinned draw with
 // begin/end. `parent` is the CKinematics (identity only), `ucalc_time` its
 // UCalc_Time, `bone_count` the palette rows/3 it uploaded, `used_bones` how many
@@ -76,7 +76,7 @@ void vk_skin_probe_begin(const void* parent, u32 ucalc_time, u32 bone_count, u32
                          u32 arrays_declared, bool prev_written, bool remapped);
 void vk_skin_probe_end();
 
-// 5A-0c: -dxdebug wait/creation spike probes, callable from any thread. `kind`
+// -dxdebug wait/creation spike probes, callable from any thread. `kind`
 // 0 = synchronous TexturesVK.CreatePrepared in CTexture::surface_get_for_bind_impl,
 // 1 = UCalc_Mutex acquisition wait (site 0 = CSkeletonX::_Render, 1 =
 // CKinematics::CalculateBones, 2 = CKinematics::Bone_GetAnimPos). Callers test
@@ -86,7 +86,7 @@ void vk_skin_probe_end();
 bool vk_spike_note(u32 kind, u32 site, u64 ticks);
 void vk_spike_event(u32 kind, u32 site, const char* name, u64 ticks);
 
-// W6-F: one 'VK engine hitch:' event line, called from the engine's FrameMove
+// One 'VK engine hitch:' event line, called from the engine's FrameMove
 // (device.cpp, which declares it itself) once a FrameMove client section
 // execution exceeded EngineSectionHitchMs. `label` = "<client>.<section>", `ticks`
 // = QPC ticks of its self time, `frame` = Device.dwFrame. Capped at 2 lines per
@@ -95,8 +95,8 @@ void vk_engine_hitch_event(const char* label, u64 ticks, u32 frame);
 
 // CBackend::Compute's only VK-side call. Takes what PrepareDrawVK reads off
 // `this` directly, as explicit arguments instead - this is a free function in
-// a file CBackend does not grant friendship to, and Compute() (mine to edit,
-// vkR_Backend_Runtime.h) already has the private access to hand them over.
+// a file CBackend does not grant friendship to, and Compute()
+// (vkR_Backend_Runtime.h) already has the private access to hand them over.
 //   cs               - the bound compute shader, cast the same way PrepareDrawVK
 //                       casts vs/ps/gs/hs/ds.
 //   ctable           - the compute shader's reflected constant table (CBackend's
@@ -317,7 +317,7 @@ struct VK_DrawStats
 	u32 descriptor_full_rebuild_surface_generation = 0;
 	u32 descriptor_full_rebuild_rt_generation = 0;
 	u32 descriptor_full_rebuild_other = 0;
-	// 4A-2 partial rebuild: draws on which the same-shader clean-check found failed
+	// Partial rebuild: draws on which the same-shader clean-check found failed
 	// image entries and re-resolved only those in place (PARTIAL MODE of
 	// PrepareDrawVK's assemble) instead of a full assemble(). Such a draw counts as
 	// a full assemble AVOIDED and bumps NO descriptor_full_rebuild_* cause bucket;

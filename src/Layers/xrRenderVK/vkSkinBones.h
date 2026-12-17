@@ -1,4 +1,4 @@
-// vkSkinBones.h : bone-palette slices for skinned draws (5A-2). VK-only.
+// vkSkinBones.h : bone-palette slices for skinned draws. VK-only.
 //
 // A skinned palette is a cbuffer block (R5_SkeletonBones / R5_SkeletonBonesPrev,
 // Rule 6 of vkShaderShim.cpp) when the shader was built with R5_SKIN_BONE_UBO. The
@@ -33,7 +33,7 @@ static constexpr u32 R5_SKIN_BLOCK_BYTES = R5_SKIN_BLOCK_ROWS * 16;
 static constexpr u32 R5_SKIN_MAX_BONES = R5_SKIN_BLOCK_ROWS / 3;
 
 // Bits returned by vk_skin_bones_begin. A kind with neither bit takes the legacy
-// shadow path (set_ca_rows), exactly as before 5A-2.
+// shadow path (set_ca_rows), exactly as without this path.
 enum : u32
 {
 	VKSKIN_CUR_HIT = 1,

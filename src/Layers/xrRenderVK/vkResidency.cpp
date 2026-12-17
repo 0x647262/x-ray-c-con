@@ -1,59 +1,55 @@
-// vkResidency.cpp : manual residency requests PLUS the
-// automatic demand-aware residency controller layered on it
-// (r__vk_residency_auto, xrRender_console.cpp - default 1). See
-// vkResidency.h for the shared pipeline contract; this file's own sections
-// below cover what is unique to each half.
+// vkResidency.cpp : manual residency requests PLUS the automatic demand-aware
+// residency controller layered on it (r__vk_residency_auto,
+// xrRender_console.cpp - default 1). See vkResidency.h for the shared pipeline
+// contract; the sections below cover what is unique to each half.
 //
 // Locking: s_vk_residency_guard is the ONE lock for everything this file
-// touches on shared state - every field of CTexture::vk_residency (including
-// vk_residency_generation - see SH_Texture.h's SVkResidency comment for why
-// a plain u32 under this lock is correct where a lock-free atomic would not
-// be enough by itself), whether residency_tasks is currently admitting new
-// work, and the per-texture in-flight-worker count CTexture::Unload's wait
-// spins on. A single lock rather than the admission-vs-state split
-// vkResourceManager_Resources.cpp uses for textures_load_tasks is
-// deliberate: this file's admission decision (generation bump + Building
-// state + in-flight-count increment + task enqueue) and CTexture::Unload's
-// cancellation (Unloading state + generation bump) and its wait (task_pending
-// check) all have to be atomic with EACH OTHER, not just internally
-// consistent - splitting them across two locks leaves a window between "this
-// request has committed to running a worker" (state == Building) and "that
-// worker is visible to CTexture::Unload's wait" that a two-lock design
-// cannot close without yet another handshake. One lock, held for each of
-// those decisions in full (never just around individual field touches),
-// makes "a worker touches pSurface" and "Unload starts tearing pSurface
-// down" strictly ordered instead of merely close in time. The automatic
-// controller's own file-local bookkeeping below (scan cursor, auto action
-// counters, last-auto-action snapshot for the console status line) is
-// small and touched only from the render thread's tick plus the console's
-// read of the status line - it rides the SAME lock rather than adding a
-// second one, for the same "one lock, not two" reasoning.
+// touches on shared state: every field of CTexture::vk_residency (including
+// vk_residency_generation - see SH_Texture.h's SVkResidency comment for why a
+// plain u32 under this lock is correct where a lock-free atomic alone would
+// not be), whether residency_tasks is currently admitting new work, and the
+// per-texture in-flight-worker count CTexture::Unload's wait spins on. One
+// lock rather than the admission-vs-state split vkResourceManager_Resources.cpp
+// uses for textures_load_tasks is deliberate: this file's admission decision
+// (generation bump + Building state + in-flight-count increment + task
+// enqueue), CTexture::Unload's cancellation (Unloading state + generation
+// bump) and its wait (task_pending check) must be atomic with EACH OTHER. A
+// two-lock design leaves a window between "this request committed to a
+// worker" (state == Building) and "that worker is visible to Unload's wait"
+// that it cannot close without another handshake. Held for each decision in
+// full (never just around single field touches), it makes "a worker touches
+// pSurface" and "Unload tears pSurface down" strictly ordered. The automatic
+// controller's file-local bookkeeping (scan cursor, auto action counters,
+// last-auto-action snapshot for the console status line) is touched only from
+// the render thread's tick plus the console's status read, and rides the SAME
+// lock for the same reason.
 //
-// task_group::run() only schedules a lambda; holding this lock across the
-// enqueue call itself (admission and the tick's publish/discard both do)
-// costs nothing blocking, same as r5_texture_task_admit_load already holds
-// s_texture_task_guard across its own textures_load_tasks.run() call.
+// task_group::run() only schedules a lambda, so holding this lock across the
+// enqueue call (admission and the tick's publish/discard both do) costs
+// nothing blocking, as r5_texture_task_admit_load does with
+// s_texture_task_guard around its own textures_load_tasks.run() call.
 //
-// AUTOMATIC CONTROLLER - overview (full detail sits beside each piece
-// below): r5_vk_residency_tick(), already called once per frame from
-// CRender::Begin (r5_stubs.cpp) to drain manual completions, ALSO drives a
-// throttled scan/rank/admit pass when r__vk_residency_auto is set -
-// k_auto_tick_interval_frames apart, never per-draw, never a full census
-// in one call (a bounded, cursor-resumed batch, mirroring
-// CResourceManager::EvictStalledTextures' own cursor walk). Each pass:
+// AUTOMATIC CONTROLLER - overview (detail sits beside each piece below):
+// r5_vk_residency_tick(), called once per frame from CRender::Begin
+// (r5_stubs.cpp) to drain manual completions, ALSO drives a throttled
+// scan/rank/admit pass when r__vk_residency_auto is set: k_auto_tick_interval_frames
+// apart, never per-draw, never a full census in one call (a bounded,
+// cursor-resumed batch, like CResourceManager::EvictStalledTextures' own
+// cursor walk). Each pass:
 // (a) snapshots a bounded batch of strong texture refs with creationGuard
-// released before any policy read (CResourceManager::SnapshotTextures);
+//     released before any policy read (CResourceManager::SnapshotTextures);
 // (b) computes ONE pressure/headroom snapshot for the whole pass
-// (r5_vk_residency_auto_pressure) from VmaBudget plus a measured reserve;
+//     (r5_vk_residency_auto_pressure) from VmaBudget plus a measured reserve;
 // (c) computes each eligible texture's wanted_skip from its render-thread
-// demand fields (CTexture::vk_demand_*, SH_Texture.h) or a conservative
-// recency fallback; (d) ranks demotion/promotion candidates and admits a
-// BOUNDED BATCH of transitions (k_auto_actions_per_scan actions, or
-// k_auto_scan_byte_budget_bytes total requested/credited bytes, whichever
-// binds first - see r5_vk_residency_auto_scan's own "Bounded per-scan
-// admission loop" comment) through the SAME r5_vk_residency_admit core the
-// manual command uses - never a second worker pipeline, never a
-// console/string lookup.
+//     demand fields (CTexture::vk_demand_*, SH_Texture.h) or a conservative
+//     recency fallback;
+// (d) ranks demotion/promotion candidates and admits a BOUNDED BATCH of
+//     transitions (k_auto_actions_per_scan actions, or
+//     k_auto_scan_byte_budget_bytes total requested/credited bytes, whichever
+//     binds first; see r5_vk_residency_auto_scan's "Bounded per-scan admission
+//     loop" comment) through the SAME r5_vk_residency_admit core the manual
+//     command uses: never a second worker pipeline, never a console/string
+//     lookup.
 
 #include "stdafx.h"
 #include "../xrRender/RenderDebug.h"
@@ -167,25 +163,18 @@ namespace
 	// controller and the always-on load-time gate, so it is not duplicated in
 	// this policy.
 
-	// Tick cadence: the scan/rank/admit pass below runs on whichever comes
-	// FIRST - every Kth r5_vk_residency_tick() call, or once the wall-clock
-	// interval has elapsed. Still a "slow render-thread tick", never per-
-	// draw, never every frame.
-	//
-	// The frame counter alone was the bug. 15 frames is ~250 ms at 60 fps,
-	// but the interval is in FRAMES, so when frame time collapses under
-	// memory pressure the reclamation rate collapses with it - exactly when
-	// it is needed most. Measured: one census sweep took 45663 ms against a
-	// 374-425 ms norm, which is ~8100 textures / 512 per batch = 16 batches
-	// x 15 frames x ~190 ms/frame. Reclamation managed 112 demote requests
-	// in that window while 6218 loads arrived, 3169 of them at effective
-	// skip 4. The render thread was NOT stalled - it ran at ~5 fps - so the
-	// frame gate was discarding 14 of every 15 wall-clock opportunities.
-	//
-	// 250 ms is deliberately the 60 fps equivalent of 15 frames, so the
-	// steady-state cadence is unchanged and only sub-60 fps behaviour
-	// differs. Fixed, not a cvar, per this block's own convention above:
-	// r__vk_residency_auto remains the controller's only switch.
+	// Tick cadence: the scan/rank/admit pass below runs on whichever comes FIRST -
+	// every Kth r5_vk_residency_tick() call, or once the wall-clock interval has
+	// elapsed. Still a "slow render-thread tick", never per-draw, never every
+	// frame.
+	// A frame counter alone is not enough: the interval is in FRAMES, so when
+	// frame time collapses under memory pressure the reclamation rate collapses
+	// with it, exactly when it is needed most (a census sweep of ~16 batches x 15
+	// frames at ~190 ms/frame takes tens of seconds). The wall-clock bound removes
+	// that. 250 ms is deliberately the 60 fps equivalent of 15 frames, so the
+	// steady-state cadence is unchanged and only sub-60 fps behaviour differs.
+	// Fixed, not a cvar, per this block's convention above: r__vk_residency_auto
+	// remains the controller's only switch.
 	constexpr u32 k_auto_tick_interval_frames = 15;
 	constexpr u32 k_auto_tick_interval_ms = 250;
 	// Bounded per-tick enumeration batch - mirrors ps_r__tex_evict_batch_size's
@@ -255,23 +244,19 @@ namespace
 	// two drifting apart. AutoPressureSnapshot below just reads the
 	// breakdown back out.
 	//
-	// Bounded per-SCAN action budget: the previous "one winner per tick"
-	// design serialized recovery of a large under-resident backlog one
-	// texture at a time, at the tick cadence (k_auto_tick_interval_frames,
-	// ~4 Hz) regardless of how many candidates were actually found - run
-	// evidence saw 2000+ demote candidates in a single scan batch under
-	// sustained raw-critical pressure, with actual admissions crawling at
-	// ~4-7/sec (exactly the "one per ~4 Hz tick" ceiling) and the backlog
-	// never converging. Both bounds below are independent accounting from
-	// the standing pool (k_auto_candidate_pool_count/_bytes below) - the
-	// pool bounds OUTSTANDING work across many ticks; these bound the RATE
-	// a single scan may admit, on top of it, and both had to rise together:
-	// raising only the action count while the standing pool stayed at its
-	// old depth would have let the pool's own `pool_room_for` check close
-	// every lane after the first handful of picks regardless. Ranking stays
-	// authoritative either way: the loop always takes the CURRENT best
-	// remaining candidate in each lane and stops the instant one does not
-	// fit/fund, it never skips down to a cheaper, lower-ranked one.
+	// Bounded per-SCAN action budget: a single "one winner per tick" admission
+	// would serialize recovery of a large under-resident backlog at the tick
+	// cadence (k_auto_tick_interval_frames, ~4 Hz) regardless of how many
+	// candidates were found, and the backlog would never converge. Both bounds
+	// below are independent accounting from the standing pool
+	// (k_auto_candidate_pool_count/_bytes below): the pool bounds OUTSTANDING work
+	// across many ticks, these bound the RATE a single scan may admit on top of
+	// it. They must rise together: raising only the action count while the pool
+	// stays shallow lets the pool's `pool_room_for` check close every lane after
+	// the first handful of picks. Ranking stays authoritative: the loop always
+	// takes the CURRENT best remaining candidate in each lane and stops the
+	// instant one does not fit/fund; it never skips down to a cheaper,
+	// lower-ranked one.
 	constexpr u32 k_auto_actions_per_scan = 64;
 	constexpr u64 k_auto_scan_byte_budget_bytes = 128ull << 20; // 128 MiB requested (promote) + credited (demote-saved) per scan
 	// Controller's own standing in-flight footprint cap - independent of
@@ -377,40 +362,36 @@ namespace
 	u32 s_auto_last_promote_backlog = 0;  // this scan's promote deficit (mips) left unresolved when the loop stopped
 	s32 s_auto_promote_backlog_trend = 0;
 	u32 s_auto_reject_ineligible = 0, s_auto_reject_pending = 0, s_auto_reject_dwell = 0, s_auto_reject_no_fit = 0;
-	// --- Promote-gate attribution (investigation: rt_bytes reserve exclusion
-	// closed usage to within ~1-2% of target; two open questions remain
-	// about whether/how that starves promotion recovery - see the TODOs at
-	// the can_grow hysteresis check and the raw_critical promote-pool gate
-	// further down, and log_promote_gate_attribution's own comment for how
-	// these are reported). Session-cumulative, same "read under
-	// s_vk_residency_guard" convention as every other s_auto_* counter
-	// above. Mutually exclusive per scan by construction:
-	// s_auto_gate_no_demand counts scans where NO texture was under-
-	// resident at all (promote_deficit_sum == 0); s_auto_gate_
-	// raw_critical_suppressed counts scans where real deficit existed
-	// (promote_deficit_sum > 0) but raw_critical was true for this scan's
-	// own pressure snapshot (read once at scan start, never resampled
-	// mid-scan),
-	// so the promote pool was never populated - see the "Collected in
-	// EVERY regime except raw_critical" comment at the promote-pool push.
-	// s_auto_gate_can_grow_hysteresis counts the dead-band hold
-	// (0 < headroom < k_auto_hysteresis_bytes on either term) - a whole-
-	// batch hold before any texture is even scanned. s_auto_gate_
-	// credit_underfunded counts over_target promote attempts that fit the
-	// raw/pool caps but exceeded remaining_credit specifically ("needs
-	// more published demote credit"), as opposed to any other no-fit
-	// reason already folded into s_auto_reject_no_fit above.
+	// --- Promote-gate attribution (see the TODOs at the can_grow hysteresis check
+	// and the raw_critical promote-pool gate further down, and
+	// log_promote_gate_attribution's comment for how these are reported).
+	// Session-cumulative, same "read under s_vk_residency_guard" convention as
+	// every other s_auto_* counter above. Mutually exclusive per scan by
+	// construction:
+	//   - s_auto_gate_no_demand: scans where NO texture was under-resident
+	//     (promote_deficit_sum == 0).
+	//   - s_auto_gate_raw_critical_suppressed: real deficit existed
+	//     (promote_deficit_sum > 0) but raw_critical was true for this scan's
+	//     pressure snapshot (read once at scan start, never resampled mid-scan),
+	//     so the promote pool was never populated (see "Collected in EVERY regime
+	//     except raw_critical" at the promote-pool push).
+	//   - s_auto_gate_can_grow_hysteresis: the dead-band hold (0 < headroom <
+	//     k_auto_hysteresis_bytes on either term), a whole-batch hold before any
+	//     texture is scanned.
+	//   - s_auto_gate_credit_underfunded: over_target promote attempts that fit
+	//     the raw/pool caps but exceeded remaining_credit ("needs more published
+	//     demote credit"), as opposed to any other no-fit reason already folded
+	//     into s_auto_reject_no_fit.
 	//
-	// s_auto_gate_scans_total is the reconstruction denominator for the
-	// three scan-level buckets above: incremented exactly once per scan at
-	// EITHER classification branch (dead_band, or the no_demand/
-	// raw_critical_suppressed check below), monotonic and NEVER
-	// reset - unlike s_census_ticks/s_census_raw_critical_ticks, which
-	// flush_census zeroes every sweep boundary and so cannot safely anchor
-	// a delta across this closure's own 5s log window. A window's (delta
-	// no_demand + delta raw_critical_suppressed + delta hysteresis) versus
-	// delta scans_total reconstructs the per-scan mix for scans this
-	// throttle skipped logging individually.
+	// s_auto_gate_scans_total is the denominator for the three scan-level buckets:
+	// incremented once per scan at EITHER classification branch (dead_band, or the
+	// no_demand/raw_critical_suppressed check below), monotonic and NEVER reset,
+	// unlike s_census_ticks/s_census_raw_critical_ticks, which flush_census zeroes
+	// every sweep boundary and which therefore cannot anchor a delta across this
+	// closure's 5 s log window. A window's (delta no_demand + delta
+	// raw_critical_suppressed + delta hysteresis) versus delta scans_total
+	// reconstructs the per-scan mix for scans this throttle skipped logging
+	// individually.
 	u32 s_auto_gate_scans_total = 0;
 	u32 s_auto_gate_no_demand = 0;
 	u32 s_auto_gate_raw_critical_suppressed = 0;
@@ -430,8 +411,7 @@ namespace
 	// population it is drawn from.
 	u32 s_auto_demote_regime_suppressed = 0;
 	// Sub-breakdown of s_auto_reject_ineligible above - by far the largest
-	// reject bucket in captured evidence (e.g. 2489 of 4040 scanned in one
-	// run) with nothing previously explaining WHICH eligibility test fired.
+	// reject bucket - naming WHICH eligibility test fired.
 	// One counter per distinct `++reject_ineligible;` site in the scan
 	// loop, in source order: user texture or the ref went stale, video/
 	// media texture (Theora/AVI/seq/gif - never residency-managed),
@@ -486,38 +466,33 @@ namespace
 	xr_vector<Completion> s_completions;
 
 	// --- Allocator-call attribution (dxdebug, wall-clock throttled) ------
-	// Two counters, both scoped to what this file can actually measure:
+	// Two counters, both scoped to what this file can measure:
 	//   - s_alloc_admissions_window: how many times s_residency_tasks.run()
-	//     (below, r5_vk_residency_admit) launched a PPL chore this window.
-	//     MSVC's task_group::run<F> allocates that chore via plain `new`
-	//     (concrt.h _InternalAlloc), and task_handle<F> (ppl.h) declares no
-	//     operator new override, so it resolves to the SAME overridden
-	//     global operator new the rest of this process uses
-	//     (xrMemory.h:132-142) - a real heap allocation per admission, not
-	//     a candidate/rejected count. Manual and auto admissions are not
-	//     distinguished here; both call the same run() site.
+	//     (r5_vk_residency_admit) launched a PPL chore this window. MSVC's
+	//     task_group::run<F> allocates that chore via plain `new` (concrt.h
+	//     _InternalAlloc) and task_handle<F> (ppl.h) declares no operator new
+	//     override, so it resolves to the process-wide overridden global operator
+	//     new (xrMemory.h): a real heap allocation per admission, not a
+	//     candidate/rejected count. Manual and auto admissions are not
+	//     distinguished; both call the same run() site.
 	//   - s_alloc_completions_window: how many Completion entries
-	//     r5_vk_residency_tick drained this window (publish, discard, and
-	//     failure all count). Each drained entry causes at least one
-	//     RendererLog call in that loop; whether any given RendererLog call actually
-	//     allocates depends on the shared logger's LogRecord::Message
-	//     (xrCore/log.h:141, an xr_string - allocates unless the formatted
-	//     body fits its small-string buffer) and on the dedicated sink
-	//     being open, so this is a call count, not a proven allocation
-	//     count; some completions emit more than one such call (e.g. a
-	//     published demotion also logs its credit line).
+	//     r5_vk_residency_tick drained this window (publish, discard and failure
+	//     all count). Each drained entry causes at least one RendererLog call;
+	//     whether a given call allocates depends on the logger's
+	//     LogRecord::Message (xrCore/log.h, an xr_string that allocates unless the
+	//     body fits its small-string buffer) and on the dedicated sink being open,
+	//     so this is a call count, not a proven allocation count; some completions
+	//     emit more than one such call (a published demotion also logs its credit
+	//     line).
 	// Neither counter is a substitute for the rs_stats "Memory:" line
-	// (xrEngine/Stats.cpp:188-191,323 - a peak-hold+EMA of the process-wide
-	// Memory.stat_calls heap-manager call count, not bytes). Correlating
-	// these against that counter is deliberately NOT attempted: it is a
-	// plain (non-atomic) u32 written from every thread that ever calls
-	// new/delete/mem_alloc, including the residency worker pool and the
-	// texture loader pool, and a throttle does not make an unsynchronized
-	// read of it defined behaviour. That correlation needs Memory.
-	// stat_calls made atomic first (xrCore/xrMemory.h, outside this file's
-	// lane). Both counters below are instead collected under
-	// s_vk_residency_guard/s_completion_guard, the same locks this file
-	// already uses everywhere else, so they are race-free.
+	// (xrEngine/Stats.cpp, a peak-hold+EMA of the process-wide Memory.stat_calls
+	// heap-manager call count, not bytes). Correlating them is deliberately NOT
+	// attempted: Memory.stat_calls is a plain (non-atomic) u32 written from every
+	// thread that calls new/delete/mem_alloc, including the residency worker pool
+	// and the texture loader pool, so an unsynchronized read is not defined
+	// behaviour; it would first have to be made atomic (xrCore/xrMemory.h). Both
+	// counters here are collected under s_vk_residency_guard/s_completion_guard,
+	// the same locks this file uses everywhere else, so they are race-free.
 	u32 s_alloc_admissions_window = 0;   // s_residency_tasks.run() launches this window
 	u32 s_alloc_completions_window = 0;  // r5_vk_residency_tick drain events this window
 	u32 s_last_alloc_attrib_log_ms = 0;
@@ -779,15 +754,11 @@ namespace
 
 		if (is_manual)
 			Msg("- vk_residency: '%s' skip %u -> %u requested (gen %u)", name, current_skip, skip, generation);
-		// Auto-path admission used to ALSO log its own "admitted (gen %u)"
-		// line here - a real second RendererLog for every auto admission, on top
-		// of r5_vk_residency_auto_scan's own richer ranked-pool detail line
-		// for the identical event. Folded into that caller's admission-
-		// event window instead (out_generation lets its bounded sample
-		// carry this generation number too) - see that window's own
-		// declaration comment (r5_vk_residency_auto_scan, this file) for
-		// the full accounting. Manual (operator console command)
-		// admissions stay on the Msg line above unchanged - they are
+		// Auto-path admission logs nothing here: r5_vk_residency_auto_scan folds
+		// each admission into its admission-event window (out_generation lets
+		// the bounded sample carry this generation number), see that window's
+		// declaration comment in this file for the accounting. Manual (operator
+		// console command) admissions keep the Msg line above - they are
 		// operator-paced, never a per-frame automatic source.
 		if (out_generation)
 			*out_generation = generation;
@@ -1078,7 +1049,7 @@ namespace
 		static u64 s_census_resident_bytes = 0;
 		// Corpus-wide resident-vs-wanted DISTRIBUTION, not just the two
 		// scalars above. `tracked`/`below wanted` above answer "how many are
-		// short"; this answers the separate, previously unmeasured question -
+		// short"; this answers the separate question -
 		// whether a DONOR supply (textures sharper than their own wanted skip)
 		// exists at all to fund that shortfall. Every existing demote/promote-
 		// candidate counter is either BATCH-scoped (k_auto_scan_batch, one
@@ -1141,7 +1112,7 @@ namespace
 		// lines below in the scan loop's own lock-guarded block) but
 		// SWEEP-scoped like the rest of this census, so the floor line's
 		// denominator is "this one corpus pass", never a growing multi-
-		// sweep total. Every bucket now carries a real measured
+		// sweep total. Every bucket carries a real measured
 		// VK_TextureRegistry::ImageBytes() figure, never an assumed zero -
 		// ImageBytes() itself already returns 0 for VK_NULL_HANDLE or an
 		// untracked handle, so it is safe to call unconditionally and it
@@ -1159,15 +1130,13 @@ namespace
 		// cross-reference the separate 1 Hz "VK residency pressure:" gauge
 		// against wall-clock time by hand.
 		static u32 s_census_ticks = 0, s_census_raw_critical_ticks = 0, s_census_over_target_ticks = 0;
-		// Publishes the sweep census (see the block comment above) and
-		// resets it for the next sweep. Called from the one point this
-		// function can observe "the cursor just emptied" - the normal
-		// end-of-loop path below. Unlike an earlier version of this
-		// function, !pressure_ok and dead_band no longer skip the
-		// classification loop above (see the COVERAGE FIX comment on
-		// pressure_ok's declaration further down), so every batch
-		// SnapshotTextures hands back is folded into this census - there is
-		// no more "skipped batch" case to disclose here.
+		// Publishes the sweep census (see the block comment above) and resets it
+		// for the next sweep. Called from the one point this function can
+		// observe "the cursor just emptied" - the normal end-of-loop path below.
+		// !pressure_ok and dead_band do not skip the classification loop above
+		// (see the scan-coverage comment on pressure_ok's declaration further
+		// down), so every batch SnapshotTextures hands back is folded into this
+		// census; there is no "skipped batch" case to disclose here.
 		// Populated below, after the classification loop (REGIME LANE
 		// section) determines this tick's regime - declared here, ahead of
 		// flush_census's definition, purely so flush_census's [&] capture
@@ -1197,11 +1166,11 @@ namespace
 			u64 census_target = 0, census_usage = 0, census_raw_budget = 0;
 			HWVK.DeviceLocalStreamingBudget(census_target, census_usage, &census_raw_budget);
 
-			// --- FLOOR LANE (Tier 1 enabler) --------------------------------
+			// --- FLOOR LANE --------------------------------
 			// ATTAINABLE FLOOR: the device-local texture bytes that would
 			// remain if every demotion-eligible texture sat at its own
 			// wanted skip (eligible_at_wanted, the SAME sum
-			// s_census_wanted_bytes below now always accumulates) plus
+			// s_census_wanted_bytes below always accumulates) plus
 			// the full current cost of every ineligible texture this
 			// sweep saw. Decides whether the streaming target is even
 			// reachable by demotion alone: floor_vs_target > 0 means it
@@ -1218,20 +1187,16 @@ namespace
 			// whole-population net would mix in under-resident textures,
 			// which need MORE bytes at their own wanted than they hold
 			// today, understating or hiding real demotion savings).
-			// s_census_over_resident_bytes sums current-minus-at-wanted
-			// ONLY for the diff<0 (over-resident) subset (see the
-			// histogram entry below, now unconditional for exactly this
-			// field) - nonnegative by construction, the same "bytes
-			// recoverable if demoted to own wanted" definition the
-			// 6145 MB figure in this task's own measured evidence used.
+			// s_census_over_resident_bytes sums current-minus-at-wanted ONLY for the
+			// diff<0 (over-resident) subset (see the histogram entry below,
+			// unconditional for exactly this field), so it is nonnegative by
+			// construction: the "bytes recoverable if demoted to own wanted" figure.
 			const u64 recoverable_bytes = s_census_over_resident_bytes;
 			const s64 floor_vs_target_delta_bytes = s64(attainable_floor_bytes) - s64(census_target);
-			// Decoupled from dxdebug (was `if (dxdebug && ...)`): the
-			// FLOOR LANE below must emit with NO -dxdebug, so the shared
-			// 5 s throttle gates on time alone and the pre-existing
-			// debug-only detail (histogram, over-resident top-N) moves
-			// into its own dxdebug check further down, still on this
-			// SAME timer - no second timer added.
+			// Not gated on dxdebug: the FLOOR LANE below must emit with NO
+			// -dxdebug, so the shared 5 s throttle gates on time alone, and the
+			// debug-only detail (histogram, over-resident top-N) sits in its own
+			// dxdebug check further down, on this SAME timer (no second timer).
 			if (RenderDebug::Throttled(s_last_census_log_ms, 5000))
 			{
 				RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
@@ -1460,24 +1425,16 @@ namespace
 		}
 
 		const AutoPressureSnapshot pressure = r5_vk_residency_auto_pressure();
-		// COVERAGE FIX (was the dominant cause of "TRUNCATED: ~N textures
-		// unscanned this sweep" and "scanned=0" window reports): this used
-		// to return here before a single texture was examined, yet
-		// SnapshotTextures above had ALREADY advanced the cursor and
-		// consumed this tick's k_auto_scan_batch entries - so an allocator-
-		// not-ready tick silently dropped its whole batch from the sweep
-		// (the dead-band branch further down did the exact same thing).
-		// The classification loop below is pure texture-state bookkeeping -
-		// it never reads `pressure` - so it needs no valid snapshot to run.
-		// pressure_ok now gates only the PRESSURE-DEPENDENT decisions
+		// Scan coverage: the classification loop below is pure texture-state
+		// bookkeeping and never reads `pressure`, so it needs no valid snapshot
+		// to run. pressure_ok gates only the PRESSURE-DEPENDENT decisions
 		// (regime classification, ranking, admission) further down; the
-		// scan/census pass always runs whenever SnapshotTextures hands back
-		// a non-empty batch, guaranteeing a full sweep within
-		// ceil(corpus/k_auto_scan_batch) ticks - see the "VK residency
-		// sweep #%u" log a few lines above for the measured period,
-		// unaffected by this change (SnapshotTextures already ran on every
-		// tick before this fix too; only whether the batch got EXAMINED
-		// changes).
+		// scan/census pass always runs whenever SnapshotTextures hands back a
+		// non-empty batch, which guarantees a full sweep within
+		// ceil(corpus/k_auto_scan_batch) ticks. Returning early here would
+		// silently drop the batch from the sweep, because SnapshotTextures has
+		// already advanced the cursor and consumed this tick's k_auto_scan_batch
+		// entries (the dead-band branch further down has the same constraint).
 		const bool pressure_ok = !!pressure.available;
 		LPCSTR reason = pressure_ok ? nullptr
 		    : "allocator not ready yet - scanned for census only, no actions this tick";
@@ -1536,27 +1493,21 @@ namespace
 		}
 
 		// --- Automatic controller: per-scan promote-gate attribution -------
-		// The reject_ineligible/pending/dwell/no-fit buckets above cannot
-		// tell apart WHY a scan produced zero (or few) promotions: raw_
-		// critical suppression never touches ANY of them - see the
-		// "Collected in EVERY regime except raw_critical" comment at the
-		// promote-pool push further down, where no candidate is even formed
-		// - and the hysteresis dead-band hold a few lines down returns
-		// before a single texture is scanned. Across two captured runs of
-		// the same scene, promote candidates were nonzero in only 2 of 176
-		// scans (run 1: 174 promote requests / 124 publishes total) versus
-		// 0 of 140 scans (run 2: 0 of 0) - an intermittent outcome that
-		// reject_no_fit/reject_dwell/reject_pending (all 0 in every scan of
-		// both runs) cannot explain either way. This closure is that
-		// answer: one line naming all four candidate gates below, plus why
+		// The reject_ineligible/pending/dwell/no-fit buckets above cannot tell
+		// apart WHY a scan produced zero (or few) promotions: raw_critical
+		// suppression never touches any of them (see "Collected in EVERY regime
+		// except raw_critical" at the promote-pool push further down, where no
+		// candidate is even formed), and the hysteresis dead-band hold a few
+		// lines down returns before a single texture is scanned. This closure
+		// answers that: one line naming all four candidate gates below, plus why
 		// the largest existing reject bucket (ineligible) actually rejected.
 		//
 		// Device.dwTimeGlobal, not do_periodic_log's frame-based cadence:
-		// dead_band/!pressure_ok scans can dominate for many consecutive
-		// ticks, so a genuinely wall-clock-throttled sink (same pattern as
-		// flush_census's s_last_census_log_ms above) is the only way this
-		// keeps reporting through a long hold instead of waiting on
-		// do_periodic_log's own ~1 Hz frame-count coincidence.
+		// dead_band/!pressure_ok scans can dominate for many consecutive ticks,
+		// so a genuinely wall-clock-throttled sink (same pattern as
+		// flush_census's s_last_census_log_ms above) is the only way this keeps
+		// reporting through a long hold instead of waiting on do_periodic_log's
+		// own ~1 Hz frame-count coincidence.
 		static u32 s_last_promote_gate_log_ms = 0;
 		auto log_promote_gate_attribution = [&](LPCSTR this_scan_note)
 		{
@@ -1675,22 +1626,18 @@ namespace
 		// It does NOT keep demoting toward an unreachable number, and it does
 		// NOT escalate to eviction on a soft signal. Deterministic, bounded,
 		// and visible in the evidence.
-		// RESOLVED (2026-09-04, two paired runs: bba71989bdd042ec-xray-
-		// 20260904t025755.940z.log and 359dea7fd7adca6e-xray-
-		// 20260904t035145.896z.log): the hysteresis dead band WAS the gate
-		// that binds. After the load burst rebalanced, every remaining tick
-		// of both runs classified dead_band at target_headroom 28 MB / 41 MB
-		// with 25-168 promote candidates and 66-730 MB of deficit, 0 demote
-		// candidates formed (form_candidates=false), and 1-1.8 GB of raw
-		// headroom idle - textures stayed blurry for the whole session.
-		// So "at target" is not 0 headroom but anywhere inside the band:
-		// over_target now begins at target_headroom < k_auto_hysteresis_bytes,
-		// which is the redistribution regime (demote cold, fund demanded
-		// promotions out of the credit). The band still does its
-		// anti-oscillation job between over_target and can_grow: growth
-		// needs a full band of clear headroom, redistribution runs until it
-		// is there. dead_band now only covers raw headroom inside the band
-		// with the target clear - a genuine driver-margin hold.
+		// The hysteresis dead band must not be where the controller idles at
+		// target: with target_headroom anywhere inside the band, promote
+		// candidates and deficit can exist while 0 demote candidates form
+		// (form_candidates=false) and plenty of raw headroom sits idle, leaving
+		// textures blurry for the whole session. So "at target" is not 0 headroom
+		// but anywhere inside the band: over_target begins at target_headroom <
+		// k_auto_hysteresis_bytes, which is the redistribution regime (demote
+		// cold, fund demanded promotions out of the credit). The band still does
+		// its anti-oscillation job between over_target and can_grow: growth needs
+		// a full band of clear headroom, redistribution runs until it is there.
+		// dead_band only covers raw headroom inside the band with the target
+		// clear, a genuine driver-margin hold.
 		const BOOL raw_critical = pressure_ok && (0 == pressure.raw_headroom_bytes);
 		const BOOL over_target = pressure_ok && (pressure.target_headroom_bytes < k_auto_hysteresis_bytes);
 		const BOOL must_demote = raw_critical || over_target;
@@ -1705,7 +1652,7 @@ namespace
 		// in EVERY regime including dead_band and !pressure_ok, so those
 		// pools double as an honest "how much backlog exists but was
 		// deferred" reading even on a tick that admits nothing (see this
-		// function's COVERAGE FIX comment above pressure_ok's declaration).
+		// function's scan-coverage comment above pressure_ok's declaration).
 		const bool dead_band = pressure_ok && !must_demote && !can_grow;
 		const bool form_candidates = !!must_demote || !!can_grow;
 		++s_census_ticks;
@@ -1814,7 +1761,7 @@ namespace
 
 		// BATCHED REGISTRY SNAPSHOT: every per-texture TexturesVK read the
 		// loop below makes (Shape, ImageBytes, EstimateBytesAtSkip,
-		// EstimateDemotedBytes - 3-7 m_guard locks per texture before) is
+		// EstimateDemotedBytes - 3-7 m_guard locks per texture if read one by one) is
 		// answered from this one SnapshotForScan call, i.e. ONE m_guard
 		// acquisition for the whole batch. Keyed by the surface handle read
 		// here; snap_for() below re-snapshots a single entry only if the
@@ -1939,12 +1886,11 @@ namespace
 			++s_census_examined;
 
 			const u32 wanted = r5_vk_residency_auto_wanted(t, width, height, resident_skip, requested_skip, original_mips, now);
-			// FLOOR LANE ("VK vram floor:" eligible_now/eligible_at_wanted)
-			// needs this pair unconditionally now - no longer dxdebug-only.
-			// Same two registry reads per eligible texture as before
-			// (ImageBytes, EstimateBytesAtSkip), now answered from the
-			// batch snapshot with no lock, simply unconditional instead of
-			// gated - still zero extra passes over the population.
+			// FLOOR LANE ("VK vram floor:" eligible_now/eligible_at_wanted) needs
+			// this pair unconditionally (not only under dxdebug): the same two
+			// registry reads per eligible texture (ImageBytes,
+			// EstimateBytesAtSkip), answered from the batch snapshot with no lock,
+			// so no extra pass over the population.
 			s_census_resident_bytes += snap.bytes;
 			s_census_wanted_bytes += VK_TextureRegistry::EstimateBytesAtSkipOf(snap, resident_skip, wanted, original_mips);
 			const bool fresh_demand = r5_vk_residency_demand_fresh(t, now);
@@ -2065,35 +2011,25 @@ namespace
 				// signal asks for, which is exactly the state a load-time
 				// HeapPressureSkip leaves a texture in. The recovery pool.
 				//
-				// TODO(rt_bytes/residency capacity investigation): this
-				// suppression is INVISIBLE in every existing reject bucket
-				// by construction - no promote candidate is formed here at
-				// all, so it never touches reject_no_fit/reject_dwell/
-				// reject_pending. Measured raw free (r5_vk_residency_auto_
-				// pressure's raw_free_bytes) dropped to 252 MB, 2 MB and
-				// 0 MB at various points against a reserve of ~337-350 MB
-				// in the captured runs, so raw_headroom_bytes == 0 (i.e.
-				// raw_critical TRUE, this branch suppressing) held for much
-				// of the session. Yet across the same two runs the outcome
-				// was intermittent: promote candidates were nonzero in only
-				// 2 of 176 scans in run 1 (174 promote requests / 124
-				// publishes) versus 0 of 140 scans in run 2 (0 of 0), with
-				// reject_no_fit/reject_dwell/reject_pending all 0
-				// throughout both - unable to say whether a scan's zero
-				// candidates meant genuinely no demand or this suppression
-				// hid real demand.
+				// TODO: this suppression is INVISIBLE in every existing reject
+				// bucket by construction: no promote candidate is formed here at
+				// all, so it never touches
+				// reject_no_fit/reject_dwell/reject_pending. When raw free
+				// (r5_vk_residency_auto_pressure's raw_free_bytes) sits at or
+				// below the reserve, raw_headroom_bytes == 0 (raw_critical TRUE)
+				// and this branch suppresses, so a scan with zero promote
+				// candidates cannot say whether there was genuinely no demand or
+				// this suppression hid real demand.
 				//
 				// s_auto_gate_raw_critical_suppressed
-				// (log_promote_gate_attribution, near this function's top)
-				// exists for exactly this: it only increments when
-				// promote_deficit_sum > 0 (real demand existed THIS scan)
-				// AND raw_critical was true for THIS scan's own pressure
-				// snapshot (raw_critical/pressure are read once at scan
-				// start, never resampled mid-scan - see pressure's own
-				// declaration above), kept separate from s_auto_gate_
-				// no_demand (deficit == 0 regardless of regime). The next
-				// paired capture should read those two counters instead of
-				// re-deriving this from "promote candidates: 0" alone.
+				// (log_promote_gate_attribution, near this function's top) exists
+				// for that: it increments only when promote_deficit_sum > 0 (real
+				// demand existed THIS scan) AND raw_critical was true for THIS
+				// scan's own pressure snapshot (read once at scan start, never
+				// resampled mid-scan - see pressure's declaration above), kept
+				// separate from s_auto_gate_no_demand (deficit == 0 regardless of
+				// regime). Read those two counters instead of re-deriving this
+				// from "promote candidates: 0" alone.
 				// Collected in EVERY regime except raw_critical, and WITHOUT
 				// requiring fresh demand: `wanted` is already demand-derived
 				// (it only drops below resident_skip because this texture is
@@ -2109,15 +2045,13 @@ namespace
 				if (!raw_critical)
 				{
 					++promote_candidates;
-					// Straight to `wanted`, not one mip at a time: every
-					// promotion re-reads the whole DDS and rebuilds the image
+					// Straight to `wanted`, not one mip at a time: every promotion
+					// re-reads the whole DDS and rebuilds the image
 					// (r5_load_dds_explicit_skip), and each step then sits out
-					// k_auto_dwell_frames plus a full cursor revisit before the
-					// next - a texture loaded three mips down under load-time
-					// pressure took 10s+ of gameplay to sharpen (62dceb2d0af8490d-
-					// xray-20260904t182816.871z.log: ~3000 promotions over ~120s
-					// to clear the deficit). One transition per texture, sized
-					// for the whole deficit, is one file read and one image.
+					// k_auto_dwell_frames plus a full cursor revisit before the next, so
+					// a texture loaded several mips down under load-time pressure would
+					// take 10s+ of gameplay to sharpen. One transition per texture,
+					// sized for the whole deficit, is one file read and one image.
 					promote_pool.push_back(PromoteCandidate{ t, surface, resident_skip, wanted, wanted,
 					    fresh_demand, priority, resident_skip - wanted });
 				}
@@ -2137,8 +2071,8 @@ namespace
 			// both k_auto_recent_frames and k_auto_dwell_frames on their
 			// own. Do NOT inherit EvictStalledTextures' ui-name/refcount
 			// exclusions here: residency keeps the logical CTexture identity
-			// alive and reloads on the next real bind, and the observed OOM
-			// resource was itself a cold 4096x4096 UI atlas. Categorical UI or
+			// alive and reloads on the next real bind, and a cold UI atlas can
+			// itself be the resource that is out of memory. Categorical UI or
 			// refcount protection can leave free=0 forever. Safety comes from
 			// the stronger facts above: no fresh demand and no bind for
 			// k_auto_emergency_stale_frames (~13s at 60 fps), Idle,
@@ -2195,7 +2129,7 @@ namespace
 			// dead_band covers the hysteresis hold - determined once from
 			// the pressure snapshot before the classification loop runs,
 			// but classification below still scores EVERY texture in every
-			// regime including dead_band (see the COVERAGE FIX comment
+			// regime including dead_band (see the scan-coverage comment
 			// above pressure_ok's declaration); only the ADMISSION loop
 			// further below is skipped when form_candidates is false. no_demand
 			// covers "pressure known, nothing was under-resident at all"
@@ -2215,47 +2149,43 @@ namespace
 				++s_auto_gate_raw_critical_suppressed;
 		}
 
-		// --- REGIME LANE (Tier 0 telemetry) --------------------------------
-		// Own independent throttle timer, same "either lane can dominate the
-		// tick pattern on its own" reasoning log_promote_gate_attribution/
-		// log_demote_gate_attribution above already use their own timers
-		// for - deliberately NOT gated on dxdebug itself (DedicatedOnly, so it only
-		// reaches the dedicated log) and NOT reusing do_periodic_log (that flag's own
+		// --- REGIME LANE --------------------------------------------------------
+		// Own independent throttle timer, same "either lane can dominate the tick
+		// pattern" reasoning as
+		// log_promote_gate_attribution/log_demote_gate_attribution above.
+		// Deliberately NOT gated on dxdebug itself (DedicatedOnly, so it only
+		// reaches the dedicated log) and NOT reusing do_periodic_log: that flag's
 		// backing timestamp, last_pressure_log_frame, only advances inside
-		// `do_periodic_log && pressure_ok` above, so it never advances
-		// while pressure stays unavailable and would fire this line every
-		// scan tick during that startup window instead of every 1-5 s).
+		// `do_periodic_log && pressure_ok` above, so it never advances while
+		// pressure is unavailable and would fire this line every scan tick in that
+		// window instead of every 1-5 s.
 		//
-		// Names the regime THIS scan actually classified into, plus this
-		// scan's own candidate/deficit counts and the session-cumulative
-		// admission outcome counters, so a reader can tell apart:
-		//   - "suppressed by regime" (suppressed_by below - dead_band holds
-		//     the whole batch, or raw_critical drops every promote
-		//     candidate before one is even formed - the exact blind spot
-		//     the TODO at the promote-pool push above describes)
-		//   - "admitted and failed" (promotion_failures/demotion_failures,
-		//     session totals - a real completion-drain failure)
+		// Names the regime THIS scan classified into, plus this scan's
+		// candidate/deficit counts and the session-cumulative admission outcome
+		// counters, so a reader can tell apart:
+		//   - "suppressed by regime" (suppressed_by below: dead_band holds the
+		//     whole batch, or raw_critical drops every promote candidate before
+		//     one is formed - the blind spot the TODO at the promote-pool push
+		//     above describes)
+		//   - "admitted and failed" (promotion_failures/demotion_failures, session
+		//     totals - a real completion-drain failure)
 		//   - "no demand" (promote_deficit_sum == 0 this scan)
-		// which the existing reject_ineligible/pending/dwell/no-fit buckets
-		// cannot distinguish on their own.
+		// which the reject_ineligible/pending/dwell/no-fit buckets cannot
+		// distinguish on their own.
 		//
-		// raw_headroom/target_headroom are UNCLAMPED signed deltas
-		// (raw budget/target minus usage, derived fresh here) rather than
-		// AutoPressureSnapshot's own raw_headroom_bytes/target_headroom_bytes
-		// fields - those are floored at 0 for the admission math elsewhere
-		// in this function and would silently read 0 instead of the true
-		// (negative) overshoot magnitude.
-		// Throttled on the engine clock by RenderDebug::Throttled (wrap-safe; a zero
-		// stamp means never fired, so the first scan logs - the load-phase scans are
-		// exactly the ones worth seeing).
-		// Computed unconditionally, ahead of the 2 s throttle below (was
-		// entirely inside it): R5SweepRegimeSnapshot (regime_snapshot,
-		// populated right after) needs THIS tick's values regardless of
-		// whether the throttle lets "VK vram regime:" itself print this
-		// tick - the throttled block further down reuses these exact same
-		// locals for its own RendererLog call rather than recomputing them, so
-		// this is one computation shared by both call sites, never a
-		// duplicate. Text/values of "VK vram regime:" itself are unchanged.
+		// raw_headroom/target_headroom are UNCLAMPED signed deltas (raw
+		// budget/target minus usage, derived fresh here), not
+		// AutoPressureSnapshot's raw_headroom_bytes/target_headroom_bytes, which
+		// are floored at 0 for the admission math and would read 0 instead of the
+		// true (negative) overshoot. Throttled on the engine clock by
+		// RenderDebug::Throttled (wrap-safe; a zero stamp means never fired, so
+		// the first scan logs - the load-phase scans are exactly the ones worth
+		// seeing).
+		// Computed unconditionally, ahead of the 2 s throttle below:
+		// R5SweepRegimeSnapshot (regime_snapshot, populated right after) needs
+		// THIS tick's values whether or not the throttle lets "VK vram regime:"
+		// print this tick, and the throttled block reuses these locals for its own
+		// RendererLog call, so there is one computation shared by both sites.
 		LPCSTR regime_name = !pressure_ok ? "dead_band"
 		    : raw_critical ? "raw_critical" : over_target ? "over_target" : can_grow ? "can_grow" : "dead_band";
 		LPCSTR suppressed_by = !pressure_ok ? "pressure_unavailable"
@@ -2315,20 +2245,17 @@ namespace
 			    snap_demotion_requests, snap_demotion_publishes, snap_demotion_failures);
 		}
 
-		// Sweep-boundary census publish. The cursor's empty-after-batch
-		// check at this function's own top already fired the sibling
-		// "VK residency sweep #%u" summary BEFORE this batch was scanned
-		// (SnapshotTextures leaves the cursor empty as soon as it hands back
-		// the sweep's LAST batch, and that check runs first) - so this call
-		// is deliberately placed AFTER the scan loop above instead, the
-		// first point THIS batch's own below-wanted/byte totals are
-		// actually folded in. Re-testing the same cursor-empty condition is
-		// safe: nothing mutates s_scan_cursor between the two checks. This
-		// is now the ONLY flush_census call site left (see the COVERAGE FIX
-		// comment above pressure_ok's declaration - !pressure_ok and
-		// dead_band no longer return early, so they no longer need their
-		// own separate flush points either): every batch SnapshotTextures
-		// hands back reaches the scan loop above and is folded in here.
+		// Sweep-boundary census publish. The cursor's empty-after-batch check at
+		// this function's top already fired the sibling "VK residency sweep #%u"
+		// summary BEFORE this batch was scanned (SnapshotTextures leaves the
+		// cursor empty as soon as it hands back the sweep's LAST batch), so this
+		// call is placed AFTER the scan loop, the first point at which THIS
+		// batch's below-wanted/byte totals are folded in. Re-testing the same
+		// cursor-empty condition is safe: nothing mutates s_scan_cursor between
+		// the two checks. This is the ONLY flush_census call site (!pressure_ok
+		// and dead_band do not return early, see the scan-coverage comment above
+		// pressure_ok's declaration): every batch SnapshotTextures hands back
+		// reaches the scan loop above and is folded in here.
 		if (!s_scan_cursor.size())
 			flush_census();
 
@@ -2379,16 +2306,14 @@ namespace
 		// funding source as well over-charges recovery by a whole T and starves
 		// it.
 		//
-		// Previously "one winner per tick" - a single ranked pick, admitted or
-		// not, then done. That serialized recovery of a large under-resident
-		// backlog one texture at a time even when the standing worker pool had
-		// room for several concurrent builds (see k_auto_actions_per_scan's own
-		// comment for the run evidence that forced this change). This loop
-		// repeats the SAME per-candidate decision (raw_critical: demote only;
-		// over_target: credit-funded promote first, demote fallback; can_grow:
-		// headroom-funded promote only) against RUNNING budgets that shrink
-		// with every real admission THIS scan, until an action/byte cap is
-		// reached or every open lane is exhausted or blocked.
+		// This loop repeats the SAME per-candidate decision (raw_critical: demote
+		// only; over_target: credit-funded promote first, demote fallback;
+		// can_grow: headroom-funded promote only) against RUNNING budgets that
+		// shrink with every real admission THIS scan, until an action/byte cap is
+		// reached or every open lane is exhausted or blocked. A single ranked pick
+		// per tick would serialize recovery of a large under-resident backlog even
+		// when the standing worker pool has room for several concurrent builds
+		// (see k_auto_actions_per_scan).
 		auto pool_room_for = [&](u64 bytes)
 		{
 			return in_flight_count + 1 <= k_auto_candidate_pool_count &&
@@ -2427,29 +2352,21 @@ namespace
 		bool byte_cap_hit = false;
 
 		// --- Admission-event window: per-admission PROMOTE/DEMOTE detail ---
-		// The admission loop below used to emit up to TWO RendererLog calls per
-		// admitted action: r5_vk_residency_admit's own auto-path line
-		// ("admitted (gen %u)") plus this loop's own richer ranked-pool
-		// line - both firing for the SAME event, up to k_auto_actions_per_scan
-		// times every k_auto_tick_interval_frames (measured: 264 PROMOTE +
-		// 233 DEMOTE ranked-pool lines alone in one capture - i.e. up to
-		// ~1000 RESOURCE-category lines from this one loop counting both
-		// RendererLog calls per event). An admitted action is the HIGH-VOLUME
-		// SUCCESS path - a real failure is the completion-drain window's
-		// promote/demote-failure counters in r5_vk_residency_tick below,
-		// which stays per-event - so both per-event lines fold into this
-		// ONE window: every admission still increments a count and a KB
-		// total (nothing silently dropped, including the admit-side
-		// generation number r5_vk_residency_admit used to print alone),
-		// and the first k_admit_sample_cap distinct textures per window
-		// keep their exact skip transition, generation, byte figure and
-		// promote funding mode nameable, with the remainder folded into a
-		// "+N more" tail - same convention r5_bump_fallback_names
-		// (vkSH_Texture.cpp) already uses for a bounded per-window offender
-		// list. s_auto_promotions/s_auto_demotions and the promote/demote
-		// request/publish session totals (VK_ResidencyTelemetry) are
-		// untouched by this window - it only adds identity/byte detail
-		// those aggregate counters never carried.
+		// An admitted action is the HIGH-VOLUME SUCCESS path (up to
+		// k_auto_actions_per_scan per k_auto_tick_interval_frames), so per-event
+		// lines would flood the log; a real failure is the completion-drain
+		// window's promote/demote-failure counters in r5_vk_residency_tick below,
+		// which stay per-event. Every admission instead folds into this ONE
+		// window: each still increments a count and a KB total (including the
+		// admit-side generation number), and the first k_admit_sample_cap distinct
+		// textures per window keep their exact skip transition, generation, byte
+		// figure and promote funding mode nameable, with the remainder folded into
+		// a "+N more" tail - the same convention r5_bump_fallback_names
+		// (vkSH_Texture.cpp) uses for a bounded per-window offender list.
+		// s_auto_promotions/s_auto_demotions and the promote/demote
+		// request/publish session totals (VK_ResidencyTelemetry) are unaffected by
+		// this window; it only adds identity/byte detail those aggregates never
+		// carried.
 		constexpr u32 k_admit_sample_cap = 4;
 		struct AdmitSample { string_path name; u32 from_skip, to_skip, generation, kb; LPCSTR funding_tag; };
 		static u32 s_admit_window_demotes = 0, s_admit_window_promotes = 0;
@@ -2707,19 +2624,16 @@ namespace
 			++actions_admitted;
 			bytes_committed += picked_commit_bytes;
 
-			// Ranked-pool telemetry, PLUS the admit-side "admitted (gen %u)"
-			// line r5_vk_residency_admit used to print for every auto
-			// admission, both accumulate into the admission-event window
-			// declared above the admission loop instead of up to two RendererLog
-			// calls per admitted action - see that window's declaration
-			// comment for the full "no information lost" accounting. NOT
-			// preserved per-event in the bounded sample: the ranked pool
-			// size ("ranked %u") - already a session total via
+			// Ranked-pool telemetry, PLUS the admit-side "admitted (gen %u)" detail,
+			// accumulate into the admission-event window declared above the
+			// admission loop (see that declaration for the accounting). NOT
+			// preserved per-event in the bounded sample: the ranked pool size
+			// ("ranked %u"), already a session total via
 			// s_auto_demote_candidates/s_auto_promote_candidates
-			// (VK_ResidencyTelemetry) - and, for promotes, the wanted skip
-			// and mip deficit - available on demand via `vk_residency
-			// status`, and in aggregate via the backlog fields on the
-			// "VK residency actions" log below.
+			// (VK_ResidencyTelemetry), and, for promotes, the wanted skip and mip
+			// deficit - available on demand via `vk_residency status`, and in
+			// aggregate via the backlog fields on the "VK residency actions" log
+			// below.
 			if (this_is_demote_pick)
 			{
 				++s_admit_window_demotes;
@@ -2826,8 +2740,8 @@ namespace
 			    convergence_estimate_frames);
 		}
 		// Single emitter for every regime: dead_band and !pressure_ok no
-		// longer return early (see the COVERAGE FIX comment above), so this
-		// is now the ONE call site for this diagnostic - every scan that
+		// longer return early (see the scan-coverage comment above), so this
+		// is the ONE call site for this diagnostic - every scan that
 		// reaches here already updated raw-critical-suppressed/no-demand/
 		// dead_band (accumulation block above), credit-underfunded
 		// (over_target branch above) and the ineligible sub-buckets (scan
@@ -3048,7 +2962,7 @@ BOOL r5_vk_residency_request(LPCSTR texture_name, u32 skip)
 	// own declaration comment for why the automatic controller passes a
 	// different value here.
 	const EAdmitResult r = r5_vk_residency_admit(t, name, skip, skip, /*is_manual*/TRUE);
-	return EAdmitResult::Rejected != r; // TRUE for Admitted or the already-at-skip no-op, exactly as before this refactor
+	return EAdmitResult::Rejected != r; // TRUE for Admitted or the already-at-skip no-op
 }
 
 // Automatic-controller prerequisite - see vkResidency.h's own
@@ -3071,8 +2985,8 @@ void r5_vk_residency_note_normal_load(CTexture* t, u32 content_skip, u32 residen
 	// content_skip is therefore exactly a LOAD-TIME degradation: this
 	// texture was admitted blurrier than its own content asked for because
 	// raw heap pressure was high at that instant - the failure mode this
-	// whole file's "admission control" fix (vkHW.cpp's reserve no longer
-	// double-counting render-target bytes) targets. Counted here as plain
+	// file's admission control (HeapPressureSkip, vkHW.cpp)
+	// targets. Counted here as plain
 	// statics, never Interlocked: this whole function already runs under
 	// s_vk_residency_guard, so it is already mutually exclusive across every
 	// textures_load_tasks worker - no second synchronisation vocabulary
@@ -3255,25 +3169,22 @@ void r5_vk_residency_tick()
 	}
 
 	// --- Completion-event window: discard/success/credit summary --------
-	// The per-completion loop below used to emit one RendererLog per drained
-	// entry for THREE of its four outcomes (stale-generation discard,
-	// publish success, and a credited demotion's steady-state-credit
-	// line) - render-thread-only statics here (tick() runs once per frame
-	// from the render thread only) accumulate those into one periodic
-	// summary instead; see each outcome's own comment at its accumulation
-	// site below for why. The FOURTH outcome, a build FAILURE, is
-	// genuinely rare (a texture build failing off-thread is abnormal) and
-	// its reason string is load-bearing evidence, so it stays an
-	// individual Error-severity, MainAndDedicated RendererLog exactly as before
-	// - only decimated to dedicated-log-only past the first handful per
-	// session (same convention the emergency-eviction log further up this
-	// file already uses), as a safety valve against the one scenario
-	// (sustained build failures, e.g. driver OOM) that could turn even a
-	// "rare" path into a flood. s_promotion_failures/s_demotion_failures
-	// (VK_ResidencyTelemetry) still count every failure exactly, decimated
-	// or not, and this window's own promote/demote-failure counts below
-	// summarise them too so the window line alone answers "how many failed
-	// this window", not just "how many logged individually".
+	// Three of the four completion outcomes (stale-generation discard,
+	// publish success, and a credited demotion's steady-state-credit line)
+	// accumulate into render-thread-only statics here (tick() runs once per
+	// frame from the render thread only) and are reported as one periodic
+	// summary instead of one RendererLog per drained entry; see each
+	// outcome's accumulation site below. The FOURTH outcome, a build
+	// FAILURE, is genuinely rare (a texture build failing off-thread is
+	// abnormal) and its reason string is load-bearing evidence, so it stays
+	// an individual Error-severity, MainAndDedicated RendererLog, decimated
+	// to dedicated-log-only past the first handful per session (same
+	// convention as the emergency-eviction log further up this file) as a
+	// safety valve against sustained failures (e.g. driver OOM) turning even
+	// that path into a flood. s_promotion_failures/s_demotion_failures
+	// (VK_ResidencyTelemetry) still count every failure exactly, and this
+	// window's own promote/demote-failure counts summarise them so the
+	// window line alone answers "how many failed this window".
 	constexpr u32 k_completion_sample_cap = 4;
 	struct DiscardSample { string_path name; u32 stale_gen, current_gen; };
 	struct SuccessSample { string_path name; u32 to_skip, credit_kb; };
@@ -3382,7 +3293,7 @@ void r5_vk_residency_tick()
 			// convention the emergency-eviction log further up this file
 			// already uses - as a safety valve against a sustained
 			// failure storm (e.g. driver OOM) flooding the log the same
-			// way the summarised sites above used to. Every failure is
+			// way the summarised sites above would. Every failure is
 			// still counted exactly either way (s_promotion_failures/
 			// s_demotion_failures, VK_ResidencyTelemetry, and this
 			// window's own promote/demote-failure counts above).
@@ -3645,7 +3556,7 @@ void r5_vk_residency_stop_and_wait()
 	}
 
 	//	Final controller snapshot into the DEDICATED log: the main log
-	//	(xray_drb.log) is overwritten per session, so an end-of-run
+	//	is overwritten per session, so an end-of-run
 	//	`vk_residency auto` console snapshot is lost the moment the next
 	//	session launches.
 	//	AFTER the wait+drain above - a snapshot taken at admission-close

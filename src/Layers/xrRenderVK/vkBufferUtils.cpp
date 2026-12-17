@@ -26,17 +26,17 @@ namespace
 // upload batch command buffer under HWVK's upload-batch guard, which
 // AllocateUploadCmd takes and SubmitUploadCmdAsync releases (vkHW.h). It is NOT
 // queue_guard - that is only taken, briefly, when a closed batch is submitted -
-// see vkTexture.cpp's identical header comment for the THREADING ERROR history.
+// see vkTexture.cpp's identical header comment for the threading rule.
 //
-// 2-1: the copy goes through HWVK's persistent staging ring and is submitted
+// The copy goes through HWVK's persistent staging ring and is submitted
 // asynchronously (StagingAcquire/AllocateUploadCmd/SubmitUploadCmdAsync,
-// vkHW.h; ring implementation at the bottom of this file). 3.5C-1: it joins
-// a batch that is submitted once per 64 copies / 16 MiB / frame boundary /
-// wait, not once per buffer. Nothing waits on the GPU here: the buffer is
-// consumed by later submissions on the same graphics queue, ordered after this
-// copy by the barrier recorded below (the batch is flushed before any frame
-// that could read it is submitted), and the staging bytes recycle once the
-// upload timeline passes the batch's value.
+// vkHW.h; ring implementation at the bottom of this file). It joins a batch
+// that is submitted once per 64 copies / 16 MiB / frame boundary / wait, not
+// once per buffer. Nothing waits on the GPU here: the buffer is consumed by
+// later submissions on the same graphics queue, ordered after this copy by the
+// barrier recorded below (the batch is flushed before any frame that could
+// read it is submitted), and the staging bytes recycle once the upload
+// timeline passes the batch's value.
 
 // buffers that landed in system memory after the device heap filled
 std::atomic<u32> s_demoted{0};
@@ -139,7 +139,7 @@ HRESULT r5_create_static_buffer(R5_Buffer** out, const void* data, u32 size, VkB
 		//	the heap budget against the registry split says whether a failure
 		//	is retention or genuine capacity. MainAndDedicated is intentional:
 		//	this dump only runs after a fatal allocation failure, and a closed dedicated sink
-		//	previously dropped the evidence before R_CHK opened its modal.
+		//	would drop the evidence before R_CHK opens its modal.
 		static std::atomic<bool> reported{false};
 		if (!reported.exchange(true))
 		{
@@ -194,8 +194,7 @@ HRESULT r5_create_static_buffer(R5_Buffer** out, const void* data, u32 size, VkB
 
 	//	Staging comes from the persistent ring (see StagingAcquire), reserved
 	//	BEFORE the upload span opens because it may block on the GPU. Its memory
-	//	is PREFER_HOST rather than AUTO for the same reason this used to be a
-	//	per-buffer allocation: with resizable BAR the whole device heap is
+	//	is PREFER_HOST rather than AUTO: with resizable BAR the whole device heap is
 	//	host-visible, so AUTO lands staging in VRAM and fails there while
 	//	system RAM sits empty.
 	VK_HW::StagingSlice slice;
@@ -274,12 +273,12 @@ void R5_Buffer::Release()
 	if (left > 0)
 		return;
 
-	//	An over-release used to be silent and catastrophic. On D3D11 these were
+	//	An over-release is otherwise silent and catastrophic. On D3D11 these were
 	//	real COM objects and a stray Release only leaked or tripped the driver's
 	//	own refcount; here the wrapper is ours and the second Release runs
 	//	`_InterlockedDecrement` on heap memory that xr_delete already freed -
 	//	a use-after-free WRITE. The heap notices later and elsewhere, which is
-	//	how it presented: STATUS_HEAP_CORRUPTION with FailureType
+	//	how it presents: STATUS_HEAP_CORRUPTION with FailureType
 	//	usage_after_free, reported from whatever unrelated allocation happened
 	//	to reuse the block.
 	//
@@ -336,7 +335,7 @@ HRESULT CreateIndexBuffer(ID3DIndexBuffer** ppBuffer, const void* pData, UINT Da
 } // namespace dx10BufferUtils
 
 // ---------------------------------------------------------------------------
-// Persistent staging ring (plan 2-1). See VK_HW::StagingAcquire in vkHW.h for
+// Persistent staging ring. See VK_HW::StagingAcquire in vkHW.h for
 // the contract; this is its implementation, kept here because static buffers
 // and texture uploads are its consumers and this file already owns the
 // one-shot upload idiom.
@@ -367,8 +366,7 @@ namespace
 constexpr VkDeviceSize k_staging_chunk_bytes = VkDeviceSize(64) << 20;
 //	Non-transient chunks only: 4 x 64 MB of pinned host memory is the most the
 //	ring ever holds beyond a one-off oversized request. When all four are in
-//	flight an acquire waits for the oldest to drain - the same pacing the
-//	per-upload wait it replaces imposed, at a coarser grain.
+//	flight an acquire waits for the oldest to drain.
 constexpr u32 k_staging_max_chunks = 4;
 //	Bounded slice of StagingAcquire's "every chunk has an unsubmitted slice"
 //	wait on the upload timeline.

@@ -187,29 +187,28 @@ static VkBorderColor r5_map_border_color(u32 argb)
 
 // ---------------------------------------------------------------------------
 // Set 0 of every graphics pipeline layout: the canonical samplers that live in
-// one persistent descriptor set, bound once per command buffer, instead of
-// being pushed with every draw (3B-3, "G7-lite"; moved from set 1 to set 0 by
-// VK-07/PAR-02 so the one set every layout shares stays valid across layout
-// changes - the per-draw push set is set 1, R5_SET_GRAPHICS_DRAW).
+// one persistent descriptor set, bound once per command buffer instead of
+// being pushed with every draw. The one set every layout shares stays valid
+// across layout changes; the per-draw push set is set 1, R5_SET_GRAPHICS_DRAW.
 //
 // WHICH SAMPLERS. Only a name that NO .s / Lua / C++ path can make diverge
-// from one fixed state. That is exactly smp_nofilter and smp_rtlinear: CLAMP on
-// all three axes already, so the only override the Lua wrappers expose
+// from one fixed state. That is exactly smp_nofilter and smp_rtlinear: CLAMP
+// on all three axes already, so the only override the Lua wrappers expose
 // (adopt_dx10sampler::_clamp, dx10ResourceManager_Scripting.cpp) is a no-op on
 // them, and no C++ caller overrides the returned slot (table below). The other
-// three names the 3B-3 table accepted (smp_material, smp_jitter, smp_linear2)
+// names that could be canonicalised (smp_material, smp_jitter, smp_linear2)
 // are WRAP on at least one axis, so a modpack `.s` calling :clamp() on one of
 // them DOES change the state DX11 samples with; they are pushed per draw from
-// the draw's vkState like every other sampler (the pre-3B-3 path), which keeps
-// DX11 .s override parity exact without a per-state override mask and a cache
-// of override sets. Cost: up to three extra sampler writes in the per-draw set
-// of the shaders that use them, elided by the descriptor memo when unchanged.
+// the draw's vkState like every other sampler, which keeps DX11 .s override
+// parity exact without a per-state override mask and a cache of override sets.
+// Cost: up to three extra sampler writes in the per-draw set of the shaders
+// that use them, elided by the descriptor memo when unchanged.
 //
-// Provenance of the whole table the 3B-3 pass built, from a grep over
-// src/Layers of every CBlender_Compile::r_dx10Sampler caller, every post-call override
-// (i_Address, i_Filter, i_Filter_Min/Mip/Mag, i_BorderColor, i_dx10Address,
-// i_dx10Filter*, i_dx10FilterAnizo, i_dx10BorderColor), the Lua wrappers
-// (adopt_sampler, adopt_dx10sampler) and every R5 set_SAMP / r5_set_sampler /
+// Provenance of the table, from a grep over src/Layers of every
+// CBlender_Compile::r_dx10Sampler caller, every post-call override (i_Address,
+// i_Filter, i_Filter_Min/Mip/Mag, i_BorderColor, i_dx10Address, i_dx10Filter*,
+// i_dx10FilterAnizo, i_dx10BorderColor), the Lua wrappers (adopt_sampler,
+// adopt_dx10sampler) and every R5 set_SAMP / r5_set_sampler /
 // r5_pp_prog_samplers / r5_prog_smp_material site in xrRenderPC_R5:
 //
 //   name          blender default (Blender_Recorder_R3.cpp)   override of the returned slot   R5-programmed state (r5_rendertarget.cpp, r5_output_grade.cpp)   verdict
@@ -233,16 +232,16 @@ static VkBorderColor r5_map_border_color(u32 argb)
 // divergence from a future caller is reported by shader name instead of being
 // silently replaced.
 //
-// R__TF_MIPBIAS. The spec's rule (a) argues bias 0 is identical on these because
-// "no mip level selection happens at maxLod 0 / point-none". It does not hold
-// here: D3DTEXF_NONE maps to MIPMAP_MODE_NEAREST with maxLod FLT_MAX (the R4
-// mapping, tss_def.cpp), so a multi-mip image read through one of these still
-// selects a level from the LOD, and the console bias moves it (R4 applies the
-// bias to every sampler). Rule (b) (rebuild the layout + Invalidate pipelines)
-// is not safe mid-recording: Invalidate needs an idle device and pipelines whose
-// layout names the old samplers are in the open command buffer. So the layout
-// carries NO immutable samplers - it is the same VkDescriptorSetLayout for the
-// life of the device, which keeps every pipeline layout valid - and the sampler
+// R__TF_MIPBIAS. A bias of 0 is NOT identical on these samplers even though no
+// mip level selection happens at maxLod 0 / point-none: D3DTEXF_NONE maps to
+// MIPMAP_MODE_NEAREST with maxLod FLT_MAX (the R4 mapping, tss_def.cpp), so a
+// multi-mip image read through one of these still selects a level from the
+// LOD, and the console bias moves it (R4 applies the bias to every sampler).
+// Rebuilding the layout + Invalidate pipelines on a bias change is not safe
+// mid-recording: Invalidate needs an idle device and pipelines whose layout
+// names the old samplers are in the open command buffer. So the layout carries
+// NO immutable samplers - it is the same VkDescriptorSetLayout for the life of
+// the device, which keeps every pipeline layout valid - and the sampler
 // descriptors live in a SET that is allocated anew whenever
 // SamplerCacheVK.Generation() moves, written once before it is ever bound, and
 // retired against the timeline like a superseded sampler.

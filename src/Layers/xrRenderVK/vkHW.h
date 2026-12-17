@@ -1,7 +1,7 @@
 // vkHW.h: Vulkan hardware bring-up for R5.
 // Device-layer analog of xrRenderDX10's HW surface: instance, device, queues,
-// swapchain. Shared-layer (xrRender) integration via USE_VK comes later; this
-// header is self-contained on purpose.
+// swapchain. Shared-layer (xrRender) integration is via USE_VK; this header is
+// self-contained on purpose.
 
 #pragma once
 
@@ -50,33 +50,28 @@ constexpr u32 R5_FRAMES_IN_FLIGHT = 2;
 constexpr u32 k_max_gpu_phases = 32;
 
 // Queries per frame slot: one begin/end pair per phase row, PLUS one extra
-// pair at index k_max_gpu_phases for the WHOLE-FRAME span. The per-phase
-// pairs are deliberately first-open-only (see gpu_begin_written below), which
-// makes them a lower bound on a pass rather than its total - useful for
-// relative shape, not for totalling anything. The frame pair carries no such
-// limit: it brackets the entire recorded command buffer exactly once, so
-// frame_gpu_ms is a true per-frame total rather than a lower bound. That is
-// the ONLY property the contrast establishes; the scope caveat below applies
-// to the frame pair in full.
+// pair at index k_max_gpu_phases for the whole-frame span. The per-phase pairs
+// are first-open-only (see gpu_begin_written), so they are a lower bound on a
+// pass: good for relative shape, not for totals. The frame pair brackets the
+// entire recorded command buffer exactly once, so frame_gpu_ms is a true
+// per-frame total.
 //
-// It is NOT full frame latency. The span starts after the query reset and
-// ends after the last recorded command, so it excludes the acquire wait,
-// compositor/present idle, and any GPU work between submits. Subtracting it
-// from the frame period does not yield a stall. What it supports is one
-// direction only: frame_gpu_ms well below the period means the recorded GPU
-// work completes early, so the limiter is elsewhere - it does not identify
-// where, since driver CPU cost, engine work and present pacing all sit
-// outside this span.
+// It is NOT frame latency. The span starts after the query reset and ends
+// after the last recorded command, so it excludes the acquire wait, present
+// idle and any GPU work between submits. frame_gpu_ms well below the frame
+// period only says the recorded GPU work finishes early and the limiter is
+// elsewhere (driver CPU cost, engine work, present pacing); it does not say
+// where.
 constexpr u32 k_gpu_queries_per_slot = 2 * (k_max_gpu_phases + 1);
 constexpr u32 k_gpu_frame_phase = k_max_gpu_phases;
 
-// Occlusion queries (4B-HWOCC). One VK_QUERY_TYPE_OCCLUSION pool of
-// R5_FRAMES_IN_FLIGHT * R5_OCCQ_PER_SLOT queries; frame slot `s` owns
-// [s*R5_OCCQ_PER_SLOT, (s+1)*R5_OCCQ_PER_SLOT) exactly like the timestamp
-// pool's per-slot ranges. Non-precise (control flags 0), so no device feature
-// is required. R5_OCCQ_NONE is what VK_HW::OccqBegin returns when it did not
-// record a query (pool missing, frame not open, slot full): every consumer
-// treats it as "no information, fail open".
+// Occlusion queries. One VK_QUERY_TYPE_OCCLUSION pool of R5_FRAMES_IN_FLIGHT *
+// R5_OCCQ_PER_SLOT queries; frame slot `s` owns [s*R5_OCCQ_PER_SLOT,
+// (s+1)*R5_OCCQ_PER_SLOT) exactly like the timestamp pool's per-slot ranges.
+// Non-precise (control flags 0), so no device feature is required.
+// R5_OCCQ_NONE is what VK_HW::OccqBegin returns when it did not record a query
+// (pool missing, frame not open, slot full): every consumer treats it as "no
+// information, fail open".
 constexpr u32 R5_OCCQ_PER_SLOT = 512;
 constexpr u32 R5_OCCQ_NONE = ~0u;
 
@@ -156,36 +151,26 @@ struct VK_QueueLockStats
 };
 
 // Reserve components folded OUT of the driver's live budget by
-// DeviceLocalStreamingBudget - both to floor the RAW headroom signal
-// (vkResidency.cpp's emergency-OOM guard) and, now, to derive the default
-// effective streaming TARGET itself (see DeviceLocalStreamingBudget's own
-// comment). One computation, shared by every caller, so the raw-headroom
-// reserve and the target's own reserve can never drift into two different
-// numbers for the same live state. Filled whenever `out_reserve` is
-// supplied; callers that only need the totals may pass nullptr.
+// DeviceLocalStreamingBudget. One computation shared by every caller, so the
+// raw-headroom reserve (vkResidency.cpp's emergency-OOM guard) and the
+// streaming target's reserve cannot drift apart for the same live state.
+// Filled whenever `out_reserve` is supplied; callers that only need the totals
+// may pass nullptr.
 //
-// rt_bytes is DIAGNOSTIC ONLY and deliberately excluded from total_bytes.
-// Render targets are vmaCreateImage'd through the SAME vma_allocator this
-// file reads for `usage` (VK_RenderTargets::Stats vs LargestDeviceLocalHeapBudget,
-// vkHW.cpp) - so rt_bytes is already fully inside `usage` every caller
-// compares against `target`/`raw_free`. Adding it into total_bytes as well
-// double-subtracted the same bytes: once because usage already carries them,
-// once again because the reserve carved them back out of raw_budget - which
-// measured evidence traced directly to the load-time top-mip-skip overshoot
-// (a run's target read 13729 MB while usage read up to 14914 MB, 108%, with
-// rt_bytes alone 864 of the 1201 MB reserve). Nothing in this port gates RT
-// creation itself on this reserve/target - only the texture loader
-// (HeapPressureSkip) and the residency controller read it - so the
-// "reset/resize overlap" margin the old comment described was never actually
-// spent protecting a render-target allocation; it only ever cost texture
-// quality. Kept as a field so the evidence (VkLog breakdown) still shows it
-// next to the terms that ARE counted.
+// rt_bytes is diagnostic only and excluded from total_bytes: render targets
+// are vmaCreateImage'd through the same allocator whose `usage` every caller
+// compares against `target`/`raw_free`, so they are already inside `usage`;
+// adding them to the reserve would subtract the same bytes twice and over-skip
+// texture mips. Nothing gates render-target creation on this reserve/target;
+// only the texture loader (HeapPressureSkip) and the residency controller read
+// it. The field is kept so the VkLog breakdown still shows it next to the
+// counted terms.
 struct VK_StreamingReserve
 {
 	u64 rt_bytes = 0;             // diagnostic only - already inside `usage`; see this struct's own comment above
 	u64 swapchain_bytes = 0;      // measured swapchain footprint, 0 when the format is unrecognized - NOT vma-tracked, so counted
 	bool swapchain_known = false; // FALSE = swapchain_bytes folded into safety_margin_bytes instead of measured
-	u64 staging_growth_bytes = 0; // diagnostic only - host staging lives in system RAM, not this heap; excluded from total_bytes (F5)
+	u64 staging_growth_bytes = 0; // diagnostic only - host staging lives in system RAM, not this heap; excluded from total_bytes
 	u64 safety_margin_bytes = 0;  // fixed floor; doubled by an extra fixed term while swapchain_known is false
 	u64 total_bytes = 0;          // swapchain + safety_margin ONLY - rt_bytes and staging_growth excluded, see above
 };
@@ -300,20 +285,20 @@ public:
 	xr_vector<VkImage> swapchain_images;
 	xr_vector<VkImageView> swapchain_views;
 	VkColorSpaceKHR swapchain_color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-	// HDR10 negotiation. CreateSwapchain requests HDR10 when the shared
-	// console var ps_r4_hdr10_on is set (R4's switch, read the same way) and
-	// grants it only for VK_FORMAT_A2B10G10R10_UNORM_PACK32 +
-	// VK_COLOR_SPACE_HDR10_ST2084_EXT - the one pair the dev-mt PQ/Rec.2020
-	// output shaders target. There is deliberately no scRGB/FP16 fallback: that
-	// would present PQ-encoded values as linear scRGB. An unsupported request
-	// falls back to the SDR pair.
+	// HDR10 negotiation. CreateSwapchain requests HDR10 when the shared console
+	// var ps_r4_hdr10_on is set (R4's switch, read the same way) and grants it
+	// only for VK_FORMAT_A2B10G10R10_UNORM_PACK32 +
+	// VK_COLOR_SPACE_HDR10_ST2084_EXT, the one pair the PQ/Rec.2020 output shaders
+	// target. There is deliberately no scRGB/FP16 fallback: that would present
+	// PQ-encoded values as linear scRGB. An unsupported request falls back to the
+	// SDR pair.
 	//
 	// hdr10_requested is the request CreateSwapchain last honoured. A full
 	// teardown/rebuild (vid_restart, resize, surface loss) re-reads the console
-	// var, because it also recreates the render targets that read it; the
-	// in-place same-shape rebuild (RebuildSwapchainSameShape) keeps targets
-	// and therefore keeps this value, so toggling the cvar only takes effect
-	// on the next full rebuild (vid_restart, resize or surface loss), as in R4.
+	// var, because it also recreates the render targets that read it; the in-place
+	// same-shape rebuild (RebuildSwapchainSameShape) keeps targets and therefore
+	// this value, so toggling the cvar takes effect on the next full rebuild, as
+	// in R4.
 	BOOL hdr10_requested = FALSE;
 	// TRUE only while the live swapchain actually negotiated
 	// A2B10G10R10_UNORM_PACK32 + HDR10_ST2084_EXT. FALSE when HDR10 was not
@@ -365,7 +350,7 @@ public:
 	BOOL ext_google_hlsl_functionality1 = FALSE;
 	BOOL ext_google_user_type = FALSE;
 
-	// Negotiated Vulkan API version (VK-14). instance_api_version is what
+	// Negotiated Vulkan API version. instance_api_version is what
 	// vkCreateInstance was asked for (1.4 when the loader reports it, else 1.3;
 	// -vkapi13 pins 1.3); device_api_version = min(instance, the physical
 	// device's apiVersion) is the core level the logical device actually
@@ -446,7 +431,7 @@ public:
 
 	// multiDrawIndirect, probed at device creation. Gates VK_IndirectRing
 	// (vkIndirectRing.h): without it a vkCmdDrawIndexedIndirect with
-	// drawCount > 1 is illegal, so the ring is never created and the 5B
+	// drawCount > 1 is illegal, so the ring is never created and the
 	// shadow groups use the direct vkCmdDrawIndexed loop instead.
 	BOOL has_multi_draw_indirect = FALSE;
 
@@ -524,23 +509,21 @@ public:
 	// libraries per render-target format set) a future pre-warm design could
 	// use remains unimplemented. Pipeline creation stays monolithic.
 
-	// Residency accelerator flags (optional, parallel with the portable
-	// full-image streamer that remains the correctness baseline). Probed and
-	// enabled at device creation exactly like has_tessellation /
-	// has_storage_ext_formats above: TRUE only when the driver both advertises
-	// the extension AND reports the matching VkPhysicalDeviceFeatures2-chained
-	// feature TRUE. No texture policy, pool or per-resource priority call is
-	// implied by these flags - a priority-pool consumer reads them to decide
-	// whether it has anything to call at all.
+	// Residency accelerator flags (optional; the portable full-image streamer
+	// remains the correctness baseline). Probed and enabled at device creation
+	// like has_tessellation / has_storage_ext_formats above: TRUE only when the
+	// driver both advertises the extension AND reports the matching feature TRUE.
+	// No texture policy, pool or per-resource priority call is implied; a
+	// priority-pool consumer reads these flags to decide whether it has anything
+	// to call.
 	//
 	// ext_pageable_device_local_memory depends on ext_memory_priority (the
-	// device extension and its VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT
-	// feature are only meaningful together per spec), so it can only be TRUE
-	// when ext_memory_priority is also TRUE. ext_memory_priority may be TRUE on
-	// its own: VMA can use
-	// VK_EXT_memory_priority for its own priority hinting
-	// (VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT below) independently of
-	// whether pageable device-local memory is ever available.
+	// extension and its VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT
+	// feature are only meaningful together per spec), so it can only be TRUE when
+	// ext_memory_priority is also TRUE. ext_memory_priority may be TRUE on its
+	// own: VMA can use VK_EXT_memory_priority for its own priority hinting
+	// (VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT) independently of whether
+	// pageable device-local memory is available.
 	BOOL ext_memory_priority = FALSE;
 	BOOL ext_pageable_device_local_memory = FALSE;
 
@@ -558,24 +541,21 @@ public:
 	VkFormat depth_stencil_format = VK_FORMAT_D32_SFLOAT_S8_UINT;
 
 	// D32_SFLOAT DEPTH-ONLY capability, probed once at device create beside
-	// depth_stencil_format above. Vulkan only guarantees that at least one
-	// of X8_D24_UNORM_PACK32 or D32_SFLOAT supports
-	// DEPTH_STENCIL_ATTACHMENT_BIT - D32_SFLOAT alone is not
-	// unconditionally mandated, so this is queried rather than assumed.
-	// SAMPLED_IMAGE_BIT is checked too because shadow maps are sampled, not
-	// just rendered into; attachment support alone would not answer whether
-	// the format is usable for them. DIAGNOSTIC ONLY: nothing branches on
-	// these two members. The shadow-map format choice (vkSH_RT.cpp's
+	// depth_stencil_format above. Vulkan only guarantees that at least one of
+	// X8_D24_UNORM_PACK32 or D32_SFLOAT supports DEPTH_STENCIL_ATTACHMENT_BIT, so
+	// this is queried rather than assumed; SAMPLED_IMAGE_BIT is checked too
+	// because shadow maps are sampled, not just rendered into. DIAGNOSTIC ONLY:
+	// nothing branches on these two members, they only feed the device-capability
+	// log line. The shadow-map format choice (vkSH_RT.cpp's
 	// r5_shadow_depth_format, behind r5_d3dfmt_to_vk's D32F_LOCKABLE token)
 	// queries VK_FORMAT_D32_SFLOAT itself because it also needs
-	// SAMPLED_IMAGE_FILTER_LINEAR, which this probe does not record; they
-	// only feed the device-capability log line. depth_stencil_format above is
-	// untouched by this probe.
+	// SAMPLED_IMAGE_FILTER_LINEAR, which this probe does not record.
+	// depth_stencil_format above is unaffected.
 	BOOL depth_only_d32_attachment_capable = FALSE;
 	BOOL depth_only_d32_sampled_capable = FALSE;
 
 	// Fallback target for graphics-stage buffer descriptors the renderer does
-	// not populate yet (PAR-09 / VK-22: StructuredBuffer / Buffer<T> SRVs and
+	// not populate yet (StructuredBuffer / Buffer<T> SRVs and
 	// RWBuffer/RWStructuredBuffer UAVs): one 16-byte ZEROED buffer plus texel
 	// views of it, created in CreateDevice and destroyed in DestroyDevice. They
 	// are members of the HWVK global, so the ADDRESS of each view is stable for
@@ -634,7 +614,7 @@ public:
 	// CreateDevice/DestroyDevice.
 	VkSemaphore upload_timeline = VK_NULL_HANDLE;
 	// Highest upload_timeline value RESERVED so far: the value the currently
-	// open upload batch will signal when it is submitted (3.5C-1), or the last
+	// open upload batch will signal when it is submitted, or the last
 	// submitted batch's value when none is open. A batch reserves its value
 	// when it OPENS, so a caller that stamps "my upload retires at most at this
 	// value" before the batch is submitted still names a value that WILL
@@ -647,7 +627,7 @@ public:
 	// m_upload_batch_guard.
 	std::atomic<u64> upload_timeline_next{0};
 
-	// Batched upload command-buffer API (3.5C-1), built on upload_pool and
+	// Batched upload command-buffer API, built on upload_pool and
 	// upload_timeline above. Copies from every loader thread are recorded into
 	// ONE shared "batch" command buffer which is submitted with a single
 	// vkQueueSubmit2 and a single upload_timeline value, instead of one command
@@ -706,8 +686,7 @@ public:
 	//
 	// FreeUploadCmd is a no-op: the command buffer belongs to the batch and
 	// is freed once the batch's value has signalled (ReapUploadCmds). It is
-	// kept only so the synchronous callers outside this file's owners need no
-	// change.
+	// kept only so the synchronous callers need no change.
 	[[nodiscard]] BOOL AllocateUploadCmd(VkCommandBuffer& out_cmd);
 	[[nodiscard]] BOOL SubmitUploadCmd(VkCommandBuffer cmd, u64& out_value);
 	[[nodiscard]] BOOL WaitUploadCmd(u64 value);
@@ -722,18 +701,17 @@ public:
 	// BEFORE the idle wait / before the frees. FALSE only if the wait failed.
 	[[nodiscard]] BOOL DrainUploads();
 
-	// ---- Persistent staging ring + asynchronous upload submit (plan 2-1) ----
+	// ---- Persistent staging ring + asynchronous upload submit ----
 	//
-	// The 1-3/5 sequence above ends in a host wait per upload. The ring
-	// replaces that: staging memory comes from a few large persistently mapped
-	// chunks, sub-allocated linearly and recycled only once the upload
-	// timeline has passed the last submit that read them, and the submit
-	// itself is never waited on. That is sound without a host wait because
-	// every consumer (frame loop, residency, buffer reads) runs on the same
-	// graphics queue AFTER the upload in submission order, and the final
-	// barrier of each upload makes the data visible to them; only the staging
-	// bytes and the command buffer need a completion proof, and the ring
-	// provides it.
+	// The upload sequence above would end in a host wait per upload. The ring
+	// removes it: staging memory comes from a few large persistently mapped
+	// chunks, sub-allocated linearly and recycled only once the upload timeline
+	// has passed the last submit that read them, and the submit itself is never
+	// waited on. That is sound without a host wait because every consumer (frame
+	// loop, residency, buffer reads) runs on the same graphics queue AFTER the
+	// upload in submission order, and the final barrier of each upload makes the
+	// data visible to them; only the staging bytes and the command buffer need a
+	// completion proof, and the ring provides it.
 	//
 	// Usage (NO lock held at the acquire - it may block on the GPU):
 	//   HWVK.StagingAcquire(bytes, slice); memcpy(slice.mapped, src, bytes);
@@ -823,57 +801,35 @@ public:
 	// outputs left 0) before vma_allocator exists - matches
 	// HeapPressureSkip's own early-out.
 	BOOL LargestDeviceLocalHeapBudget(u64& out_budget, u64& out_usage, u64* out_internal_slack = nullptr);
-	// EFFECTIVE STREAMING TARGET, the soft ceiling the demand-aware
-	// residency controller (vkResidency.cpp) steers usage toward:
+	// EFFECTIVE STREAMING TARGET: the soft ceiling the demand-aware residency
+	// controller (vkResidency.cpp) steers usage toward.
 	//
-	//   default  = raw VmaBudget::budget - reserve (see VK_StreamingReserve),
-	//              floored at 0
-	//   ceiling  = VkMemoryHeap::size * r__vk_streaming_budget (the heap's
-	//              PHYSICAL size, which never moves for a given device)
+	//   default    = raw VmaBudget::budget - reserve (VK_StreamingReserve), >= 0
+	//   ceiling    = VkMemoryHeap::size * r__vk_streaming_budget (fixed physical size)
 	//   out_target = min(default, ceiling)
 	//
-	// `default` is what the driver is ACTUALLY willing to hand out right
-	// now, minus the same reserve the raw-headroom signal already carves
-	// out (swapchain footprint, staging growth to its peak, a fixed safety
-	// margin - NOT render-target bytes, which are already inside `usage`
-	// itself and would double-subtract if folded into the reserve too; see
-	// VK_StreamingReserve's own comment) - so it reacts to real external
-	// pressure (another application, the desktop compositor, holding VRAM)
-	// instead of assuming the whole physical heap is always available.
-	// `ceiling` is the configurable r__vk_streaming_budget fraction of the
-	// FIXED physical size: it no longer IS the target, it BOUNDS it, so a
-	// driver that briefly over-reports its live budget can still never
-	// push the default past a known fraction of physical VRAM (never
-	// silently consuming the entire WDDM budget). Supply
-	// `out_physical_target` when telemetry must distinguish that ceiling
-	// from the effective `out_target`; `out_target < out_physical_target`
-	// then means exactly "the live-budget-derived default is the binding
-	// term this call", not "the driver clipped it" (the old single-clip
-	// reading) - both are still worth telling apart in the evidence, which
-	// `out_reserve` (when supplied) exists to do component-by-component.
+	// `default` is what the driver is willing to hand out right now minus the
+	// reserve the raw-headroom signal already carves out (swapchain footprint,
+	// staging growth to its peak, a fixed safety margin; render-target bytes are
+	// already inside `usage`, see VK_StreamingReserve), so it reacts to external
+	// VRAM pressure. `ceiling` bounds it, so a driver that briefly over-reports
+	// its live budget cannot push the target past a known fraction of physical
+	// VRAM. Pass `out_physical_target` to tell the two terms apart: out_target <
+	// out_physical_target means the live-budget-derived default is the binding
+	// term. `out_reserve` gives the reserve component by component.
 	//
-	// SOFT target, not a cap. Fixed allocations - render targets, static
-	// buffers, the swapchain, constant rings - are not demotable, so if they
-	// alone exceed it nothing in this port can bring usage back under, and
-	// the controller must stay bounded rather than demote every texture
-	// chasing an unreachable number (see vkResidency.cpp's soft-target
-	// invariant). Nothing here enforces the target; it is a signal.
+	// SOFT target, not a cap. Fixed allocations (render targets, static buffers,
+	// swapchain, constant rings) are not demotable; if they alone exceed it
+	// nothing can bring usage back under, so the controller must stay bounded
+	// instead of demoting every texture chasing an unreachable number
+	// (vkResidency.cpp's soft-target invariant). Nothing here enforces the target.
 	//
-	// HeapPressureSkip below deliberately does NOT use it for its own
-	// decision - that gate reads raw budget only, because a load-time
-	// decision cannot be undone. It still reads `out_target`/
-	// `out_physical_target`/`out_reserve` for its own (rare, band-change-
-	// gated) log line, so the two gates' evidence never disagrees about
-	// what "the" effective target currently is.
-	// Trailing out_heap_size / out_budget_fraction / out_staging_current /
-	// out_staging_peak duplicate values this function already computes
-	// internally (the heap's fixed physical size, the clamped
-	// r__vk_streaming_budget fraction that derives `ceiling`, and the
-	// StagingCurrentBytes()/StagingPeakBytes() pair `reserve.staging_growth_bytes`
-	// is derived from) - added purely as extra OUTPUT, no new computation,
-	// so VK_HW::HeapPressureSkip's own budget log line reads the same
-	// single computation instead of re-deriving any of them and risking a
-	// second copy that drifts from this one.
+	// HeapPressureSkip does NOT use it for its decision (that gate reads the raw
+	// budget, because a load-time mip decision cannot be undone); it reads
+	// out_target/out_physical_target/out_reserve only for its own band-change log
+	// line. The trailing out_heap_size / out_budget_fraction / out_staging_*
+	// outputs expose values already computed here so that log line reads this
+	// single computation instead of re-deriving them.
 	BOOL DeviceLocalStreamingBudget(u64& out_target, u64& out_usage,
 	                                u64* out_raw_budget = nullptr, u64* out_internal_slack = nullptr,
 	                                u64* out_physical_target = nullptr,
@@ -984,21 +940,16 @@ public:
 	[[nodiscard]] VkShaderModule CreateShaderModule(const void* spv, size_t spv_size, LPCSTR debug_name);
 
 	// TRUE if the module contains OpKill/OpTerminateInvocation/
-	// OpDemoteToHelperInvocation(EXT) - i.e. an alpha-tested corpus PS
-	// (shadow_direct_base_aref.ps and friends) that discards fragments and so
-	// must keep running even with zero colour attachments bound - or a
-	// BuiltIn FragDepth decoration (an SV_Depth writer such as
-	// models_scope_zwrite.ps), which is the draw's depth output and must keep
-	// running for the same reason. The name stays "discard"; the contract is
-	// "has an effect on the depth attachment, never strip it". FALSE for
-	// every module CreateShaderModule has not classified (non-fragment
-	// stages, or VK_NULL_HANDLE) - vkPipeline.cpp's caller only asks this for
-	// a non-null key.ps, so the safe default there is "assume no discard,
-	// module never even reached this map" cannot happen in practice, but
-	// treating an unknown handle as "no discard" (rather than "has discard")
-	// is still the conservative direction for the ONE caller that matters:
-	// the pipeline builder only ever OMITS a fragment stage on the strength of
-	// this answer, never adds discard behaviour that was not compiled in.
+	// OpDemoteToHelperInvocation(EXT) (an alpha-tested corpus PS such as
+	// shadow_direct_base_aref.ps), or a BuiltIn FragDepth decoration (an SV_Depth
+	// writer such as models_scope_zwrite.ps). Either has an effect on the depth
+	// attachment, so the pipeline builder must never strip that fragment stage
+	// even with zero colour attachments bound.
+	// FALSE for every module CreateShaderModule has not classified (non-fragment
+	// stages, VK_NULL_HANDLE). "No discard" is the conservative answer for the one
+	// caller that matters: the builder only ever OMITS a fragment stage on the
+	// strength of this answer, never adds discard behaviour that was not compiled
+	// in.
 	bool ModuleHasDiscard(VkShaderModule m) const;
 
 	// Bit i set = the fragment module writes colour output Location i (an
@@ -1109,26 +1060,23 @@ public:
 	// that had to wait for the GPU. Bytes: StagingCurrentBytes()/StagingPeakBytes().
 	void StagingRingStats(u32& chunks, u32& stalls);
 
-	// Static-buffer frees, accumulated per report interval instead of
-	// announced one line at a time. A single teardown drops over ten thousand
-	// wrappers, so a per-free Trace line naming each one would bury every other
-	// record in the same -dxdebug log. R5_Buffer::Release only counts;
-	// r5_report_sentinels
-	// drains both fields and prints ONE summary on the cadence it already has
-	// - the -dxdebug heartbeat plus the unconditional shutdown census, which
-	// is what flushes the last interval. The over-release ERROR keeps its own
-	// immediate per-event line: that one reports a use-after-free, and still
-	// names the wrapper and VkBuffer handle.
+	// Static-buffer frees, accumulated per report interval instead of announced
+	// one line at a time: a single teardown drops over ten thousand wrappers, and
+	// a per-free line would bury every other record in the -dxdebug log.
+	// R5_Buffer::Release only counts; r5_report_sentinels drains both fields and
+	// prints ONE summary on its existing cadence (the -dxdebug heartbeat plus the
+	// unconditional shutdown census, which flushes the last interval). The
+	// over-release ERROR keeps its own immediate per-event line: it reports a
+	// use-after-free and names the wrapper and VkBuffer handle.
 	//
-	// Interval fields, not whole-run totals like the counters above: a drain
-	// zeroes both. Buffers die on loader threads as well as the render thread
-	// (see R5_Buffer::AddRef), so both are read and written only under
-	// buffers_freed_guard - and the PAIR moves together. Two independent
-	// atomics were tried and rejected: draining them one at a time publishes
-	// one free's bytes against another free's count, so the run's totals add
-	// up while every individual record lies. The guard is a leaf - nothing is
-	// called while it is held, and the drain copies out and logs after
-	// releasing it. Caller-held, like queue_guard above.
+	// Interval fields, not whole-run totals: a drain zeroes both. Buffers die on
+	// loader threads as well as the render thread (see R5_Buffer::AddRef), so both
+	// are read and written only under buffers_freed_guard, and the PAIR moves
+	// together; draining two independent atomics one at a time would publish one
+	// free's bytes against another free's count. The guard is a leaf: nothing is
+	// called while it is held, and the drain copies out and logs after releasing
+	// it.
+	// Caller-held, like queue_guard above.
 	u32 buffers_freed_interval = 0;
 	u64 buffers_freed_bytes_interval = 0;
 	xrCriticalSection buffers_freed_guard;
@@ -1158,23 +1106,17 @@ public:
 	// and the unlocked readers agree across threads.
 	std::atomic<LPCSTR> hard_failure_first{nullptr};
 
-	// TEXTURE ALLOCATOR refusals only - deliberately NOT folded into
-	// hard_failures. That counter is the generic "resource does not exist
-	// afterwards" aggregate, and a texture can end up absent for reasons
-	// that say nothing about memory: missing file, malformed DDS,
-	// unsupported format. Those must never be readable as evidence about
-	// residency or paging.
-	//
-	// This counts ONLY the site where BOTH placements were refused by the
-	// allocator (vkTexture.cpp) - device-local first, then the host
-	// fallback that optimal-tiled images usually cannot satisfy because
-	// they expose no host-visible memory type. That is the exact failure
-	// VK_HW::HeapPressureSkip's load-time degradation exists to prevent,
-	// so it is the exact failure a run with that gate bypassed
-	// (r__vk_pressure_skip 0) has to be judged on.
-	//
-	// Atomic (relaxed): texture creation runs on the textures_load_tasks
-	// workers, several at once. Bump with fetch_add(1, std::memory_order_relaxed).
+	// TEXTURE ALLOCATOR refusals only; deliberately NOT folded into hard_failures,
+	// the generic "resource does not exist afterwards" aggregate: a texture can be
+	// absent for reasons unrelated to memory (missing file, malformed DDS,
+	// unsupported format) and those must never read as residency evidence. Counts
+	// ONLY the vkTexture.cpp site where BOTH placements were refused (device-local
+	// first, then the host fallback that optimal-tiled images usually cannot
+	// satisfy because they expose no host-visible memory type): exactly the
+	// failure HeapPressureSkip's load-time degradation prevents, so the one a run
+	// with that gate bypassed (r__vk_pressure_skip 0) is judged on. Atomic
+	// (relaxed): texture creation runs on several textures_load_tasks workers;
+	// bump with fetch_add(1, std::memory_order_relaxed).
 	std::atomic<u32> texture_alloc_failures{0};
 
 	// The two VkResults that produced each refusal (device placement and
@@ -1293,7 +1235,7 @@ public:
 	// this read", never "report zero".
 	void GpuTimestampReadSlot(u32 slot);
 
-	// ---- Occlusion queries (4B-HWOCC-1) ------------------------------------
+	// ---- Occlusion queries ------------------------------------
 	// THREADING: every method below runs on the render thread only - the
 	// thread that drives VK_FrameLoop::BeginFrame/EndFrame (Begin()/End() in
 	// r5_stubs.cpp, the engine's main frame loop). No lock, no atomic: the
@@ -1415,22 +1357,16 @@ public:
 	// stats window's other lines (MainAndDedicated vs DedicatedOnly).
 	void OccqLogWindow(bool to_main);
 
-	// vk_stats memory section: transient
-	// load-time staging buffers (VK_TextureRegistry::Upload/UploadPayload in
-	// vkTexture.cpp, r5_create_static_buffer in vkBufferUtils.cpp) each
-	// vmaCreateBuffer+vmaDestroyBuffer within a single call, from whichever
-	// loader thread is running it - there is no persistent registry to walk
-	// the way m_static_buffers/VK_TextureRegistry::m_records are. Every one
-	// of those three call sites brackets its staging lifetime with
-	// NoteStagingAlloc/NoteStagingFree; StagingPeakBytes() answers the
-	// highest concurrent total observed this run (never reset, same
-	// lifetime convention as upload_submits/upload_waits above). Guarded,
-	// not interlocked: multiple loader threads can race the alloc/free
-	// pair, and m_staging_guard is already the class's idiom for a shared
-	// counter multiple threads touch (see m_static_buffer_guard) - this is
-	// load-time-only, never a per-draw path, so a critical section costs
-	// nothing on the hot per-frame/per-scope instrumentation paths that
-	// must stay allocation-free and lock-free.
+	// vk_stats memory section: transient load-time staging buffers
+	// (VK_TextureRegistry::Upload/UploadPayload in vkTexture.cpp,
+	// r5_create_static_buffer in vkBufferUtils.cpp) each
+	// vmaCreateBuffer+vmaDestroyBuffer within a single call on whichever loader
+	// thread runs it; there is no persistent registry to walk. Each of those three
+	// sites brackets its staging lifetime with NoteStagingAlloc/NoteStagingFree;
+	// StagingPeakBytes() is the highest concurrent total observed this run (never
+	// reset). Guarded by m_staging_guard rather than interlocked: loader threads
+	// race the alloc/free pair, and this is load-time only, so a critical section
+	// keeps the per-frame instrumentation paths allocation- and lock-free.
 	void NoteStagingAlloc(u64 bytes);
 	void NoteStagingFree(u64 bytes);
 	u64 StagingPeakBytes() const;
@@ -1475,7 +1411,7 @@ private:
 	StagingChunk* m_staging_current = nullptr;
 	xrCriticalSection m_staging_ring_guard;
 
-	// ---- Upload batch state (3.5C-1); lock order documented at the API ----
+	// ---- Upload batch state; lock order documented at the API ----
 	static constexpr u32 k_upload_batch_max_copies = 64;
 	static constexpr u64 k_upload_batch_max_bytes = u64(16) << 20;
 	// The open batch: a command buffer in the recording state plus the
@@ -1772,23 +1708,21 @@ void r5_crash_handler_remove();
 // Frame pacing and per-frame command recording. Timeline semaphore paces
 // frames-in-flight (no fences, no queue waits); binary semaphores handle the
 // WSI handoff (acquire -> submit -> present). The render backend records into
-// cmd between BeginFrame and EndFrame; for bring-up EndFrame clears the
-// swapchain image via dynamic rendering.
-// R5_FRAMES_IN_FLIGHT is declared above VK_HW now (query pool sizing needs it
-// too).
+// cmd between BeginFrame and EndFrame. R5_FRAMES_IN_FLIGHT is declared above
+// VK_HW because the query pool sizing needs it too.
 
-// Allocated-set fallback for the per-draw set (3.5C-3). "Set 0" in these names
-// is historical: since VK-07/PAR-02 the per-draw set is set 1 of a graphics
-// pipeline layout (set 0 holds the canonical samplers) and set 0 of a compute
-// one (vkConstantTable.h, R5_SET_*); the names kept their meaning, not their
-// index. A shader whose per-draw binding count
-// exceeds maxPushDescriptors cannot use a push descriptor layout, so its set
-// is a NORMAL layout and each draw/dispatch takes a set from the current frame
-// slot's resettable pools (VK_FrameLoop::AllocSet0). This is the per-layout
-// description those pools are sized from: the layout, and how many descriptors
-// of each type ONE set of it needs (non-zero types only). Owned by the
-// pipeline manager's layout cache; the pointer in VK_PipelineManager::Entry is
-// weak with the layout's lifetime. Never built for a push layout.
+// Allocated-set fallback for the per-draw set. "Set 0" in these names is
+// historical: the per-draw set is set 1 of a graphics pipeline layout (set 0
+// holds the canonical samplers) and set 0 of a compute one (vkConstantTable.h,
+// R5_SET_*); the names kept their meaning, not their index. A shader whose
+// per-draw binding count exceeds maxPushDescriptors cannot use a push
+// descriptor layout, so its set is a NORMAL layout and each draw/dispatch
+// takes a set from the current frame slot's resettable pools
+// (VK_FrameLoop::AllocSet0). This is the per-layout description those pools
+// are sized from: the layout, and how many descriptors of each type ONE set of
+// it needs (non-zero types only). Owned by the pipeline manager's layout
+// cache; the pointer in VK_PipelineManager::Entry is weak with the layout's
+// lifetime. Never built for a push layout.
 constexpr u32 R5_SET0_MAX_DESC_TYPES = 11; // VK_DESCRIPTOR_TYPE_SAMPLER..INPUT_ATTACHMENT
 struct VK_Set0Layout
 {
@@ -1849,20 +1783,16 @@ public:
 	// TRUE only between a successful BeginFrame and its EndFrame. EndFrame is
 	// a no-op otherwise: image_index and the command buffer are both stale.
 	BOOL m_frame_valid = FALSE;
-	// Set by EndFrame when vkEndCommandBuffer fails: the just-acquired image
-	// never got its COLOR_ATTACHMENT->PRESENT_SRC barrier submitted (EndFrame
-	// is the only place that barrier is recorded), so nothing can legally
-	// present it, and this slot's f.acquire is left signaled with nothing
-	// ever going to wait on it. Neither is fixable in place - the image is
-	// only freed by destroying the swapchain that owns it, and a binary
-	// semaphore is only "unsignaled" by destroying and recreating it - so the
-	// next BeginFrame checks this FIRST and returns FALSE without touching
-	// the slot at all, routing through the SAME recreate-and-retry path
-	// CRenderDeviceRenderR5::Begin (r5_stubs.cpp) already runs on
-	// VK_ERROR_OUT_OF_DATE_KHR. Stays set across any number of failed
-	// recreate attempts (e.g. a still-minimized window); only a genuinely
-	// successful Create() clears it, since that is the one point the slot
-	// (fresh semaphores, fresh swapchain) is actually usable again.
+	// Set by EndFrame when vkEndCommandBuffer fails: the just-acquired image never
+	// got its COLOR_ATTACHMENT->PRESENT_SRC barrier submitted, so nothing can
+	// legally present it, and this slot's f.acquire is left signaled with no
+	// waiter. Neither is fixable in place (the image is freed only by destroying
+	// its swapchain; a binary semaphore is unsignaled only by recreating it), so
+	// the next BeginFrame checks this FIRST and returns FALSE without touching the
+	// slot, routing through the same recreate-and-retry path
+	// CRenderDeviceRenderR5::Begin (r5_stubs.cpp) runs on
+	// VK_ERROR_OUT_OF_DATE_KHR. Stays set across failed recreate attempts (e.g. a
+	// minimized window); only a successful Create() clears it.
 	BOOL m_recreate_pending = FALSE;
 	// Meaningful only while m_recreate_pending is set: TRUE when EVERY cause
 	// that armed it is benign for the swapchain-only fast path (a live
@@ -1872,16 +1802,12 @@ public:
 	// it, and RecreateSwapchainBracket consults it to decide whether to try
 	// VK_HW::RebuildSwapchainSameShape before the full teardown/rebuild.
 	BOOL m_recreate_swapchain_only = FALSE;
-	// TRUE only from a fully successful Create() until the matching
-	// Destroy() - guards every slot's pool/cmd/acquire semaphore and the
-	// timeline semaphore themselves, as opposed to m_recreate_pending's
-	// narrower WSI-only damage. Destroy() clears this UNCONDITIONALLY
-	// (before it tears anything down), because a torn-down slot is unsafe
-	// for an offscreen BeginFrame exactly as it is for a presenting one -
-	// m_recreate_pending alone would let an offscreen call bypass the check
-	// and touch null pool/cmd/semaphore handles between a Destroy() and its
-	// matching Create(). Checked first in BeginFrame, before the
-	// presentation-only m_recreate_pending gate.
+	// TRUE only from a fully successful Create() until the matching Destroy();
+	// guards every slot's pool/cmd/acquire semaphore and the timeline semaphore,
+	// as opposed to m_recreate_pending's narrower WSI-only damage. Destroy()
+	// clears it UNCONDITIONALLY before tearing anything down, because a torn-down
+	// slot is unsafe for an offscreen BeginFrame too. Checked first in BeginFrame,
+	// before the presentation-only m_recreate_pending gate.
 	BOOL m_ready = FALSE;
 	// Accumulated time blocked waiting for a frame slot's previous submit, and
 	// the frames it covers. Read and reset by the R5 heartbeat: it is the one
@@ -1890,28 +1816,24 @@ public:
 	float gpu_wait_ms = 0.f;
 	u32 gpu_wait_frames = 0;
 	// The four blocking / queue calls at the frame edges, in QPC ticks, for the
-	// LAST frame only - overwritten, never accumulated, so a reader that misses
-	// a frame cannot be handed a stale sum. The R5 phase census (r5.h:eR5Phase)
-	// picks these up once per frame and averages them itself.
-	//
-	// They are the other half of the fixed-cost hypothesis and no counter
-	// covered them: a submit or a present that costs milliseconds regardless of
-	// what was recorded looks exactly like an expensive post-process chain from
-	// inside CRender::Render, and nothing inside that function can tell the two
-	// apart.
+	// LAST frame only (overwritten, never accumulated, so a reader that misses a
+	// frame cannot be handed a stale sum). The R5 phase census (r5.h:eR5Phase)
+	// picks these up once per frame and averages them itself. A submit or present
+	// that costs milliseconds regardless of what was recorded is otherwise
+	// indistinguishable from an expensive post-process chain from inside
+	// CRender::Render.
 	u64 edge_wait = 0, edge_acquire = 0, edge_submit = 0, edge_present = 0;
-	// ---- Lazy frame-target open + DiscardNextOpen (VK-08) -------------------
+	// ---- Lazy frame-target open + DiscardNextOpen -------------------
 	//
-	// BeginFrame no longer records vkCmdBeginRendering on the frame target (the
-	// acquired swapchain view, or the offscreen final-frame view). It records
-	// the UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL barrier (swapchain; unconditional)
-	// and DEFERS the frame's one clear: m_frame_open_pending is TRUE until the
-	// first scope open on that view, which then takes the clear instead of
-	// LOAD. A normal frame's first swapchain open is set_RT_present's
-	// SetFrameTarget after the scene/combine passes, so the frame no longer
-	// spends a full-screen clear + store pass up front; menu/loading/UI-only
-	// frames still clear because their first draw (or, failing that,
-	// EndFrame) opens the scope with the clear.
+	// The frame target (the acquired swapchain view, or the offscreen final-frame
+	// view) is not opened in BeginFrame. BeginFrame records the UNDEFINED ->
+	// COLOR_ATTACHMENT_OPTIMAL barrier (swapchain; unconditional) and DEFERS the
+	// frame's one clear: m_frame_open_pending stays TRUE until the first scope
+	// open on that view, which takes the clear instead of LOAD. A normal frame's
+	// first swapchain open is set_RT_present's SetFrameTarget after the
+	// scene/combine passes, which avoids a full-screen clear + store pass up
+	// front; menu/loading/UI-only frames still clear because their first draw (or,
+	// failing that, EndFrame) opens the scope with the clear.
 	//
 	// The deferral contract every consumer relies on:
 	//  - VK_RenderScope::SetFrameTarget MUST call TakePendingFrameClear(view,..)
@@ -1928,7 +1850,7 @@ public:
 	//    counts such reads in m_pending_reads (-dxdebug visible).
 	//  - EndFrame opens+clears+closes a still-pending frame target so the image
 	//    is defined before PRESENT_SRC.
-	// Startup safety valve: -vkeagerframe restores the old eager open.
+	// -vkeagerframe (startup option) forces the eager open instead.
 	BOOL FrameOpenPending() const { return m_frame_open_pending; }
 	// Consumes the deferred clear when `view` is the frame's active view;
 	// writes the clear colour. FALSE (outputs untouched) when nothing is
@@ -1976,14 +1898,12 @@ public:
 	// pending (the image holds no defined contents yet). Non-zero means some
 	// reader ran before anything drew; see the contract above. Never reset.
 	u32 m_pending_reads = 0;
-	// The view THIS frame's (lazily opened) frame scope targets - the acquired
-	// swapchain view in presentation mode, or the offscreen_target argument
-	// in suppressed mode. Every consumer that used to read
-	// HWVK.swapchain_views[image_index] directly (set_RT_present,
-	// RenderToTarget, the screenshot mirror, output grade, the menu/degrade
-	// reopen paths) reads ActiveColorView() instead, so a suppressed frame's
-	// captures/reopens target the image the frame actually drew into rather
-	// than an unrelated (or, mid-suppression, meaningless) acquired image.
+	// The view THIS frame's (lazily opened) frame scope targets: the acquired
+	// swapchain view in presentation mode, or the offscreen_target argument in
+	// suppressed mode. Consumers (set_RT_present, RenderToTarget, the screenshot
+	// mirror, output grade, the menu/degrade reopen paths) read ActiveColorView()
+	// rather than HWVK.swapchain_views[image_index], so a suppressed frame's
+	// captures/reopens target the image the frame actually drew into.
 	// VK_NULL_HANDLE outside BeginFrame/EndFrame, same validity window as
 	// image_index.
 	VkImageView m_active_view = VK_NULL_HANDLE;

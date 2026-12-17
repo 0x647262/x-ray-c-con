@@ -18,7 +18,7 @@
 #include "vkSH_Texture.h"
 #include "vkResidency.h" // r5_vk_residency_unload_begin/_end, r5_vk_residency_task_pending, r5_vk_residency_emergency_evicted_this_frame
 #include "vkLog.h"
-#include "vkDraw.h" // vk_spike_note / vk_spike_event (5A-0c)
+#include "vkDraw.h" // vk_spike_note / vk_spike_event
 #include "../../xrEngine/xrTheora_Surface.h"
 #include "../../xrEngine/tntQAVI.h"  // CAviPlayerCustom, the .avi decoder
 #include "../xrRender/gifPlayer.h"
@@ -100,7 +100,7 @@ namespace
 		s_texture_retry.erase(t);
 	}
 }
-// Plan 2-2: the RAM-first path parks every loaded texture's decoded DDS in
+// The RAM-first path parks every loaded texture's decoded DDS in
 // CTexture::m_ram_payload until its first bind, and a whole level's worth was
 // observed to reach ~25 GB and never be released. r__vk_ram_payload_mb
 // (xrRender_console.cpp, default 1536, 0 = no byte cap) bounds it, and a
@@ -333,7 +333,7 @@ ID3DBaseTexture* CTexture::surface_get_for_bind()
 	return surface_get_for_bind_impl(nullptr);
 }
 
-//	5A-0c (-dxdebug only): one QPC pair around each synchronous CreatePrepared, any
+//	(-dxdebug only) one QPC pair around each synchronous CreatePrepared, any
 //	thread (surface_get can be reached off the render thread). `t0` is 0 when the
 //	probe is off, so the off path is one branch.
 static void r5_spike_create_prepared(const CTexture* t, u64 t0)
@@ -964,8 +964,7 @@ static void r5_skip_census_note(u32 content_skip, u32 pressure_skip, u32 effecti
 
 	//	MainAndDedicated, not DedicatedOnly: the *-r5-*.log sink only opens
 	//	under -dxdebug (vkLog.h), and this line's whole purpose is staying
-	//	readable in *-xray-*.log on a plain run - see the operator symptom
-	//	in the task brief. Info severity: a periodic figure, not a fault.
+	//	readable in *-xray-*.log on a plain run. Info severity: a periodic figure, not a fault.
 	RendererLog(ELogCategory::Memory, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
 		"VK vram skip: window=1s | loads=%ld | psTextureLOD=%d | "
 		"content_skip[0]=%ld [1]=%ld [2]=%ld | "
@@ -1048,7 +1047,7 @@ static BOOL r5_resolve_dds_path_quiet(LPCSTR name, string_path& out_fname, strin
 	//	probe). no_bump_mode1/no_bump_mode2 force that same substitution even
 	//	when the real asset exists on disk - mode2 for any bump name, mode1
 	//	only for the "_bump#" companion - mirroring R4's loader exactly so a
-	//	forced-no-bump run and its r__tex_lod src report always agree on which
+	//	forced-no-bump run and the reported texture source always agree on which
 	//	file actually loaded.
 	const bool is_bump = strstr(out_fname, "_bump") != nullptr;
 	const bool is_companion = is_bump && strstr(out_fname, "_bump#") != nullptr;

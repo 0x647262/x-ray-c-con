@@ -17,7 +17,7 @@
 
 VK_PipelineManager PipelineManagerVK;
 
-//	5A-0a: running Set-0 binding-count census, fed by GetLayoutEntry once per
+//	Running Set-0 binding-count census, fed by GetLayoutEntry once per
 //	layout it builds (-dxdebug only). A layout is keyed by constant table +
 //	stages, so "pipelines" below means layouts: one per distinct merged
 //	VS+PS (or CS) table, shared by every PSO that uses the table. `skin` is
@@ -272,7 +272,7 @@ const VK_PipelineManager::LayoutEntry* VK_PipelineManager::GetLayoutEntry(const 
 	//	a compute table keeps every sampler in set 0.
 	const bool graphics = 0 == (stages & VK_SHADER_STAGE_COMPUTE_BIT);
 
-	//	5A-0a: set when the table reflects the skinning palette in the vertex stage.
+	//	Set when the table reflects the skinning palette in the vertex stage.
 	bool skin_table = false;
 
 	//	Every binding of a layout carries the full stage class of the pipeline
@@ -444,7 +444,7 @@ const VK_PipelineManager::LayoutEntry* VK_PipelineManager::GetLayoutEntry(const 
 	//	Invalidate clears this cache for, so one key can never map to both
 	//	layout kinds and no extra key field is needed.
 	//	<= limit: the push layout, exactly as before (same flag, no allocation).
-	//	> limit (3.5C-3): a normal layout whose sets VK_FrameLoop::AllocSet0 hands
+	//	> limit: a normal layout whose sets VK_FrameLoop::AllocSet0 hands
 	//	out per draw.
 	const bool push_layout = bindings.size() <= HWVK.max_push_descriptors;
 	if (RenderDebug::Enabled())
@@ -506,7 +506,7 @@ const VK_PipelineManager::SigLayout* VK_PipelineManager::GetSigLayout(
 
 	//	Push vs allocated Set 0: a pure function of the signature (binding count)
 	//	against the device limit, so every table of one signature agrees.
-	//	<= limit: the push layout. > limit (3.5C-3): a normal layout whose sets
+	//	<= limit: the push layout. > limit: a normal layout whose sets
 	//	VK_FrameLoop::AllocSet0 hands out per draw; its descriptor needs are
 	//	recorded per type so the pools can be sized exactly.
 	const bool push_layout = bindings.size() <= HWVK.max_push_descriptors;
@@ -925,7 +925,7 @@ VkPipeline VK_PipelineManager::Build(const VK_PipelineKey& key, const VK_Pipelin
 	//	Attachments the fragment stage never writes. D3D leaves an RTV the PS
 	//	declares no SV_Target for untouched; Vulkan hands a write-enabled
 	//	attachment undefined values when the stage exports nothing to that
-	//	location (PAR-07's rt_Heat at slot 1 under a PS that writes only
+	//	location (rt_Heat at slot 1 under a PS that writes only
 	//	SV_Target0, the motion-vector slot 2 likewise), so the write mask of
 	//	such an attachment is zeroed. The mask is a pure function of the PS
 	//	module the key already names (ps_id): the module's Output Locations

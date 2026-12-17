@@ -1272,7 +1272,7 @@ bool CShaderShimVK::IsDepthOnlyCasterPs(LPCSTR shaderName)
 }
 
 // ---------------------------------------------------------------------------
-// Rule 6: skin bone palettes as cbuffers (5A-2)
+// Rule 6: skin bone palettes as cbuffers
 //   uniform float4 sbones_array[<expr>];          (and sbones_array_prev)
 //   ->
 //   #ifdef R5_SKIN_BONE_UBO

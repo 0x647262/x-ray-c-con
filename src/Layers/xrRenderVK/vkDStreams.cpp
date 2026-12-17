@@ -223,7 +223,7 @@ void VK_DynBuffer::Flush(u32 offset, u32 size) const
 	// Coherent memory: writes are visible to the GPU at submit with no
 	// explicit flush - the common case on every desktop GPU this runs on.
 	// m_coherent is probed once in Allocate(); when it comes back FALSE this
-	// is the flush the comment used to only promise.
+	// is the explicit flush.
 	if (m_coherent || !m_alloc)
 		return;
 	vmaFlushAllocation(HWVK.vma_allocator, m_alloc, FrameBase() + offset, size);

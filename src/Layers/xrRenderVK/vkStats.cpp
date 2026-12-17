@@ -347,10 +347,10 @@ struct VK_StatsExternal
 #if R5_ENGINE_DIAG
 	SLog2UsSample sec_wait;           // Device.secondary_tasks.wait()
 	SEngineFrameDiagSample engine;    // FrameMove, tail, per-task duration/lateness
-	SEngineSplitSample engine_split;  // FrameMove broken into the engine's own CStatTimers (W6-E)
-	SEngineClientsSample engine_clients; // time per seqFrame client inside FrameMove (W6-E)
-	SEngineSectionsSample engine_sections; // time per section inside those clients (W6-F)
-	SEngineCallbacksSample engine_callbacks; // time per engine-to-Lua callback name (W6-G)
+	SEngineSplitSample engine_split;  // FrameMove broken into the engine's own CStatTimers
+	SEngineClientsSample engine_clients; // time per seqFrame client inside FrameMove
+	SEngineSectionsSample engine_sections; // time per section inside those clients
+	SEngineCallbacksSample engine_callbacks; // time per engine-to-Lua callback name
 #endif
 	SLog2UsSample gpu_idle;           // GPU idle gap between frames; over_a/over_b = above 1 ms/4 ms
 	u32 gpu_idle_skipped;
@@ -409,7 +409,7 @@ struct VK_StatsSnapshot
 	u32 hard_failures = 0;
 	u32 vertex_input_gaps = 0;
 
-	// Set-0 allocated-set fallback (3.5C-3), window deltas from
+	// Set-0 allocated-set fallback, window deltas from
 	// VK_FrameLoop: sets allocated, pools created (first per layout/slot and
 	// every grow), allocations that failed past growth (draw/dispatch dropped).
 	// All zero while no shader exceeds maxPushDescriptors.
@@ -618,26 +618,22 @@ u32 s_texture_dump_last_images[VK_TextureRegistry::FormatBucketCount] = {};
 u32 s_texture_dump_stable_windows = 0;
 BOOL s_texture_dump_fired = FALSE;
 
-// One-shot-per-settled-population RT census dump detector state (mirrors
-// the texture dump state immediately above, VkStatsFormat's "VK RT census"
-// block below fires RenderTargetsVK.DumpTargets() through this) - file-
-// scope, touched only from VkStatsFormat on the render thread, same
-// single-writer contract.
+// One-shot-per-settled-population RT census dump detector state (mirrors the
+// texture dump state above; VkStatsFormat's "VK RT census" block fires
+// RenderTargetsVK.DumpTargets() through it). File-scope, touched only from
+// VkStatsFormat on the render thread (single writer).
 //
-// UNLIKE the texture dump, this is NOT a pure one-shot: s_rt_dump_fired can
-// go back to FALSE and re-arm. Render targets are created at load AND on
-// resize - ensure_spot_smap_size/ensure_point_smap_size (r5_rendertarget.cpp)
-// lazily create a new shadow-bucket target the FIRST time a light asks for
-// a size this run has not seen yet, which can happen minutes into a
-// session, long after any load-time settle window already closed and fired
-// a dump. A pure one-shot would systematically miss every bucket created
-// after that point - exactly the lazily-created spot/point buckets this
-// dump exists to attribute. s_rt_dump_fired_generation remembers
-// RenderTargetsVK.CreationGeneration() at the moment a dump fired; VkStatsFormat
-// compares it against the CURRENT generation each periodic window and, on a
-// mismatch, clears s_rt_dump_fired and resets the floor/stability counters
-// so the settle logic runs again against the population that now includes
-// the new target(s) - see that call site for the full re-arm sequence.
+// UNLIKE the texture dump this is NOT a pure one-shot: s_rt_dump_fired can go
+// back to FALSE and re-arm. Render targets are created at load AND on resize:
+// ensure_spot_smap_size/ensure_point_smap_size (r5_rendertarget.cpp) lazily
+// create a new shadow-bucket target the first time a light asks for an unseen
+// size, possibly minutes into a session, long after the load-time settle
+// window closed and fired. A pure one-shot would miss every such bucket.
+// s_rt_dump_fired_generation holds RenderTargetsVK.CreationGeneration() at the
+// moment a dump fired; each periodic window compares it with the current
+// generation and, on a mismatch, clears s_rt_dump_fired and resets the
+// floor/stability counters so the settle logic runs again (see that call site
+// for the full re-arm sequence).
 u32 s_rt_dump_periodic_windows = 0;
 u32 s_rt_dump_last_live = 0;
 u64 s_rt_dump_last_bytes = 0;
@@ -645,25 +641,17 @@ u32 s_rt_dump_stable_windows = 0;
 BOOL s_rt_dump_fired = FALSE;
 u32 s_rt_dump_fired_generation = 0;
 
-// Shared one-shot-dump settle/ceiling CONSTANTS and DECISION STEP - the
-// texture census trigger below was built first against a session where the
-// only hash-matched capture ran its full 264 published PERIODIC windows
-// (~340 s) with the logged population (8113 images, 10663 MB) STILL
-// changing at the end; a stability-only trigger provably would not have
-// fired on that session, and a floor set to that same observed count would
-// not have either. So: a small floor keeps a dump off a still-empty
-// population at load start, a run of this many consecutive IDENTICAL
-// periodic windows is the genuine "loading settled" signal, and a hard
-// ceiling guarantees the dump ALWAYS lands in a long enough session even if
-// churn never quiets.
+// Shared settle/ceiling CONSTANTS and DECISION STEP for the one-shot census
+// dumps (texture and RT census triggers in VkStatsFormat). A stability-only
+// trigger can miss a capture whose population is still changing after hundreds
+// of periodic windows, and so can a floor set to an observed count. So: a
+// small floor keeps a dump off a still-empty population at load start, a run
+// of this many consecutive IDENTICAL periodic windows is the genuine "loading
+// settled" signal, and a hard ceiling guarantees the dump ALWAYS lands in a
+// long enough session even if churn never quiets.
 //
-// Both the texture and RT census triggers in VkStatsFormat below key off
-// this SAME constant set and call this SAME decision function - a render
-// target census that reused only the texture dump's SHAPE while keeping its
-// own private copy of the floor/stable/ceiling numbers would still be a
-// second mechanism, just a parallel one with identical values; sharing the
-// function and the constants is what makes a future retune apply to both
-// dumps at once instead of silently drifting them apart.
+// Both triggers use this same constant set and decision function, so a future
+// retune applies to both dumps instead of silently drifting them apart.
 enum
 {
 	k_dump_min_windows = 30,     // floor: keeps a dump off a still-empty population
@@ -1293,7 +1281,7 @@ void VkStatsFormat(const VK_StatsSnapshot& s, EVkStatsOutput mode, ERendererLogV
 		else
 			RendererLog(ELogCategory::Stats, ELogSeverity::Info, vis,
 			      "VK gpu idle: n=0 skipped=%u", s.ext.gpu_idle_skipped);
-		//	Occlusion-query window counters (VK_HW::OccqLogWindow, 4B-HWOCC-1): prints
+		//	Occlusion-query window counters (VK_HW::OccqLogWindow): prints
 		//	nothing while no query was issued or harvested, and zeroes them either way.
 		HWVK.OccqLogWindow(vis == ERendererLogVisibility::MainAndDedicated);
 
@@ -1321,7 +1309,7 @@ void VkStatsFormat(const VK_StatsSnapshot& s, EVkStatsOutput mode, ERendererLogV
 		RendererLog(ELogCategory::Stats, ELogSeverity::Info, vis, "VK main phases: framemove n=%u%s | tail n=%u%s",
 		      s.ext.engine.framemove.count, f, s.ext.engine.tail.count, t);
 
-		//	FrameMove split (W6-E), ms per frame as mean/max over the n frames of
+		//	FrameMove split, ms per frame as mean/max over the n frames of
 		//	the window, taken from the engine's own CStatTimer accumulators as
 		//	per-frame deltas inside FrameMove (never the smoothed .result).
 		//	framemove = the whole call. The parts before 'unacc' are disjoint, so
@@ -1371,7 +1359,7 @@ void VkStatsFormat(const VK_StatsSnapshot& s, EVkStatsOutput mode, ERendererLogV
 			}
 		}
 
-		//	seqFrame clients inside FrameMove (W6-E): top 6 by mean, ms per frame
+		//	seqFrame clients inside FrameMove: top 6 by mean, ms per frame
 		//	as mean/max over the n frames of the window. A class is one entry; the
 		//	names are the clients' C++ class names. sum = mean of all clients
 		//	together, to set against framemove above; active = clients that took
@@ -1414,7 +1402,7 @@ void VkStatsFormat(const VK_StatsSnapshot& s, EVkStatsOutput mode, ERendererLogV
 			}
 		}
 
-		//	Sections inside those clients (W6-F): top 16 by window mean, ms per
+		//	Sections inside those clients: top 16 by window mean, ms per
 		//	frame as mean/max over the n frames, named <client>.<section>. The
 		//	figures are SELF time (a section nested in another is taken out of
 		//	the outer one), so a client's sections add up to at most its figure
@@ -1459,7 +1447,7 @@ void VkStatsFormat(const VK_StatsSnapshot& s, EVkStatsOutput mode, ERendererLogV
 			}
 		}
 
-		//	Engine-to-Lua callbacks by name (W6-G): top 8 by window total. Per
+		//	Engine-to-Lua callbacks by name: top 8 by window total. Per
 		//	name: calls in the window, mean/max ms per call, and frame = ms per
 		//	FrameMove frame (total over the n frames). Self time (a callback
 		//	fired inside another is taken out of the outer one). Names: "cb:<x>" =
@@ -1709,38 +1697,32 @@ void VkStatsFormat(const VK_StatsSnapshot& s, EVkStatsOutput mode, ERendererLogV
 		RendererLog(ELogCategory::Stats, ELogSeverity::Info, vis, "VK textures: %s", classes);
 	}
 
-	// One-shot per-IMAGE texture census dump (see VK_TextureRegistry::
-	// DumpByFormat, vkTexture.h/.cpp) - names the individual assets behind
-	// the per-bucket sums the "VK textures:" line above can only total.
-	// Rides this same VkStatsFormat call, so it inherits that line's own
-	// -dxdebug gate for free (VkStatsFormat is only ever reached from
-	// r5_vk_stats_report, itself a no-op without dxdebug - see that
-	// function) - never a second, independently-cached gate.
+	// One-shot per-IMAGE texture census dump (see
+	// VK_TextureRegistry::DumpByFormat, vkTexture.h/.cpp): names the individual
+	// assets behind the per-bucket sums the "VK textures:" line can only total.
+	// Rides this same VkStatsFormat call, so it inherits that line's -dxdebug gate
+	// (VkStatsFormat is only reached from r5_vk_stats_report, a no-op without
+	// dxdebug) rather than a second, independently cached gate.
 	//
-	// SETTLE CONDITION. Three gates, because the only hash-matched capture
-	// this was built against ran its FULL 264 published PERIODIC windows
-	// (~340 s) with the logged population (8113 images, 10663 MB) still
-	// changing at the end. Two consequences drove this shape: a
-	// stability-only trigger provably would NOT have fired on the one
-	// session on record, and a floor set to that same observed count would
-	// not have either. Both failure modes produce the worst outcome a
-	// diagnostic can have - silence that reads as "nothing to report".
+	// SETTLE CONDITION: three gates, because a population can still be changing at
+	// the end of a long capture, in which case a stability-only trigger would
+	// never fire and neither would a floor set to that observed count; both
+	// failures give the worst outcome a diagnostic can have, silence that reads as
+	// "nothing to report". A small floor keeps the dump off a still-empty registry
+	// at load start; the stability run is the genuine "loading settled" signal; a
+	// hard ceiling guarantees the dump ALWAYS lands in a long enough session even
+	// if churn never quiets. The provenance line emitted alongside names which
+	// gate fired, so a forced, still-changing snapshot is never read as a settled
+	// one.
 	//
-	// So: a small floor keeps the dump off a still-empty registry at load
-	// start; the stability run is the genuine "loading settled" signal;
-	// and a hard ceiling guarantees the dump ALWAYS lands in a long enough
-	// session even if churn never quiets. The provenance line emitted
-	// alongside names which gate fired, so a forced, still-changing
-	// snapshot can never be read as a settled one.
+	// Stability compares per-bucket image counts AND byte totals, not counts
+	// alone: residency's DemoteMips/promote swap one VkImage record for another
+	// 1:1, so the live count can plateau while bytes drift.
 	//
-	// Stability compares per-bucket image counts AND byte totals, not
-	// counts alone: residency's DemoteMips/promote swap one VkImage record
-	// for another 1:1, so the live count can plateau while bytes drift.
-	//
-	// Only EVkStatsOutput::Periodic windows advance or satisfy any gate -
-	// an operator's own `vk_stats dump` (Explicit) can land at any moment
-	// mid-load, including window 1, and must never be mistaken for a run
-	// of quiet periodic windows.
+	// Only EVkStatsOutput::Periodic windows advance or satisfy any gate: an
+	// operator's own `vk_stats dump` (Explicit) can land at any moment mid-load,
+	// including window 1, and must never be mistaken for a run of quiet periodic
+	// windows.
 	if (EVkStatsOutput::Periodic == mode)
 	{
 		if (!s_texture_dump_fired)
@@ -1780,34 +1762,25 @@ void VkStatsFormat(const VK_StatsSnapshot& s, EVkStatsOutput mode, ERendererLogV
 	}
 
 	// One-shot-per-settled-population per-TARGET census dump (see
-	// VK_RenderTargets::DumpTargets, vkRenderTarget.h/.cpp) - names the
-	// individual render targets behind "VK memory attribution"'s own
-	// "RT %u live %llu MB" figure. Rides this same VkStatsFormat call and
-	// calls the SAME VkDumpSettleStep the texture dump above just called,
-	// with the SAME k_dump_* constants (declared once, next to that
-	// function) - only the per-window "is this window's population
-	// identical to last window's" test differs (live target count + live
-	// target bytes, since a render target has no per-format bucket array
-	// the way a texture does), and the RE-ARM below, which the texture dump
-	// has no equivalent of.
+	// VK_RenderTargets::DumpTargets, vkRenderTarget.h/.cpp): names the individual
+	// render targets behind "VK memory attribution"'s "RT %u live %llu MB" figure.
+	// Rides this same VkStatsFormat call and the SAME VkDumpSettleStep and
+	// k_dump_* constants as the texture dump above; only the per-window "is this
+	// population identical to last window's" test differs (live target count +
+	// live target bytes, since a render target has no per-format bucket array),
+	// plus the RE-ARM below.
 	//
-	// RE-ARM, NOT A PURE ONE-SHOT. A render target is created at load AND on
+	// RE-ARM, NOT A PURE ONE-SHOT. Render targets are created at load AND on
 	// resize: ensure_spot_smap_size/ensure_point_smap_size (r5_rendertarget.cpp)
-	// lazily create a new shadow-bucket target the FIRST time a light asks
-	// for a size this run has not seen yet - the log evidence motivating
-	// this dump shows 7 such creations in a single frame, well after load.
-	// A pure one-shot keyed only on "settled once" would systematically miss
-	// every bucket created after that first settle - exactly the
-	// lazily-created spot/point buckets this dump exists to attribute. So:
-	// every periodic window compares RenderTargetsVK.CreationGeneration()
-	// (bumped once per successful Create()/Create3D(), never on Destroy())
-	// against the generation captured at the LAST fired dump; a mismatch
-	// means a new target has appeared since, and re-arms by clearing
-	// s_rt_dump_fired and the floor/stability counters so the settle logic
-	// runs again against the population that now includes it. The dump
-	// therefore fires once per settled population, and again each time the
-	// population changes and re-settles - never per-frame, and never
-	// silently stale after a lazy creation.
+	// lazily create a new shadow-bucket target the first time a light asks for an
+	// unseen size, well after load. A pure one-shot would miss every bucket
+	// created after the first settle. So every periodic window compares
+	// RenderTargetsVK.CreationGeneration() (bumped once per successful
+	// Create()/Create3D(), never on Destroy()) against the generation captured at
+	// the LAST fired dump; a mismatch re-arms by clearing s_rt_dump_fired and the
+	// floor/stability counters, so the dump fires once per settled population and
+	// again whenever the population changes and re-settles, never per frame and
+	// never stale after a lazy creation.
 	if (EVkStatsOutput::Periodic == mode)
 	{
 		if (s_rt_dump_fired && s_rt_dump_fired_generation != RenderTargetsVK.CreationGeneration())
@@ -2034,7 +2007,7 @@ void r5_vk_stats_dump()
 	r5_vk_stats_report(EVkStatsOutput::Explicit);
 }
 
-//	4A-0a bone-count histogram, fed by CSkeletonX::_Render (shared
+//	Bone-count histogram, fed by CSkeletonX::_Render (shared
 //	SkeletonX.cpp, under USE_VK) once per skinned draw. Class 0 = PHASE_NORMAL,
 //	class 1 = every other phase (shadow maps). Buckets: <=8 <=16 <=24 <=32 <=48
 //	<=65 >65 - 65 is the stack-chunk size of the bulk palette write.
@@ -2064,7 +2037,7 @@ void vk_note_skin_bones(u32 bone_count, bool normal_phase)
 	s_skin_bone_hist.bones[cls].fetch_add(bone_count, std::memory_order_relaxed);
 }
 
-//	5A-0a skinned-draw probe (-dxdebug only): what one skinned draw costs in
+//	Skinned-draw probe (-dxdebug only): what one skinned draw costs in
 //	ConstantRingVK, how much of the declared palette it writes, how submeshes of
 //	one skeleton share (or do not share) the palette. CSkeletonX::_Render (shared
 //	SkeletonX.cpp, under USE_VK) brackets exactly one RCache.Render with
@@ -2251,8 +2224,8 @@ void r5_skin_probe_flush()
 	P.w = R5SkinWin{};
 }
 
-//	5A-0c: first-bind texture creation and UCalc_Mutex wait probes (-dxdebug only).
-//	Two suspects for a single-visual 44 ms hitch that had no PSO build, residency
+//	First-bind texture creation and UCalc_Mutex wait probes (-dxdebug only). Two
+//	candidate causes of a single-visual hitch with no PSO build, residency
 //	action or upload stall: the synchronous TexturesVK.CreatePrepared inside
 //	CTexture::surface_get_for_bind_impl (kind 0), and the wait to acquire a
 //	skeleton's UCalc_Mutex (kind 1; sites 0 = CSkeletonX::_Render, 1 =
@@ -2325,7 +2298,7 @@ void vk_spike_event(u32 kind, u32 site, const char* name, u64 ticks)
 	}
 }
 
-//	W6-F: one event line per FrameMove client section execution over
+//	One event line per FrameMove client section execution over
 //	EngineSectionHitchMs, naming the section (the clients/sections lines only
 //	give a window's mean and max). Capped at 2 lines per second with its own
 //	counter, so a hitch run cannot use up the texture/UCalc spike budget above.

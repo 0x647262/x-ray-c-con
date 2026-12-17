@@ -7,7 +7,7 @@
 #include "vkSamplerCache.h"
 #include "vkLog.h"
 
-// P7: content-sniffed PNG payloads use Windows Imaging Component directly from
+// Content-sniffed PNG payloads use Windows Imaging Component directly from
 // the MO2-owned memory buffer; no extracted/converted files are ever written.
 #include <wincodec.h>
 #include <new>
@@ -20,21 +20,21 @@ VK_TextureRegistry TexturesVK;
 
 // Uploads run from the texture-load task pool as well as the main thread.
 // Everything an upload touches is externally synchronized: the command POOL
-// (allocate, begin, record, free - not just submit) and the queue; guarding
-// only the submit was a real race the validation layer caught as THREADING
-// ERROR on VkCommandPool.
+// (allocate, begin, record, free - not just submit) and the queue. Guarding
+// only the submit is a real race (the validation layer reports THREADING ERROR
+// on VkCommandPool).
 //
-// 3.5C-1: copies are recorded into ONE shared batch command buffer, submitted
-// once per batch (HWVK's upload-batch API, vkHW.h). The pool (and so the
-// recording) is serialized by HWVK's upload-batch guard, which
-// AllocateUploadCmd takes and SubmitUploadCmdAsync/SubmitUploadCmd release as
-// one span - NOT by HWVK.queue_guard, which a flush takes only for the
-// vkQueueSubmit2 itself (the queue is still externally synchronized: on
-// hardware without a dedicated transfer family it IS the graphics queue,
-// shared with the buffer uploads and the frame loop, the THREADING ERROR on
-// VkQueue the validation layer once caught).
+// Copies are recorded into ONE shared batch command buffer, submitted once per
+// batch (HWVK's upload-batch API, vkHW.h). The pool (and so the recording) is
+// serialized by HWVK's upload-batch guard, which AllocateUploadCmd takes and
+// SubmitUploadCmdAsync/SubmitUploadCmd release as one span - NOT by
+// HWVK.queue_guard, which a flush takes only for the vkQueueSubmit2 itself
+// (the queue is still externally synchronized: on hardware without a
+// dedicated transfer family it IS the graphics queue, shared with the buffer
+// uploads and the frame loop; unsynchronized use is a THREADING ERROR on
+// VkQueue).
 //
-// Plan 2-1: every one-shot upload in this file (Upload, UploadPayload,
+// Every one-shot upload in this file (Upload, UploadPayload,
 // TransitionToShaderRead, CreateStorageFallback) takes its staging from
 // HWVK's persistent staging ring (StagingAcquire, BEFORE the upload span - it
 // may wait on the GPU) and submits through AllocateUploadCmd/
@@ -55,7 +55,7 @@ static u32 r5_texel_size(VkFormat f)
 	{
 	case VK_FORMAT_R8G8B8A8_UNORM:
 	case VK_FORMAT_R8G8B8A8_SRGB:
-	//	SunLane item 7's jitter texture (r5_sun_jitter_ensure) uploads
+	//	The sun jitter texture (r5_sun_jitter_ensure) uploads
 	//	R8G8B8A8_SNORM - same 4 bytes/texel as the UNORM/SRGB pairs.
 	case VK_FORMAT_R8G8B8A8_SNORM:
 	case VK_FORMAT_B8G8R8A8_UNORM:
@@ -218,14 +218,14 @@ static std::atomic<LONG> s_texture_alloc_last_device_result{0};
 static std::atomic<LONG> s_texture_alloc_last_host_result{0};
 
 // Relative priority for VK_EXT_memory_priority (VmaAllocationCreateInfo::
-// priority - vk_mem_alloc.h:1348-1352 says it "is used only when
+// priority - vk_mem_alloc.h says it "is used only when
 // VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT flag was used ... and this
 // allocation ends up as dedicated or is explicitly forced as dedicated ...
 // Otherwise, it has the priority of a memory block where it is placed and
-// this variable is ignored"; the propagation itself is vk_mem_alloc.h:
-// 12160-12167, chaining VkMemoryPriorityAllocateInfoEXT only on that
+// this variable is ignored"; the propagation itself is in vk_mem_alloc.h,
+// chaining VkMemoryPriorityAllocateInfoEXT only on that
 // dedicated path). A SHARED block's own fixed priority - always 0.5, set
-// once at pool creation, vk_mem_alloc.h:13520 - is what every non-dedicated
+// once at pool creation - is what every non-dedicated
 // suballocation actually gets, regardless of what is written here.
 //
 // See VK_TextureRegistry::StatsByFormat for the live dedicated/shared
@@ -246,8 +246,7 @@ static std::atomic<LONG> s_texture_alloc_last_host_result{0};
 //    memory on top of that adds a bandwidth/latency penalty to an asset
 //    that is already the worst-looking version of itself in the scene.
 //    Only slightly above Streamed, not Utility: under sustained pressure
-//    there can be thousands of these (the operator's own histogram counted
-//    ~4,668 over-resident textures), and giving all of them near-Critical
+//    there can be thousands of these, and giving all of them near-Critical
 //    priority would flatten the exact signal the driver needs to
 //    discriminate anything. NOTE: DemoteMips always SHRINKS a texture, so
 //    its candidate's estimated_bytes is by construction smaller than the
@@ -416,8 +415,7 @@ static VkResult r5_create_image(const VkImageCreateInfo& ici, LPCSTR debug_name,
 		//	host type to fall back to and the image is simply lost. The
 		//	caller leaves CTexture::pSurface null (vkSH_Texture.cpp's Load
 		//	tail) and the descriptor path resolves null through
-		//	FallbackViewFor - TRANSPARENT BLACK, not a 1x1 stand-in; the
-		//	earlier wording here was wrong and had been quoted as evidence.
+		//	FallbackViewFor - TRANSPARENT BLACK, not a 1x1 stand-in.
 		//	Logged once with the evidence, because it is the reason the
 		//	pressure policy in HeapPressureSkip has to prevent the situation
 		//	rather than recover from it. That premise is now suspect: see
@@ -766,7 +764,7 @@ static VK_TextureRegistry::ETexturePriority r5_create2d_tier(LPCSTR name)
 		"$user$r5_white",      // r5_rendertarget.cpp
 		"$user$r5_black",      // r5_rendertarget.cpp
 		"$user$fluid_jitter",  // r5_fluid.cpp
-		"$user$sun_jitter_0",  // r5_rendertarget.cpp (SunLane)
+		"$user$sun_jitter_0",  // r5_rendertarget.cpp
 		"$user$ssfx_jitter_0", // r5_rendertarget.cpp (SSFX)
 		"$user$imgui_font",    // r5_stubs.cpp
 	};
@@ -1644,7 +1642,7 @@ static VkFormat r5_ddspf_to_vk(const DDS_PIXELFORMAT& pf)
 		return VK_FORMAT_R8_UNORM;
 	if ((pf.flags & DDPF_LUMINANCE) && (pf.flags & DDPF_ALPHAPIXELS) && 16 == pf.rgbBitCount)
 		return VK_FORMAT_R8G8_UNORM;
-	// P7: malformed legacy sun masks encode the same two bytes as A8L8 but
+	// Malformed legacy sun masks encode the same two bytes as A8L8 but
 	// declare three identical RGB masks. Keep the narrow layout byte-for-byte.
 	if (r5_ddspf_is_repeated_la8(pf))
 		return VK_FORMAT_R8G8_UNORM;
@@ -2555,8 +2553,7 @@ void VK_TextureRegistry::StatsByFormat(u64 out_bytes[FormatBucketCount], u32 out
 	// VkStatsCloseWindow (vkDraw.cpp), reached from r5_vk_stats_end_frame,
 	// which `if (!dxdebug) return;`s first: this line prints once per stats
 	// window and ONLY under -dxdebug. A plain run does not emit it - that is
-	// intentional (67442ae2); nothing in the repo or the baseline tooling
-	// parses it. Its visibility stays MainAndDedicated so that when it does
+	// intentional; nothing in the repo parses it. Its visibility stays MainAndDedicated so that when it does
 	// print it reaches the main log, not only a dedicated-server one.
 	if (HWVK.ext_memory_priority)
 	{
@@ -2591,9 +2588,8 @@ void VK_TextureRegistry::StatsByFormat(u64 out_bytes[FormatBucketCount], u32 out
 // One-shot per-image dump - see the declaration (vkTexture.h) for the full
 // contract. Walks the SAME m_records StatsByFormat above walks, and prices
 // every image with RecordBytes - the identical static helper StatsByFormat
-// itself now calls too (previously it re-derived the same per-mip formula
-// inline; folding it onto RecordBytes here removes the one place the two
-// could have drifted apart). One executable formula backs both the "VK
+// itself also calls (one shared per-mip formula, so the two cannot drift
+// apart). One executable formula backs both the "VK
 // textures:" census sums and every per-image line and subtotal below, so
 // they cannot disagree by construction.
 void VK_TextureRegistry::DumpByFormat(u32 bucket_mask)
@@ -2750,8 +2746,8 @@ u32 VK_TextureRegistry::AppendTransitionForCompute(VkImage image, BOOL writing, 
 		//	read too. Fragment-only here was copied from VK_RenderTargets::
 		//	TransitionForCompute, where every registry image is
 		//	fragment-only-sampled by convention - an assumption that does
-		//	not hold for simulation volumes (reviewer finding, Wave A).
-		//	COMPUTE added on top (Wave D, r5_fluid's first real consumer):
+		//	not hold for simulation volumes.
+		//	COMPUTE is added on top (r5_fluid is the first real consumer):
 		//	a chained compute solver's intermediate scratch volumes are
 		//	read back ONLY by later compute dispatches, never by the
 		//	graphics pipeline mid-chain - omitting COMPUTE_SHADER here left

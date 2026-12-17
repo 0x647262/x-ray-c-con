@@ -83,13 +83,9 @@ BOOL r5_vk_residency_status(LPCSTR texture_name, LPSTR out, size_t out_size);
 // fixup, lookup, Shape(), refresh_resident_state, then the whole struct read
 // under s_vk_residency_guard), delivered as fields instead of a formatted
 // line. r5_vk_residency_status is implemented on top of this, so the two can
-// never drift apart.
-//
-// Exists because the paired texture mip/LOD diagnostic (`r__tex_lod`,
-// xrRender_console.cpp) has to interleave these numbers with backend-neutral
-// texture facts inside ONE record - embedding vk_residency's own pre-formatted
-// line would repeat the texture name mid-record and give the R5 half of a
-// paired report a different field syntax from the R4 half.
+// never drift apart. It lets a caller interleave these numbers with
+// backend-neutral texture facts inside ONE record instead of embedding
+// vk_residency's own pre-formatted line.
 //
 // `state` points at a static string literal ("idle"/"building"/"failed"/
 // "unloading"), never at caller or texture storage.

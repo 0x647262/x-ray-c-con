@@ -411,10 +411,10 @@ void VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFla
 //   3D             -> VK_DIM_3D
 //   CubeArray      -> VK_DIM_CUBE  (nearest; no cube-array view exists)
 //   1D, 1DArray    -> VK_DIM_2D    (nearest; no 1D view exists)
-// The last two are substitutions, not matches, and used to happen without a
-// word (1D fell through `default`, CubeArray ignored `arrayed`): a descriptor of
-// that kind would then be bound with the wrong view type. They are reported, and
-// the exact shape stays in VK_ResourceBinding::image_dim/image_arrayed.
+// The last two are substitutions, not matches, and are reported rather than
+// happening silently (a descriptor of that kind would be bound with the wrong
+// view type). The exact shape stays in
+// VK_ResourceBinding::image_dim/image_arrayed.
 // ---------------------------------------------------------------------------
 static u16 r5_map_image_dim(const SpvReflectDescriptorBinding& b)
 {
@@ -639,11 +639,11 @@ BOOL VK_ConstantTable::ParseResources(SpvReflectShaderModule& module,
         {
             // One R_constant carries ONE resource slot (samp), and the index
             // encodes the stage, so a name that two stages of a pass both
-            // declare cannot be held for both: the second stage used to
-            // overwrite the first stage's slot without a word, leaving the
-            // first stage's descriptor to be bound against the wrong stage's
-            // texture. Now the first declaration keeps the slot and nothing is
-            // clobbered - but GetLayoutEntry builds the VkDescriptorSetLayout
+            // declare cannot be held for both: letting the second stage
+            // overwrite the first stage's slot would bind the first stage's
+            // descriptor against the wrong stage's texture, so the first
+            // declaration keeps the slot and nothing is clobbered. But
+            // GetLayoutEntry builds the VkDescriptorSetLayout
             // and the draw-time descriptor writes from the table's one slot
             // per name, so the IGNORED stage's binding is neither declared nor
             // written: a pipeline built from this pair has a shader binding
@@ -974,7 +974,7 @@ BOOL VK_ConstantTable::ParseModule(
 }
 
 // ---------------------------------------------------------------------------
-// Graphics descriptor-set split (VK-07/PAR-02), applied to the copy of the
+// Graphics descriptor-set split, applied to the copy of the
 // words the driver gets (see the declaration in vkConstantTable.h for the
 // layout contract). Pure word patching, no reflection parse: every X-Ray
 // resource DXC emits is a global OpVariable decorated `DescriptorSet 0` and
