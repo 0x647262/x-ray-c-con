@@ -256,7 +256,7 @@ ICF void CBackend::set_RT_present()
 
 	VK_FrameLoop::Frame& f = FrameLoopVK.current();
 	//	No clear of its own: whatever already drew this frame stays. The frame's
-	//	one clear is DEFERRED by BeginFrame (VK-08 lazy open) until the first
+	//	one clear is DEFERRED by BeginFrame (lazy open) until the first
 	//	scope open on the frame target; when this is that first open the clear
 	//	is taken here (TakePendingFrameClear), otherwise it was already taken
 	//	and this reopen LOADs.

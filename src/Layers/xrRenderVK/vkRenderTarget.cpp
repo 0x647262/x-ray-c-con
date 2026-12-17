@@ -241,10 +241,10 @@ static float r5_rt_memory_priority(LPCSTR name)
 	}
 }
 
-//	Dedicated allocation only where it pays. Every target used to be forced
-//	dedicated, which gives each of the dozens of small utility targets (luminance
+//	Dedicated allocation only where it pays. Forcing every target
+//	dedicated would give each of the dozens of small utility targets (luminance
 //	chain, 1x1/64x64 helpers, low-res bloom stages) its own vkAllocateMemory and
-//	counts against maxMemoryAllocationCount for no benefit. The fullscreen
+//	count against maxMemoryAllocationCount for no benefit. The fullscreen
 //	colour/depth chain, the G-buffer and the large shadow maps are the cases
 //	that do gain (driver can place them contiguously and apply the memory
 //	priority); a 4 MiB floor (1024x1024 RGBA8) keeps those dedicated - every
@@ -978,8 +978,8 @@ void VK_RenderTargets::CollectGarbage(BOOL force)
 		//	(r5_loader.cpp's level unload, right before its own call) or is
 		//	DestroyAll() below, which does the identical m_idle_pending
 		//	check - this one is the belt-and-braces case where a target was
-		//	retired without either. Latched exactly like the old per-Destroy()
-		//	check: first call since the last Create() blocks, not every one.
+		//	retired without either. Latched: the first call since the last Create()
+		//	blocks, not every one.
 		if (m_idle_pending)
 		{
 			vkDeviceWaitIdle(HWVK.device);
@@ -1410,7 +1410,7 @@ static bool r5_transition_barrier(VkImageMemoryBarrier2& b, VkImage image, VkFor
 		//	attachment image, whose only transitions are UNDEFINED->
 		//	ATTACHMENT once) there is no prior access to wait on: NONE/0
 		//	is the precise source scope, and claiming FRAGMENT/SAMPLED_READ
-		//	there was misleading self-documentation (reviewer nit, slice B).
+		//	there was misleading self-documentation.
 		//	From a real prior layout the source scope is that layout's own
 		//	(r5_src_scope): for the SHADER_READ_ONLY resting layout every
 		//	stage that can sample it - a vertex or compute reader is a
@@ -2242,7 +2242,7 @@ void VK_RenderScope::SetFrameTarget(VkCommandBuffer cmd, VkImageView view, VkExt
 {
 	End(cmd);
 
-	//	BeginFrame no longer opens the frame target (VK-08, vkHW.h "Lazy
+	//	BeginFrame does not open the frame target (vkHW.h "Lazy
 	//	frame-target open"): the frame's one clear is deferred to the first
 	//	open of that view, which is this one if nothing drew into it earlier.
 	//	It wins over the caller's own arguments - they describe a mid-frame
@@ -2398,7 +2398,7 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 
 	End(cmd);
 
-	//	DiscardNextOpen (VK-08): taken only here, where a scope really opens,
+	//	DiscardNextOpen: taken only here, where a scope really opens,
 	//	and applied to colour attachments only - never depth/stencil.
 	const BOOL discard = FrameLoopVK.TakeDiscardNextOpen();
 
@@ -2471,7 +2471,7 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 		//	illegal on UINT/SINT). No integer colour RT exists today, so
 		//	the branch is armed-but-idle; without it, the first
 		//	multisampled integer target would be a runtime validation
-		//	error with no compile signal (reviewer finding, slice B).
+		//	error with no compile signal.
 		//	VK_RESOLVE_MODE_NONE (the {} default above) when rt[i] has no
 		//	companion - every target today.
 		const VkImageView resolve_view = info[i].resolve_view;

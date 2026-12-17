@@ -43,7 +43,7 @@ struct SDeclaration;
 // Defined in vkPipeline.cpp.
 bool r5_resource_binding(u16 index, u16 cls, u32& out_binding, VkDescriptorType& out_type);
 
-// 5A-0a: -dxdebug census of Set-0 binding counts per built layout (see
+// -dxdebug census of Set-0 binding counts per built layout (see
 // vkPipeline.cpp). `skin_*` covers layouts whose table reflects `sbones_array`
 // in the vertex stage; `all_*` every layout. over_push = layouts wider than
 // HWVK.max_push_descriptors, i.e. on the allocated-set (overflow pool) path.
@@ -56,7 +56,7 @@ VK_Set0BindingProbe vk_set0_binding_probe();
 
 //	Storage for one draw's / dispatch's Set-0 writes. 64 slots for at most
 //	maxPushDescriptors (32 on the desktop vendors) actual writes on the push
-//	path. It is also the hard ceiling of the allocated-set fallback (3.5C-3): the
+//	path. It is also the hard ceiling of the allocated-set fallback: the
 //	draw path assembles into arrays this size, so a Set-0 layout wider than this
 //	could never be fully written and GetLayout refuses to build it.
 enum { R5_MaxDescriptorWrites = 64 };
@@ -426,7 +426,7 @@ public:
 		//	on a graphics layout, R5_SET_COMPUTE_DRAW on a compute one - the
 		//	historical "Set 0" of the names below) is a NORMAL (non-push) set
 		//	layout, i.e. the shader declares more per-draw bindings than
-		//	HWVK.max_push_descriptors (3.5C-3): the draw/dispatch must take a set
+		//	HWVK.max_push_descriptors: the draw/dispatch must take a set
 		//	from VK_FrameLoop::AllocSet0(*set0), write it with
 		//	vkUpdateDescriptorSets and bind it at that set index with
 		//	vkCmdBindDescriptorSets instead of vkCmdPushDescriptorSet. Null =
