@@ -417,3 +417,8 @@ bool r5_spirv_invariant_position(const u32* words, size_t count, xr_vector<u32>&
     out.swap(result);
     return true;
 }
+
+const char* r5_spirv_passes_build_stamp()
+{
+    return __DATE__ " " __TIME__;
+}

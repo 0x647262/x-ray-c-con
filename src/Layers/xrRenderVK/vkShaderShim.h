@@ -47,4 +47,9 @@ public:
     // has no colour output, so it is only valid in a zero-colour-attachment
     // scope; vkPipeline.cpp uses this to flag a colour-attachment bind.
     static bool IsDepthOnlyCasterPs(LPCSTR shaderName);
+
+    // This translation unit's compile date and time. Folded into the SPIR-V
+    // cache key (see CShaderCompilerVK::Initialize), so a rebuilt shim can
+    // never serve bytecode compiled from text an older rule set produced.
+    static const char* BuildStamp();
 };

@@ -338,12 +338,21 @@ static void r5_vk_shift_bindings(R5_VK_StageOrdinal stage, R5_VK_ShiftBinding ou
 
 // This build's effective DXC argument set, folded into the SPIR-V cache key
 // via CShaderCompilerVK::OptionFingerprint(): g_DxcCanonArgs, R5_VK_SHIFT_SPACE,
-// the r5_vk_shift_bindings table for every stage, and whether this process's
-// dxcompiler.dll accepted g_DxcUnknownImageFormatArg. The first three are
-// compile-time constants of this source (and the exact values Compile emits,
-// via the shared table above), so this answer changes automatically whenever
-// a canon arg, the shift space, or a binding-base formula changes - no epoch
-// bump required. The accepted-flag is a per-process latch
+// the r5_vk_shift_bindings table for every stage, the build stamps of the
+// translation units that transform a shader before or after DXC, and whether
+// this process's dxcompiler.dll accepted g_DxcUnknownImageFormatArg. The
+// first four are compile-time constants of this build (and the exact values
+// Compile emits, via the shared table above), so this answer changes
+// automatically whenever a canon arg, the shift space, a binding-base formula
+// or any of those translation units changes - no epoch bump required.
+//
+// The stamps are each unit's __DATE__ __TIME__, which MSBuild refreshes
+// whenever the unit or anything it includes is recompiled, so no edit to the
+// shim rules (vkShaderShim.cpp), the SPIR-V post-passes (vkInterfaceFill.cpp)
+// or this file's own Prepare/Compile/include handling can reach a cached
+// module without changing the key. The price is a cold cache after a rebuild
+// of any of those units, whether or not their output changed - the safe side
+// of the trade. The accepted-flag is a per-process latch
 // (CShaderCompilerVK::Initialize), passed in once settled: today a
 // storage-image shader that needs it is refused outright when it is
 // unavailable rather than compiled to different bytecode (see
@@ -358,6 +367,20 @@ static u32 r5_dxc_option_fingerprint(BOOL unknownImageFormatAccepted)
     if (unknownImageFormatAccepted)
         hash = r5_fnv1a_arg(hash, g_DxcUnknownImageFormatArg);
     hash = r5_fnv1a_arg(hash, R5_VK_SHIFT_SPACE);
+
+    // Length-prefixed like the wide arguments above, for the same reason.
+    const char* const stamps[] =
+    {
+        CShaderShimVK::BuildStamp(),
+        r5_spirv_passes_build_stamp(),
+        __DATE__ " " __TIME__, // this unit: Prepare/Compile/CompilePrepared and the include handler
+    };
+    for (const char* stamp : stamps)
+    {
+        const size_t len = strlen(stamp);
+        hash = r5_fnv1a(hash, &len, sizeof(len));
+        hash = r5_fnv1a(hash, stamp, len);
+    }
 
     for (u32 s = 0; s < R5_VK_STAGE_COUNT; ++s)
     {

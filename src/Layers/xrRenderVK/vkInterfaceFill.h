@@ -59,3 +59,8 @@ bool r5_spirv_zero_fill_inputs(const u32* words, size_t count, u32 fill_mask, xr
 // FALSE (out untouched) when nothing needed adding, the stage is not eligible,
 // or the stream is malformed.
 bool r5_spirv_invariant_position(const u32* words, size_t count, xr_vector<u32>& out);
+
+// This translation unit's compile date and time. The Position pass above runs
+// before a module is cached, so a rebuilt pass must change the SPIR-V cache key
+// (see CShaderCompilerVK::Initialize) rather than serve modules the old one made.
+const char* r5_spirv_passes_build_stamp();
