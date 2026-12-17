@@ -509,12 +509,6 @@ public:
 
     void phase_ssfx_pos_prev();
 	void phase_ssfx_taa();
-	//	Paired with R5's CRenderTarget::SsfxTaaReady/SsfxTaaFailed
-	//	(r5_rendertarget.h) for the "rain route" record (dxRainRender.cpp).
-	//	R4 builds s_ssfx_taa once in CRenderTarget::CRenderTarget, so it has
-	//	no lazy-init pending window: exactly one of the two is always true.
-	BOOL SsfxTaaReady() const { return s_ssfx_taa ? TRUE : FALSE; }
-	BOOL SsfxTaaFailed() const { return s_ssfx_taa ? FALSE : TRUE; }
 	void phase_ssfx_motion_blur();
 	void phase_ssfx_fog_scattering();
 	void phase_ssfx_rain(); // Bloom PP

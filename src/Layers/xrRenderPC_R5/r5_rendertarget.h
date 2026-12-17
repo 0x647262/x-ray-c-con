@@ -1700,14 +1700,6 @@ private:
 public: //	called from CRender::Render (r5.cpp) - cross-class, same
 	//	exception, as for ssfx_prevpos_update
 	BOOL phase_ssfx_taa();
-	//	Paired with R4's CRenderTarget::SsfxTaaReady/SsfxTaaFailed
-	//	(r4_rendertarget.h) for the "rain route" record (dxRainRender.cpp).
-	//	Both FALSE is R5's own third state: ssfxtaa_init is lazy, so the pass
-	//	is neither ready nor failed until phase_ssfx_taa first runs. R4 has no
-	//	such window - reporting the pair rather than one tri-state keeps the
-	//	field meaning identical on both sides without inventing a shared enum.
-	BOOL SsfxTaaReady() const { return m_ssfxtaa_ready; }
-	BOOL SsfxTaaFailed() const { return m_ssfxtaa_failed; }
 	//	Start of the o.ssfx_core post-combine path (r5.cpp): TAA is its first
 	//	stage and reads/sharpens rt_scene in place, so both "which image is
 	//	current" flags must name rt_scene before it runs. phase_pp_chain resets
