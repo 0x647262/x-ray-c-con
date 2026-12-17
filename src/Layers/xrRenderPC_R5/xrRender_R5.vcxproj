@@ -64,6 +64,7 @@
   <ItemGroup>
     <ClInclude Include="stdafx.h" />
     <ClInclude Include="r5.h" />
+    <ClInclude Include="r5_internal.h" />
     <ClInclude Include="r5_sectors.h" />
     <ClInclude Include="r5_fluid.h" />
     <ClInclude Include="r5_rendertarget.h" />
@@ -134,6 +135,8 @@
     </ClCompile>
     <ClCompile Include="xrRender_R5.cpp" />
     <ClCompile Include="r5.cpp" />
+    <ClCompile Include="r5_smap.cpp" />
+    <ClCompile Include="r5_scene.cpp" />
     <ClCompile Include="r5_stubs.cpp" />
     <ClCompile Include="r5_device_render.cpp" />
     <ClCompile Include="r5_screenshot.cpp" />

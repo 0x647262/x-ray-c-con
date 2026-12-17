@@ -135,6 +135,9 @@
     <ClInclude Include="r5.h">
       <Filter>R5</Filter>
     </ClInclude>
+    <ClInclude Include="r5_internal.h">
+      <Filter>R5</Filter>
+    </ClInclude>
     <ClInclude Include="r5_sectors.h">
       <Filter>R5</Filter>
     </ClInclude>
@@ -333,6 +336,12 @@
       <Filter>R5</Filter>
     </ClCompile>
     <ClCompile Include="r5.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_smap.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_scene.cpp">
       <Filter>R5</Filter>
     </ClCompile>
     <ClCompile Include="r5_stubs.cpp">
