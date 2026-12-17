@@ -13391,26 +13391,30 @@ void CRender::Render()
 			//	VUID: the G-buffer is already shader-read when this scope
 			//	opens.
 			//
+			//	R4 draws RenderLast exactly once per frame:
+			//	CRenderTarget::phase_combine (r4_rendertarget_phase_combine.cpp)
+			//	calls it right after binding rt_Generic_0 (no heat target:
+			//	u_setrt(rt_Generic_0, 0, rt_ssfx_motion_vectors, HW.pBaseZB)),
+			//	before its forward set runs, unguarded. The call in
+			//	CRender::render_forward (r4_R_render.cpp) is commented out. This
+			//	call is that single slot: phase_forward_begin(FALSE) is the same
+			//	heat-less binding, and the heat-bound forward set opens after it.
+			Target->phase_forward_begin(FALSE);
+			g_pGamePersistent->Environment().RenderLast();
+
 			//	R4's "Update rt_Generic_temp (rain and water)" refresh
 			//	(r4_rendertarget_phase_combine.cpp, `if (o.ssfx_glass)
-			//	CopyResource(rt_Generic_temp, rt_Generic_0)`), immediately before
-			//	its forward block: the glass shader reads the scene INCLUDING the
-			//	water and rain drawn above, not the pre-water composite copy.
-			//	Only meaningful while rt_scene is the image the water/rain draws
-			//	landed on (BloomActive); without the bloom set they drew onto
-			//	the swapchain / final-frame target and rt_scene still holds the
+			//	CopyResource(rt_Generic_temp, rt_Generic_0)`), right after
+			//	RenderLast and before its forward block: the glass shader reads
+			//	the scene INCLUDING the water, rain streaks, splashes and
+			//	lightning drawn above, not the pre-water composite copy.
+			//	Only meaningful while rt_scene is the image those draws landed
+			//	on (BloomActive); without the bloom set they drew onto the
+			//	swapchain / final-frame target and rt_scene still holds the
 			//	pre-water composite that the first copy already captured.
 			if (RImplementation.o.ssfx_glass && Target->BloomActive())
 				Target->ssfx_generic_temp_update();
 			Target->phase_forward_begin(TRUE);
-
-			//	R4 draws RenderLast exactly once per frame:
-			//	CRenderTarget::phase_combine (r4_rendertarget_phase_combine.cpp)
-			//	calls it right after binding rt_Generic_0, before its forward
-			//	set runs, unguarded. The call in CRender::render_forward
-			//	(r4_R_render.cpp) is commented out. This call is that single
-			//	slot: same position relative to the forward set.
-			g_pGamePersistent->Environment().RenderLast();
 
 			//	The HUD item / cam-attached 3D UI is drawn inside this call, at its
 			//	R4 slot before the sorted HUD glass (see r5_render_hud_ui3d).
