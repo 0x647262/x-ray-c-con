@@ -2370,6 +2370,14 @@ static STextureList* g_ssfxsssext_combine_tex = nullptr;
 static CLight_R5* g_ssfxsssext_slot[8] = {};
 static u8 g_ssfxsssext_latency[8] = {};
 static u32 g_ssfxsssext_frame = 0;
+//	True while the target's contents may differ from a white (unshadowed)
+//	image: set whenever a build/combine writes it, cleared by the one-shot
+//	white clear. Starts true so freshly created (zero-initialised) targets are
+//	cleared before the first consumer reads them. A bank is the history
+//	target of one four-slot build (0: rt_ssfx_sss_ext, 1: rt_ssfx_sss_ext2);
+//	tmp is the combined mask the light bodies sample.
+static bool g_ssfxsssext_bank_dirty[2] = {true, true};
+static bool g_ssfxsssext_tmp_dirty = true;
 
 struct SSSExtCandidate
 {
@@ -2385,6 +2393,17 @@ static bool r5_ssfxsssext_sort(const SSSExtCandidate& a, const SSSExtCandidate& 
 	if (a.priority != b.priority)
 		return a.priority < b.priority;
 	return a.distance < b.distance;
+}
+
+//	Colour clear to white (1 = unshadowed) of one target. The scope is opened
+//	here so the clear lands now, not on whichever pass next touches the target.
+static void r5_clear_rt_white(const ref_rt& rt, LPCSTR label)
+{
+	if (!rt)
+		return;
+	r5_set_single_RT(rt->pRT, nullptr);
+	RenderScopeVK.ClearNextOpen(label, 1.f, 1.f, 1.f, 1.f);
+	RCache.set_RT_apply();
 }
 
 void r5_ssfxsssext_shutdown()
@@ -2406,6 +2425,8 @@ void r5_ssfxsssext_shutdown()
 		g_ssfxsssext_latency[slot] = 0;
 	}
 	g_ssfxsssext_frame = 0;
+	g_ssfxsssext_bank_dirty[0] = g_ssfxsssext_bank_dirty[1] = true;
+	g_ssfxsssext_tmp_dirty = true;
 }
 
 BOOL CRenderTarget::ssfxsssext_init()
@@ -2507,6 +2528,10 @@ BOOL CRenderTarget::ssfxsssext_init()
 	g_ssfxsssext_combine_tex = xr_new<STextureList>();
 	g_ssfxsssext_combine_tex->push_back(std::make_pair(u32(c_img1->samp.index), rt_ssfx_sss_ext->pTexture));
 	g_ssfxsssext_combine_tex->push_back(std::make_pair(u32(c_img2->samp.index), rt_ssfx_sss_ext2->pTexture));
+
+	//	Targets are zero-initialised on creation: force the white clear before any read.
+	g_ssfxsssext_bank_dirty[0] = g_ssfxsssext_bank_dirty[1] = true;
+	g_ssfxsssext_tmp_dirty = true;
 
 	VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK ssfx_sss_ext: ready");
 	return TRUE;
@@ -2623,9 +2648,12 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 		}
 	}
 
+	//	alpha 1 is the shader's "unshadowed" early-out (ld.a >= 1): an empty or
+	//	grace-window slot costs no raymarch and cannot shadow from a view-space
+	//	origin position.
 	Fvector4 lights_arr[8];
 	for (int slot = 0; slot < 8; slot++)
-		lights_arr[slot].set(0.f, 0.f, 0.f, 0.f);
+		lights_arr[slot].set(0.f, 0.f, 0.f, 1.f);
 
 	for (int slot = 0; slot < 8; slot++)
 	{
@@ -2682,9 +2710,9 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 				g_ssfxsssext_slot[slot] = nullptr;
 				g_ssfxsssext_latency[slot] = 0;
 			}
-			//	Lights_arr[slot] stays zeroed - R4's own behaviour while a slot
-			//	is inside its removal grace window (own header comment,
-			//	"eliminate flicker").
+			//	Lights_arr[slot] stays (0, 0, 0, 1): inside the removal grace window
+			//	(R4's "eliminate flicker", own header comment) the slot reads as fully
+			//	faded out, i.e. unshadowed, instead of raymarching toward the origin.
 		}
 		else
 		{
@@ -2752,85 +2780,97 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 		}
 	}
 
-	RCache.set_VS(g_ssfxsssext_build_vs);
+	//	A bank is live only while one of its four slots holds a light the
+	//	shader would actually march (a < 1). An idle bank costs no GPU work; it
+	//	is whited out once on the occupied -> empty transition (and on cold
+	//	start), so Combine reads "unshadowed" from it and a light re-entering
+	//	the bank blends against a white history rather than a stale one. Both
+	//	targets persist across frames, so the dirty latches follow their
+	//	contents, not the frame count.
+	bool bank_active[2] = {false, false};
+	for (int slot = 0; slot < 8; ++slot)
+		if (lights_arr[slot].w < 1.f)
+			bank_active[slot >> 2] = true;
 
-	//	Build slot 0 (E[0], rendertarget_phase_blur.cpp): writes
-	//	rt_ssfx_sss_tmp, reading last frame's rt_ssfx_sss_ext for temporal
-	//	continuity (same mblur/AO/SSR/SSS "m_previous" recipe as
-	//	phase_ssfx_sss above).
-	r5_set_single_RT(rt_ssfx_sss_tmp->pRT, nullptr);
-	RenderScopeVK.ClearNextOpen("ssfx_sss_ext build 0", 0.f);
-	r5_set_pass(g_ssfxsssext_build_state, g_ssfxsssext_build_ps, "r5_ssfx_sss_ext", &g_ssfxsssext_build_table,
-	            g_ssfxsssext_build_tex_ext);
-	RCache.set_c("m_current", Device.mProject);
+	if (!bank_active[0] && g_ssfxsssext_bank_dirty[0])
 	{
-		Fmatrix m_previous_sssext;
-		m_previous_sssext.mul(RImplementation.m_prev_full, Device.mInvView);
-		RCache.set_c("m_previous", m_previous_sssext);
+		r5_clear_rt_white(rt_ssfx_sss_ext, "ssfx_sss_ext clear 0");
+		g_ssfxsssext_bank_dirty[0] = false;
 	}
-	RCache.set_c("ssfx_sss", ps_ssfx_sss);
-	RCache.set_c("id_offset", 0);
-	for (int slot = 0; slot < 8; slot++)
-		RCache.set_ca("lights_data", slot, lights_arr[slot]);
-	//	R4's own screen quad in device pixels: the mounted vertex body maps
-	//	them to clip space through the extent uploaded with them.
-	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
-	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(255, 255, 255, 255));
+	if (!bank_active[1] && g_ssfxsssext_bank_dirty[1])
+	{
+		r5_clear_rt_white(rt_ssfx_sss_ext2, "ssfx_sss_ext clear 1");
+		g_ssfxsssext_bank_dirty[1] = false;
+	}
 
-	//	Save slot 0 into its persistent history - R4's
-	//	CopyResource(rt_ssfx_sss_ext<-rt_ssfx_sss_tmp).
-	if (!m_ssfx_copy_ready && !m_ssfx_copy_failed)
+	if (!bank_active[0] && !bank_active[1])
 	{
-		m_ssfx_copy_ready = ssfx_copy_init();
-		if (!m_ssfx_copy_ready)
-			m_ssfx_copy_failed = TRUE;
-	}
-	if (m_ssfx_copy_ready && g_ssfx_copy_tex_from_ssfx_sss_tmp)
-	{
-		if (!r5_ssfx_copy_direct(rt_ssfx_sss_tmp, rt_ssfx_sss_ext))
+		if (g_ssfxsssext_tmp_dirty)
 		{
-			r5_set_single_RT(rt_ssfx_sss_ext->pRT, nullptr);
-			r5_open_overwrite(rt_ssfx_sss_ext, "ssfx_sss_ext history save 0");
-			RCache.set_VS(g_comp_vs);
-			r5_set_pass(g_ssfx_copy_state, g_ssfx_copy_ps, "r5_ssfx_copy", &g_ssfx_copy_table,
-			            g_ssfx_copy_tex_from_ssfx_sss_tmp);
-			RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
+			ssfx_sss_ext_clear();
+			g_ssfxsssext_tmp_dirty = false;
 		}
+		return TRUE;
 	}
 
-	//	Build slot 1 (E[1], rendertarget_phase_blur.cpp): same shader,
-	//	id_offset=1, reading/writing the ext2 pair instead.
-	r5_set_single_RT(rt_ssfx_sss_tmp->pRT, nullptr);
-	RenderScopeVK.ClearNextOpen("ssfx_sss_ext build 1", 0.f);
-	RCache.set_VS(g_ssfxsssext_build_vs);
-	r5_set_pass(g_ssfxsssext_build_state, g_ssfxsssext_build_ps, "r5_ssfx_sss_ext", &g_ssfxsssext_build_table,
-	            g_ssfxsssext_build_tex_ext2);
-	RCache.set_c("m_current", Device.mProject);
-	{
-		Fmatrix m_previous_sssext;
-		m_previous_sssext.mul(RImplementation.m_prev_full, Device.mInvView);
-		RCache.set_c("m_previous", m_previous_sssext);
-	}
-	RCache.set_c("ssfx_sss", ps_ssfx_sss);
-	RCache.set_c("id_offset", 1);
-	for (int slot = 0; slot < 8; slot++)
-		RCache.set_ca("lights_data", slot, lights_arr[slot]);
-	//	R4's own screen quad in device pixels: the mounted vertex body maps
-	//	them to clip space through the extent uploaded with them.
-	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
-	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(255, 255, 255, 255));
+	Fmatrix m_previous_sssext;
+	m_previous_sssext.mul(RImplementation.m_prev_full, Device.mInvView);
 
-	if (m_ssfx_copy_ready && g_ssfx_copy_tex_from_ssfx_sss_tmp)
+	//	R4's CopyResource(history <- rt_ssfx_sss_tmp). The shared copy stage is
+	//	initialised here, not inside the first bank's build: with bank 0 idle,
+	//	bank 1 is the first to save and would otherwise find it uninitialised
+	//	and silently drop its history.
+	auto save_history = [this](const ref_rt& dst, LPCSTR label)
 	{
-		if (!r5_ssfx_copy_direct(rt_ssfx_sss_tmp, rt_ssfx_sss_ext2))
+		if (!m_ssfx_copy_ready && !m_ssfx_copy_failed)
 		{
-			r5_set_single_RT(rt_ssfx_sss_ext2->pRT, nullptr);
-			r5_open_overwrite(rt_ssfx_sss_ext2, "ssfx_sss_ext history save 1");
-			RCache.set_VS(g_comp_vs);
-			r5_set_pass(g_ssfx_copy_state, g_ssfx_copy_ps, "r5_ssfx_copy", &g_ssfx_copy_table,
-			            g_ssfx_copy_tex_from_ssfx_sss_tmp);
-			RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
+			m_ssfx_copy_ready = ssfx_copy_init();
+			if (!m_ssfx_copy_ready)
+				m_ssfx_copy_failed = TRUE;
 		}
+		if (!m_ssfx_copy_ready || !g_ssfx_copy_tex_from_ssfx_sss_tmp)
+			return;
+		if (r5_ssfx_copy_direct(rt_ssfx_sss_tmp, dst))
+			return;
+		r5_set_single_RT(dst->pRT, nullptr);
+		r5_open_overwrite(dst, label);
+		RCache.set_VS(g_comp_vs);
+		r5_set_pass(g_ssfx_copy_state, g_ssfx_copy_ps, "r5_ssfx_copy", &g_ssfx_copy_table,
+		            g_ssfx_copy_tex_from_ssfx_sss_tmp);
+		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
+	};
+
+	//	Build (E[0]/E[1], rendertarget_phase_blur.cpp): same shader, id_offset
+	//	picks the four-slot half; writes rt_ssfx_sss_tmp, reading last frame's
+	//	history for temporal continuity (same mblur/AO/SSR/SSS "m_previous"
+	//	recipe as phase_ssfx_sss above), then saves it into that half's history.
+	auto build_bank = [&](int id, STextureList* tex, const ref_rt& history, LPCSTR build_label, LPCSTR save_label)
+	{
+		r5_set_single_RT(rt_ssfx_sss_tmp->pRT, nullptr);
+		RenderScopeVK.ClearNextOpen(build_label, 0.f);
+		RCache.set_VS(g_ssfxsssext_build_vs);
+		r5_set_pass(g_ssfxsssext_build_state, g_ssfxsssext_build_ps, "r5_ssfx_sss_ext", &g_ssfxsssext_build_table, tex);
+		RCache.set_c("m_current", Device.mProject);
+		RCache.set_c("m_previous", m_previous_sssext);
+		RCache.set_c("ssfx_sss", ps_ssfx_sss);
+		RCache.set_c("id_offset", id);
+		for (int slot = 0; slot < 8; slot++)
+			RCache.set_ca("lights_data", slot, lights_arr[slot]);
+		//	R4's own screen quad in device pixels: the mounted vertex body maps
+		//	them to clip space through the extent uploaded with them.
+		r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
+		                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(255, 255, 255, 255));
+		save_history(history, save_label);
+	};
+	if (bank_active[0])
+	{
+		build_bank(0, g_ssfxsssext_build_tex_ext, rt_ssfx_sss_ext, "ssfx_sss_ext build 0", "ssfx_sss_ext history save 0");
+		g_ssfxsssext_bank_dirty[0] = true;
+	}
+	if (bank_active[1])
+	{
+		build_bank(1, g_ssfxsssext_build_tex_ext2, rt_ssfx_sss_ext2, "ssfx_sss_ext build 1", "ssfx_sss_ext history save 1");
+		g_ssfxsssext_bank_dirty[1] = true;
 	}
 
 	//	Combine (E[2], rendertarget_phase_blur.cpp): reads the two just-saved
@@ -2845,6 +2885,7 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 	//	them to clip space through the extent uploaded with them.
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(255, 255, 255, 255));
+	g_ssfxsssext_tmp_dirty = true;
 
 	return TRUE;
 }
@@ -2852,11 +2893,7 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 //	R4's "else clear buffer" branch - see this method's own header declaration.
 void CRenderTarget::ssfx_sss_ext_clear()
 {
-	if (!rt_ssfx_sss_tmp)
-		return;
-	r5_set_single_RT(rt_ssfx_sss_tmp->pRT, nullptr);
-	RenderScopeVK.ClearNextOpen("ssfx_sss_ext clear", 1.f, 1.f, 1.f, 1.f);
-	RCache.set_RT_apply();
+	r5_clear_rt_white(rt_ssfx_sss_tmp, "ssfx_sss_ext clear");
 }
 
 //////////////////////////////////////////////////////////////////////////
