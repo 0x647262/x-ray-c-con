@@ -289,8 +289,6 @@ extern ECORE_API float ps_r4_hdr10_sun_dawn_begin; // r4-only
 extern ECORE_API float ps_r4_hdr10_sun_dawn_end;   // r4-only
 extern ECORE_API float ps_r4_hdr10_sun_dusk_begin; // r4-only
 extern ECORE_API float ps_r4_hdr10_sun_dusk_end;   // r4-only
-extern ECORE_API int   r__vkdebug_gbuffer;         // r5-only G-buffer visualiser
-extern ECORE_API int   r__vkdebug_rainpasses;      // r5-only rain-pass bisect
 
 extern ECORE_API float ps_r2_img_exposure; // r2-only
 extern ECORE_API float ps_r2_img_gamma; // r2-only

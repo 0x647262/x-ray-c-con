@@ -34,9 +34,6 @@ class IRenderable;
 class dxRender_Visual;
 struct ShaderElement;
 
-extern int r__vk_bus_mask_dev;
-extern int r__vk_bus_mask_dbg;
-
 // Per-frame state the hooks read; written only by r5_bus_mask_update / r5_bus_mask_frame.
 extern bool g_r5_bus_mask_on; // the world mask runs this Render: live bits, a mask target, not a second viewport
 extern bool g_r5_bus_hud;     // HUD draws redraw into the mask: the HUD lane is declared and the target exists

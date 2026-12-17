@@ -110,10 +110,9 @@
 //	Each is defined beside the pass it retires, far below; Destroy() is written
 //	ahead of all of them, so they are declared here.
 
-//	Console-owned switches and the per-walk census counters the shadow passes
-//	publish. Defined by the console and the renderer front end; declared here
-//	because this translation unit only ever reads them.
-extern int r__vk_sunshafts_debug;
+//	The per-walk census counters the shadow passes publish. Defined by the
+//	renderer front end; declared here because this translation unit only ever
+//	reads them.
 extern u32 g_spot_smap_static_considered;
 extern u32 g_spot_smap_static_draws;
 extern u32 g_spot_smap_static_ssa_rejected;
@@ -124,9 +123,8 @@ extern u32 g_point_smap_static_considered;
 extern u32 g_point_smap_static_draws;
 extern u32 g_point_smap_static_ssa_rejected;
 extern bool g_point_smap_detail_ran;
-//	4A-3: per-face point-light camera cull (r5.cpp) - the cvar, and the
-//	-dxdebug window census this file's six-face loop feeds.
-extern int r__vk_point_face_cull;
+//	4A-3: per-face point-light camera cull (r5.cpp) - the -dxdebug window
+//	census this file's six-face loop feeds.
 extern u32 g_point_face_cull_tested;
 extern u32 g_point_face_cull_hits;
 extern u32 g_point_light_cull_tested;
@@ -180,10 +178,6 @@ static void r5_ssfxfog_shutdown();
 static void r5_ssfxmblur_shutdown();
 static void r5_ssfxrain_shutdown();
 static void r5_ssfxtaa_shutdown();
-//	Stage-bypass bisect mask (xrRender_console.cpp) - bits SKIP restored SSFX
-//	stages=ssr 2=il 4=blur 8=dof 16=sss_ext 32=gasmask. Used by several gates
-//	in this file; declared once here, file scope.
-extern int r__vkdebug_ssfx_mask;
 extern Fvector4 ps_ssfx_ao_setup1;
 
 //	Every pass in this file binds ONE colour target (or none, for the depth-only
@@ -12786,7 +12780,6 @@ void CRenderTarget::phase_volumetric_sun()
 		return;
 	if (0 == ps_r_sun_shafts)
 		return;
-	extern int r__vkdebug_smap;
 	if (!rt_smap[2] || !RImplementation.m_bSUN || !r__vkdebug_smap)
 		return;
 	const auto& env = *g_pGamePersistent->Environment().CurrentEnv;

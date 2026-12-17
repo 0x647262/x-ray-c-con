@@ -2092,3 +2092,5 @@ extern VK_FrameLoop FrameLoopVK;
 // recorded between the two calls.
 void vk_compute_chain_begin();
 void vk_compute_chain_end();
+
+#include "vkDevTools.h"

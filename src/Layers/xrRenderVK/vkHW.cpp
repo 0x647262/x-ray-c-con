@@ -4037,7 +4037,6 @@ u32 VK_HW::HeapPressureSkip()
 	//	NOT a shipping option: leaving it off on a driver that does not page
 	//	trades blur for missing textures, which is strictly worse. It is
 	//	deliberately not persisted and deliberately logged once when armed.
-	extern int r__vk_pressure_skip;
 	if (!r__vk_pressure_skip)
 	{
 		//	Atomic, not a plain static bool: this runs on the

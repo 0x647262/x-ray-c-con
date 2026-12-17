@@ -3483,7 +3483,6 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	//	bisect path (r__vkdebug_elision 0) keeps the old reset-on-scope
 	//	behaviour. What the new scope can change is recomputed per draw from the
 	//	live scope below (extent, depth format, key attachment formats).
-	extern int r__vkdebug_elision;
 	if (cmd_changed || (scope_changed && !r__vkdebug_elision))
 		c.Reset(cmd, RenderScopeVK.Generation(), record_serial);
 	else if (scope_changed)
@@ -5617,9 +5616,6 @@ void vk_submit_draw_group(const VkDrawArgs* a, u32 n)
 		return;
 	}
 
-	//	Defined (CCC_R5IntNoSave) in r5.cpp; same extern-from-r5 pattern as
-	//	r__vkdebug_elision above.
-	extern int r__vk_shadow_mdi_indirect;
 
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
 	++s_mdi_window.groups;

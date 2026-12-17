@@ -293,8 +293,12 @@ static inline u32 r5_vk_demand_flags_for(dxRender_Visual* V, ShaderElement* E)
 //	                    culled. 0 = every face of a shadowed point light
 //	                    renders (the -dxdebug probe still counts would-cull
 //	                    faces). See CRender::point_face_camera_culled.
+//	Both are bisect switches: live variables only under R5_DEV_TOOLS
+//	(vkDevTools.h), constants otherwise.
+#ifdef R5_DEV_TOOLS
 int r__vk_mt_smap_cull = 1;
 int r__vk_point_face_cull = 1;
+#endif
 //	  r__vk_light_occq  4B-HWOCC-2, async per-light occlusion queries (CRender::
 //	                    occq_*, CRenderTarget::phase_occq). 0 = off: no
 //	                    query issued, no state touched, one branch per frame.
@@ -328,11 +332,13 @@ int r__vk_light_occq_precise = 1;
 //	                    (CROS_impl::update_smooth), apply_lmaterial skipped - the
 //	                    hemi/material outputs it writes are not read by any
 //	                    shadow element shader. Live toggle, no restart.
-int r__vk_smap_dyn_apply = 1;
 //	5B: see the declaration comment in r5.h. Default 1 = grouped static shadow replay
 //	(0 = the per-draw replay).
+#ifdef R5_DEV_TOOLS
+int r__vk_smap_dyn_apply = 1;
 int r__vk_shadow_mdi = 1;
 int r__vk_shadow_mdi_indirect = 1;
+#endif
 
 //	Defined with Calculate() further down (recomputed per frame); the walker
 //	below reads them.
@@ -355,11 +361,14 @@ namespace
 		if (registered)
 			return;
 		registered = true;
+#ifdef R5_DEV_TOOLS
 		CMD4(CCC_R5IntNoSave, "r__vk_mt_smap_cull", &r__vk_mt_smap_cull, 0, 1);
 		CMD4(CCC_R5IntNoSave, "r__vk_point_face_cull", &r__vk_point_face_cull, 0, 1);
+#endif
 		CMD4(CCC_R5IntNoSave, "r__vk_light_occq", &r__vk_light_occq, 0, 2);
 		CMD4(CCC_R5IntNoSave, "r__vk_light_occq_hysteresis", &r__vk_light_occq_hysteresis, 1, 8);
 		CMD4(CCC_R5IntNoSave, "r__vk_light_occq_precise", &r__vk_light_occq_precise, 0, 1);
+#ifdef R5_DEV_TOOLS
 		CMD4(CCC_R5IntNoSave, "r__vk_smap_dyn_apply", &r__vk_smap_dyn_apply, 0, 1);
 		CMD4(CCC_R5IntNoSave, "r__vk_shadow_mdi", &r__vk_shadow_mdi, 0, 1);
 		CMD4(CCC_R5IntNoSave, "r__vk_shadow_mdi_indirect", &r__vk_shadow_mdi_indirect, 0, 1);
@@ -368,6 +377,7 @@ namespace
 		//	paths; _dbg narrows the particle mask (1 no depth test, 2 plain shader).
 		CMD4(CCC_R5IntNoSave, "r__vk_bus_mask_dev", &r__vk_bus_mask_dev, 0, 3);
 		CMD4(CCC_R5IntNoSave, "r__vk_bus_mask_dbg", &r__vk_bus_mask_dbg, 0, 2);
+#endif
 	}
 
 	constexpr u32 R5_FULLY_MASK = u32(-1);
@@ -1595,8 +1605,6 @@ extern float r_ssaLOD_A, r_ssaLOD_B;
 
 //	Owned by vkDraw.cpp, applied to the dynamic viewport at every draw.
 extern float r5_vp_depth_min, r5_vp_depth_max;
-
-extern int r__vkdebug_gbuffer;
 
 //	The feature is unconditional at head. Every SPOT light with is_shadowing()
 //	true renders every frame it asks for one, gated at runtime only by
@@ -2940,7 +2948,6 @@ void CRender::sun_cull_begin()
 	m_sun_xforms_ready = false;
 	//	Same gates render_scene_smap opens with: nothing is spawned for a frame
 	//	that will record no cascade work.
-	extern int r__vkdebug_smap;
 	if (!r__vkdebug_smap || !m_bSUN)
 		return;
 	for (u32 c = 0; c < R5_SMAP_CASCADES; ++c)
@@ -3143,7 +3150,6 @@ void CRender::render_scene_smap()
 	m_smap_active_mask = 0;
 	//	Diagnostic skip so this pass's cost stays attributable. Default is on;
 	//	see the note in xrRender_console.cpp for why it exists.
-	extern int r__vkdebug_smap;
 	if (!r__vkdebug_smap)
 		return;
 	//	R2_sun 0 (or any other reason IsSun() reads false this frame) must
@@ -3916,7 +3922,6 @@ void CRender::render_rain_smap()
 	m_rain_smap_active = FALSE;
 	if (!Target->rt_rain_smap)
 		return;
-	extern int r__vkdebug_rainpasses;
 	if (r__vkdebug_rainpasses < 1)
 		return;
 	if (!ps_r2_ls_flags.test(R3FLAG_DYN_WET_SURF))
@@ -11831,7 +11836,6 @@ void CRender::Render()
 				//	r5_ssfxsssext_slot_of, so no stale mask is ever applied.
 				//	The else-arm's clear keeps running: a skipped producer
 				//	whites the mask out exactly like quality.w dropping to 0.
-				extern int r__vkdebug_ssfx_mask;
 				if (ps_ssfx_sss_quality.w > 0.f && !(r__vkdebug_ssfx_mask & 16))
 				{
 					Target->phase_ssfx_sss_ext();
@@ -12062,7 +12066,6 @@ void CRender::Render()
 				//	R__vkdebug_ssfx_mask bit 2 (IL) skips the IL stage. Its result
 				//	IS consumed: the combine binds rt_ssfx_temp2 as ssfx_il, so the
 				//	bit is visible.
-				extern int r__vkdebug_ssfx_mask;
 				if (RImplementation.o.ssfx_il && ps_ssfx_il.y > 0.f && !(r__vkdebug_ssfx_mask & 2))
 				{
 					il_drawn = Target->phase_ssfx_il();
@@ -12122,7 +12125,6 @@ void CRender::Render()
 			//	other consumer this frame. PRIME suspect for the full-frame
 			//	smear + reflective-wall report (SSR first ran the same build
 			//	both symptoms appeared).
-			extern int r__vkdebug_ssfx_mask;
 			if (RImplementation.o.ssfx_ssr && !Device.m_SecondViewport.IsSVPFrame() && !r__vkdebug_gbuffer &&
 			    !(r__vkdebug_ssfx_mask & 1))
 			{

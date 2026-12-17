@@ -43,8 +43,10 @@ void r5_set_blend_constants(const float rgba[4]);
 void r5_blend_constants_reset();
 void vk_sync_sampler_generation();
 
+#ifdef R5_DEV_TOOLS
 int r__vk_bus_mask_dev = 0;
 int r__vk_bus_mask_dbg = 0;
+#endif
 bool g_r5_bus_mask_on = false;
 bool g_r5_bus_hud = false;
 u32 g_r5_bus_live = 0;

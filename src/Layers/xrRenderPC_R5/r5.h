@@ -670,9 +670,8 @@ extern int r__vk_light_occq_precise; // A/B: 1 = VK_QUERY_CONTROL_PRECISE_BIT on
 //	submitted one group per pair (CBackend::RenderGroupVK).
 //	r__vk_shadow_mdi_indirect: 1 (default) lets a group of two or more draws
 //	use vkCmdDrawIndexedIndirect; 0 forces the direct-loop fallback so the
-//	ring's own contribution can be A/B'd. Read by vkDraw.cpp.
-extern int r__vk_shadow_mdi;
-extern int r__vk_shadow_mdi_indirect;
+//	ring's own contribution can be A/B'd. Read by vkDraw.cpp. Declared in
+//	vkDevTools.h.
 //	A face that is not visible and has had no result for MORE than this many
 //	frames is treated as visible again (review correction 9, the replacement for
 //	the spec's fast-pan reset): its hull was off-screen or culled and never
