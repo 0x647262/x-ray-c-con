@@ -26,7 +26,7 @@ void r5_rt_mips(CRT* rt)
 	RenderTargetsVK.GenerateMips(FrameLoopVK.current().cmd, (VkImageView)rt->pRT);
 }
 
-// Moved verbatim from r5_bus_passes.cpp's r5_bus_phase (the W23 restore of 2d67a869b).
+// Moved verbatim from r5_bus_passes.cpp's r5_bus_phase.
 R5StagedTargets::R5StagedTargets(LPCSTR who_clear, LPCSTR who_restore)
     : m_who_restore(who_restore)
 {
@@ -67,7 +67,7 @@ R5StagedTargets::~R5StagedTargets()
 
 //	The scope open for a full-screen pass that binds `dst` ALONE (stage it with
 //	r5_set_single_RT first) and overwrites every pixel of it: DiscardNextOpen
-//	(VK-08, vkHW.h's safe-use list) when that is provable right now, otherwise
+//	(see vkHW.h's safe-use list) when that is provable right now, otherwise
 //	the zero clear the pass always took. Either way `who` names the pass for
 //	the per-pass table and the validation label - a scope that takes no
 //	ClearNextOpen latch would otherwise open unnamed, so the discard arm names

@@ -1,13 +1,7 @@
-// r5.h : the R5 render implementation.
-//
-// Counterpart of xrRenderPC_R4/r4.h. The class is named CRender and the global
-// RImplementation for the same reason every other spelling in this layer keeps
-// its D3D name: shared xrRender code says `RImplementation.o.ssfx_water`,
-// `RImplementation.getVB(id)` and `CRender::PHASE_SMAP` directly, so any other
-// name would mean editing every one of those files to say the same thing.
-//
-// Only what R5 actually implements lives here. R4's members grow in as the
-// phases behind them do, rather than being declared up front as null pointers.
+// r5.h : the R5 render implementation. Counterpart of xrRenderPC_R4/r4.h.
+// The class keeps the D3D-era names CRender / RImplementation because shared xrRender code spells them directly
+// (`RImplementation.o.ssfx_water`, `CRender::PHASE_SMAP`). Only what R5 implements lives here; R4's members grow in
+// as the phases behind them do, not as null pointers declared up front.
 
 #pragma once
 
@@ -27,21 +21,11 @@
 //	the shared xrRender CSector/CPortal classes.
 #include "r5_sectors.h"
 
-//	R4's actual sun cascade fit is a frustum-fitted cuboid chain, not an
-//	independent R5 box heuristic. That chain runs on a fixed convex volume
-//	whose header hardcodes `sun::ray`/`xr_vector<sun::ray>` field types rather
-//	than taking them as a template parameter, so this name must exist before
-//	that header is included below.
-//
-//	This is deliberately NOT shared xrRender's sun::ray reused directly: that
-//	header also declares `sun::cascade`, which embeds a dsgraph manager and
-//	pulls in R4's scene-graph traversal machinery. R5 does not build against
-//	that machinery - it has its own sector/portal types and Visuals-array
-//	walking with frustum culling - and the cascade chaining only ever needs the
-//	two-point ray POD, never the graph. Same fields and same constructor
-//	signature as the shared type, so the convex volume's usage is
-//	byte-identical to R4's; this TU never includes the shared cascade header,
-//	so there is no redefinition risk.
+//	R4's sun cascade fit is a frustum-fitted cuboid chain run on a fixed convex volume whose header hardcodes
+//	`sun::ray`/`xr_vector<sun::ray>` field types, so this name must exist before that header is included below.
+//	It is deliberately NOT shared xrRender's sun::ray: that header also declares `sun::cascade`, which embeds a dsgraph
+//	manager and R4's scene-graph traversal, which R5 does not build against. The cascade chain only needs the two-point
+//	ray POD; fields and constructor match the shared type, and this TU never includes the shared cascade header.
 namespace sun
 {
 	struct ray
@@ -65,7 +49,7 @@ class FLOD;
 //	The dynamic/particle per-item HOM cache (m_hom_dyn_cache below) is keyed by
 //	the spatial object's identity, not by a full ISpatial definition, so a
 //	forward declaration is enough for a pointer-keyed map. ISpatial.h itself is
-//	only pulled in by r5.cpp.
+//	only pulled in by the CRender translation units.
 class ISpatial;
 //	rmPortals below only ever needs a pointer here; the full CDB::MODEL
 //	definition lives in xrCDB.h, included by r5_sectors.cpp where it is
@@ -85,22 +69,12 @@ bool r5_throttled(u32& next, u32 period_ms);
 #include "../xrRender/RenderDebug.h"
 
 // ---------------------------------------------------------------------------
-// Per-frame phase census (reported by r5.cpp:CRender::Render). ONE QPC pair per
-// PHASE - never per draw, never inside a loop. That rule is not style: the
-// detail path once carried a per-batch CTimer pair that cost more than the
-// batches it was measuring, and CTimer::GetElapsed_ticks flips the FPU control
-// word twice on every read on top of the counter itself. Raw CPU::QPC here for
-// the same reason - a load, a call and a subtract, no control-word churn.
-//
-// Slots are EXCLUSIVE: a scope charges itself its own span MINUS whatever
-// nested scopes charged inside it, so phase_luminance (nested inside
-// CRenderTarget::phase_bloom) and the walk/admit/sort/draw split (nested
-// inside CRender::render_scene_static) do not double-count and the printed
-// TOTAL is a true sum rather than a number with the same milliseconds in it
-// twice. walk/admit are the one exception to "never inside a loop": RenderDebug::Enabled()-
-// gated per-iteration QPC over Visuals[] via a local RAII guard (render_
-// scene_flat's own comment explains why a per-region scope was not viable),
-// same gating t_element/t_render already use in the draw loop below it.
+// Per-frame phase census (reported by r5_scene.cpp:CRender::Render). ONE QPC pair per PHASE, never per draw or inside a
+// loop: CTimer::GetElapsed_ticks flips the FPU control word twice per read, so raw CPU::QPC is used.
+// Slots are EXCLUSIVE: a scope charges its own span MINUS what nested scopes charged inside it (phase_luminance inside
+// CRenderTarget::phase_bloom; the walk/admit/sort/draw split inside CRender::render_scene_static), so the printed TOTAL
+// is a true sum. walk/admit are the exception to "never inside a loop": RenderDebug::Enabled()-gated per-iteration QPC
+// over Visuals[] via a local RAII guard (render_scene_static's comment explains why a per-region scope was not viable).
 enum eR5Phase
 {
 	R5P_hom,        // HOM.MT_RENDER - occluder rasterisation
@@ -204,22 +178,16 @@ extern u32 g_r5_smap_resizes;
 // line. `applies` is every accepted apply bracket (one per HUD light per frame)
 // and is the DENOMINATOR for `resets`; `resets` is the subset where the >EPS
 // basis-move gate fired and dropped that light's frozen static-caster window.
-// Defined in r5.cpp beside the other shadow census counters. Both are
+// Defined in r5_smap.cpp beside the other shadow census counters. Both are
 // RenderDebug::Enabled()-gated at the increment site, so they read zero without -dxdebug.
 extern u32 g_r5_hud_basis_applies;
 extern u32 g_r5_hud_basis_resets;
 
-// Per-cause m_static_caster_frames reset counters, one per actual
-// reset SITE below (set_position/set_rotation/set_cone/set_range's real-move
-// branches, set_active's SPOT activation edge, set_shadow's POINT re-enable
-// edge), so a rate drop is attributable to a named cause instead of merging
-// into one undifferentiated total. EVENT counts, not slot counts: a
-// position/rotation/cone/range/point_shadow reset zeroes all 6
-// m_static_caster_frames slots per event; spot_activate zeroes exactly 1
-// (slot 0 only, matching R4's set_active(true)->spatial_move() which never
-// touches a SPOT's nonexistent omnipart children). Printed/reset once a
-// second by the phase census block, beside the other shadow census
-// counters. All six are RenderDebug::Enabled()-gated at the increment site.
+// Per-cause m_static_caster_frames reset counters, one per reset SITE (set_position/set_rotation/set_cone/set_range real
+// moves, set_active's SPOT activation edge, set_shadow's POINT re-enable edge), so a rate drop is attributable to a named
+// cause. EVENT counts, not slot counts: the move/point_shadow resets zero all 6 slots, spot_activate zeroes slot 0 only
+// (R4's set_active(true)->spatial_move() never touches a SPOT's nonexistent omnipart children). Printed/reset once a second
+// by the phase census; every increment is RenderDebug::Enabled()-gated.
 extern u32 g_r5_br_reset_position;
 extern u32 g_r5_br_reset_rotation;
 extern u32 g_r5_br_reset_cone;
@@ -273,21 +241,11 @@ struct R5PhaseScope
 #define R5_PHASE(slot) R5PhaseScope _r5_phase_scope(slot)
 
 // ---------------------------------------------------------------------------
-// ScopedStepTick: a per-loop-iteration RAII step timer, shared by every loop
-// that needs a finer split than one phase slot (the flat walk's walk/admit
-// split, the static-caster walk, the sorted draw loop) instead of each opening
-// its own mechanism. A fresh guard constructed at the top of a loop body
-// accounts every exit from that iteration - `continue`, `break`, and the
-// natural fall-through alike - into whichever accumulator is currently active,
-// with ZERO changes to the loop's own early exits: C++ destroys a loop-body
-// local on every exit from an iteration, not only at the closing brace, so the
-// guard's destructor is the accounting site regardless of which
-// `continue`/`break` fired.
-// `Switch()` moves the active accumulator forward at the one point in the
-// iteration where the caller can tell which step comes next (e.g. "cull tests
-// are done, resolve is about to start"). Gated on RenderDebug::Enabled() throughout, like
-// every other QPC pair in this file: the shipping path pays for the branch
-// test only, never a QPC call.
+// ScopedStepTick: a per-loop-iteration RAII step timer for loops that need a finer split than one phase slot (the
+// walk/admit split, the static-caster walk, the sorted draw loop). A guard constructed at the top of a loop body accounts
+// every exit of that iteration (`continue`, `break`, fall-through) into the active accumulator, because the destructor
+// runs on each of them; no loop early-exit changes. Switch() advances the accumulator where the caller knows which step
+// comes next. Gated on RenderDebug::Enabled(): the shipping path pays for the branch only, never a QPC call.
 struct ScopedStepTick
 {
 	u64 t0;
@@ -320,14 +278,9 @@ enum ESmapSplitKind
 };
 
 // ---------------------------------------------------------------------------
-// R5's counterpart of R4's CRender::_options: every knob that changes
-// generated shader code. Only the members the define engine reads live here;
-// most of R4's render-path-only flags are not duplicated.
-// distortion_enabled is the one exception: render_scene_distort's collection
-// sites need it to honour -nodistort, so it lives here rather than as a loose
-// CRender member. R4's twin field o.distortion is NOT ported - it is written
-// several times and read nowhere, so distortion_enabled alone is the
-// parity-correct port.
+// R5's counterpart of R4's CRender::_options: every knob that changes generated shader code. Only the members the
+// define engine reads live here. distortion_enabled is the exception: render_scene_distort's collection sites need it to
+// honour -nodistort. R4's twin field o.distortion is NOT ported (written several times, read nowhere).
 // ---------------------------------------------------------------------------
 struct R5_ShaderOptions
 {
@@ -373,22 +326,17 @@ struct R5_ShaderOptions
 	// R4's -volumetric1/-volumetric2/-volumetric4 launch switches, derived in
 	// its own create(), divide the SSFX volumetric blur
 	// target's resolution - default 8 (1/8-res), narrowed to 4/2/1 by
-	// whichever switch is present. Derived once in r5_stubs.cpp's
+	// whichever switch is present. Derived once in r5_shader_options.cpp's
 	// r5_setup_shader_options(), consumed by rt_ssfx_volumetric/_tmp's
 	// create-time size and phase_ssfx_volumetric_blur's blur_setup
-	// dims (r5_rendertarget.cpp).
+	// dims (r5_rendertarget_ssfx.cpp).
 	u32 volsize = 8;
 };
 
-//	R4's CRenderTarget param_* post-process block (r4_rendertarget.h, the
-//	set_blur/set_gray/... group), lifted out of the target object because on R5
-//	the two halves live in different translation units: the engine writes them
-//	through IRender_Target (CCameraManager::ApplyDevice, every frame) while the
-//	pass that reads them is CRenderTarget::phase_pp in r5_rendertarget.cpp.
-//
-//	Seeded to pp_identity so a frame with no camera
-//	manager yet - the main menu before a level loads - reads as a no-op rather
-//	than as black. CCameraManager::ResetPP writes exactly these values back.
+//	R4's CRenderTarget param_* post-process block (r4_rendertarget.h, the set_blur/set_gray/... group), lifted out of the
+//	target object because on R5 the engine writes it through IRender_Target (CCameraManager::ApplyDevice, every frame) in a
+//	different translation unit from the reader, CRenderTarget::phase_pp (r5_rendertarget_pp.cpp). Seeded to pp_identity so a
+//	frame with no camera manager yet (main menu) is a no-op rather than black. CCameraManager::ResetPP writes these values back.
 struct R5_PPParams
 {
 	float blur = 0.f;
@@ -493,20 +441,11 @@ public:
 	}
 };
 
-// Per-object lighting state is CROS_impl (xrRender/LightTrack.h) on R5 too,
-// the same class R1/R2/R4 hand out - see CRender::ros_create. ros_create MUST
-// produce only CROS_impl, which is what lets apply_object make R4's own
-// unchecked downcast; a second ROS class declared here would be a live
-// foot-gun the moment anyone handed one out.
-//
-// Lights and glows are still stand-ins, and for a reason CROS did not share:
-// they hold no traced state, only what the game sets. CTorch's constructor
-// dereferences what light_create returns on the very next line, so these have
-// to be objects, not nulls. R4's `light` carries a shadow-map slot, an
-// occlusion query and a dsgraph package; none of that exists on R5, so these
-// only hold the state the game sets and reads back. They still register in
-// the spatial database, because ~ISpatialOwner dereferences SpatialComponent
-// unconditionally.
+// Per-object lighting state is CROS_impl (xrRender/LightTrack.h) on R5 too, the class R1/R2/R4 hand out (CRender::ros_create).
+// ros_create MUST produce only CROS_impl, because apply_object makes R4's unchecked downcast.
+// Lights and glows are stand-ins that hold only what the game sets, not traced state. CTorch dereferences light_create()'s
+// result on the next line, so they must be objects, not nulls. R4's shadow-map slot and dsgraph package do not exist on R5.
+// They still register in the spatial database because ~ISpatialOwner dereferences SpatialComponent unconditionally.
 //	One resolved static-caster draw command, the unit
 //	CLight_R5::m_static_caster_cache below records - see that field's own
 //	comment for the R4 settle-window port it exists for. Mirrors exactly what
@@ -529,7 +468,7 @@ struct CachedStaticCasterDraw
 //	No Visuals[] entry (sector without a root, child outside Visuals[]).
 constexpr u32 R5_NO_VISUAL = u32(-1);
 
-//	Per-walk leaf dedup (3A-3): a monotonic stamp per walk replaces the
+//	Per-walk leaf dedup: a monotonic stamp per walk replaces the
 //	per-walk xr_set and, unlike R4's V->vis.marker, never mutates the shared
 //	visual - so concurrently running shadow walks each carry their own. One
 //	instance per walk context (camera walk, each sun cascade, each local-light
@@ -558,8 +497,8 @@ struct R5_WalkScratch
 };
 
 //	One admitted sun-cascade static caster, resolved on the cull worker and
-//	replayed serially on the render thread (3A-4).
-//	5B: one entry per (visual, non-null pass) - the cull worker expands the
+//	replayed serially on the render thread.
+//	One entry per (visual, non-null pass) - the cull worker expands the
 //	element's passes (all of them, one for a strict-B2F element, none for a
 //	passless one) so the replay can group by pass. `pass`/`geom` are read from
 //	E/V while the worker still holds them: `pass` is E->passes[iPass], `geom`
@@ -581,7 +520,7 @@ struct R5SunDraw
 //	(CRender::m_sun_work): the vectors keep their capacity across frames. The
 //	worker owns it exclusively while the cull runs; the render thread reads it
 //	only after the join, so no field needs synchronisation. Counters are plain
-//	u32s reduced serially into the frame totals (hazard 6).
+//	u32s reduced serially into the frame totals.
 struct R5CascadeWork
 {
 	R5_SectorFrustums frustums;
@@ -603,7 +542,7 @@ struct R5CascadeWork
 
 class CLight_R5;
 
-//	One local-light (spot, or one point face) static-caster job (3A-4): inputs
+//	One local-light (spot, or one point face) static-caster job: inputs
 //	are computed serially, the gather + cull + resolve runs on a worker, and
 //	render_smap_static_cached consumes the result serially. `items` is exactly
 //	what the inline path would have drawn and recorded into the light's cache
@@ -634,16 +573,10 @@ struct R5LightWalkJob
 	u32 flora_rej_ssa = 0, flora_rej_no_element = 0;
 };
 
-//	-noshadows/-r4_dev suppression of local/static shadows. R4 derives
-//	`o.noshadows = -noshadows || -r4_dev` once at boot and re-applies it to
-//	every light's flags.bShadow every frame in its add_light, for BOTH dynamic
-//	and static lights, since add_light runs for every light-source spatial the
-//	traversal reaches. R5 has no per-frame per-light traversal to hang a live
-//	override on, so this is computed once at option-setup time - the same
-//	create()-time block R4's own derivation lives in - and read by
-//	CLight_R5::is_shadowing() below, the one accessor every shadow-facing
-//	consumer in this tree already calls before doing anything
-//	shadow-related.
+//	-noshadows/-r4_dev suppression of local/static shadows. R4 derives `o.noshadows = -noshadows || -r4_dev` once at boot and
+//	re-applies it to every light's flags.bShadow each frame in add_light. R5 has no per-frame per-light traversal to hang that
+//	on, so it is computed once at option-setup time and read by CLight_R5::is_shadowing(), which every shadow-facing consumer
+//	calls first.
 extern bool g_r5_noshadows;
 
 //	R4's progressive shadow-LOD curve, already ported for geometry as
@@ -653,7 +586,7 @@ extern bool g_r5_noshadows;
 //	computed once per frame in CRender::Calculate(), alongside r_ssaLOD_A/B.
 extern float r_ssaGLOD_start, r_ssaGLOD_end;
 
-//	4B-HWOCC-2/-3 (async per-light occlusion queries).
+//	(async per-light occlusion queries).
 //	r__vk_light_occq: 0 = off (no query issued, no state touched). 1 = GATE: issue
 //	+ harvest + census, and a shadowed spot / point face whose stored verdict is
 //	not visible is skipped (shadow render and accumulation) - see
@@ -664,7 +597,7 @@ extern float r_ssaGLOD_start, r_ssaGLOD_end;
 extern int r__vk_light_occq;
 extern int r__vk_light_occq_hysteresis;
 extern int r__vk_light_occq_precise; // A/B: 1 = VK_QUERY_CONTROL_PRECISE_BIT on light occlusion queries (r5.cpp)
-//	5B (shadow static multi-draw-indirect), console only, never saved.
+//	(shadow static multi-draw-indirect), console only, never saved.
 //	r__vk_shadow_mdi: 0 = per-draw replay, 1 (default) = the sun-cascade and
 //	frozen local-light static replays are ordered by (SPass*, SGeometry*) and
 //	submitted one group per pair (CBackend::RenderGroupVK).
@@ -672,11 +605,9 @@ extern int r__vk_light_occq_precise; // A/B: 1 = VK_QUERY_CONTROL_PRECISE_BIT on
 //	use vkCmdDrawIndexedIndirect; 0 forces the direct-loop fallback so the
 //	ring's own contribution can be A/B'd. Read by vkDraw.cpp. Declared in
 //	vkDevTools.h.
-//	A face that is not visible and has had no result for MORE than this many
-//	frames is treated as visible again (review correction 9, the replacement for
-//	the spec's fast-pan reset): its hull was off-screen or culled and never
-//	re-queried, so its old `false` is stale. Used by CRender::light_occq_state_visible
-//	(read-only) and by CRenderTarget::phase_occq (which writes the reset).
+//	A face that is not visible and has had no result for MORE than this many frames is treated as visible again: its hull
+//	was off-screen or culled and never re-queried, so its old `false` is stale. Used by CRender::light_occq_state_visible
+//	(read-only) and CRenderTarget::phase_occq (which writes the reset).
 constexpr u32 R5_OCCQ_STALE_FRAMES = 4;
 //	Per-light occlusion state slots: 6 point faces (R4's cmDir order), or slot 0
 //	for a spot.
@@ -693,7 +624,7 @@ class CLight_R5 : public IRender_Light
 	//	write - so a same-shaped public accessor pair would only be
 	//	indirection with a single caller on each end.
 	friend class CRender;
-	//	r5_compute_smap_size is deliberately a FREE function in r5.cpp (the
+	//	r5_compute_smap_size is deliberately a FREE function in r5_smap.cpp (the
 	//	same file-local scoping precedent as the smap walk helpers), but it
 	//	owns m_smap_size's read/write hysteresis, so it gets the same friend
 	//	access CRender's members already have rather than a single-caller
@@ -707,66 +638,21 @@ class CLight_R5 : public IRender_Light
 	CObject* m_decor[6] = {};
 	vis_data m_hom{};
 
-	//	4B-HWOCC-2: m_occq is now READ - by CRenderTarget::phase_occq, as R4's
-	//	flags.bOccq (light::vis_prepare skips the test and keeps the light
-	//	visible when it is clear). m_hom stays unused. The paragraph below is the
-	//	historical reasoning for why R5 had no occlusion query and is kept as is,
-	//	EXCEPT its claim that the query "only ever changes draw-call count": that
-	//	holds for the per-pixel accumulate draw, but for a SHADOWED light the gate
-	//	(r__vk_light_occq 1, 4B-HWOCC-3) also skips the whole shadow-map caster walk
-	//	of a face whose hull the query proved invisible, which is where its CPU/GPU
-	//	saving comes from. The image is unchanged because every pixel the skipped
-	//	face's wedge could light is, by the query, hidden behind scene depth.
-	//
-	//	m_hom/get_homdata() and m_occq stay unused for actual culling, on
-	//	purpose: they exist only because IRender_Light declares the virtuals
-	//	and something has to back them. R4's own get_homdata() is equally
-	//	dead - its only other in-tree call site is a commented-out distance
-	//	calculation, never HOM.visible().
-	//
-	//	R4's REAL per-light visibility test is light::vis_prepare()/
-	//	vis_update(), which is not this field: it owns a raw D3D occlusion
-	//	query object with no Vulkan analogue anywhere in this tree. Building
-	//	one to back this field would be inventing R4's missing Vulkan port
-	//	rather than porting R4's mechanism, and by default it would not even
-	//	run: ps_r2_ls_flags defaults R2FLAG_EXP_DONT_TEST_UNSHADOWED on, so R4
-	//	skips the query entirely for every unshadowed point/spot light, which
-	//	is most local lights.
-	//
-	//	Where it does run, it is provably redundant with image correctness: it
-	//	is a binary "did any fragment of the light's volume pass depth test"
-	//	readback that gates only whether the light's own draw call is skipped,
-	//	and every pixel that draw could touch already carries the same reject
-	//	inline - Ldynamic_pos.w = 1/range^2 feeds
-	//	att = saturate(1 - distSq*invRangeSq), and att<=0 discards the pixel in
-	//	the shader R5 already ported with the same formula. A light the query
-	//	would reject contributes nothing through that formula either, so the
-	//	query only ever changes draw-call count, never the image; it cannot be
-	//	what makes a light inside a structure light geometry outside it.
-	//
-	//	That bleed is R4's shadow-map content gather instead: its per-light
-	//	export traverses the light's own sector, so a shadowed light's map only
-	//	ever contains geometry its sector graph reaches through portals.
-	//	Consequence for this class: nothing here is a fake stand-in for either
-	//	mechanism, and the accept/reject loop in phase_accumulate stays exactly
-	//	as conservative as R4 - it draws every light R4 would draw, plus some
-	//	R4's redundant query would have skipped for cost alone, never fewer.
+	//	m_occq is READ by CRenderTarget::phase_occq as R4's flags.bOccq (light::vis_prepare skips the test and keeps the light
+	//	visible when it is clear). m_hom/get_homdata() stay unused: they exist only because IRender_Light declares the virtuals
+	//	(R4's own get_homdata() is equally dead).
+	//	The per-light occlusion gate (r__vk_light_occq 1) skips the shadow-map caster walk of a face whose hull the query proved
+	//	invisible; the image is unchanged because every pixel that face's wedge could light is hidden behind scene depth. The
+	//	accumulate draw itself needs no gate for correctness: Ldynamic_pos.w = 1/range^2 feeds att = saturate(1 - distSq*invRangeSq)
+	//	and att<=0 discards the pixel.
+	//	Light bleed through structures is not the query's job: R4's shadow-map gather traverses the light's own sector, so a
+	//	shadowed light's map only contains geometry its sector graph reaches through portals. phase_accumulate stays at least as
+	//	conservative as R4: it draws every light R4 would draw.
 
-	//	Stored light state, for the accumulation phase. The game sets these
-	//	through the IRender_Light virtuals; R4's `light` class stores them and
-	//	the accumulation pass reads them back, so every one of them MUST be
-	//	kept - a discarded field is a light the accumulator cannot draw.
-	//	R4's own unset-light defaults, verbatim (xrRender/light.cpp:21-25).
-	//	These are not arbitrary: R4 parks a light that nobody has positioned
-	//	yet 1000 m BELOW the world origin pointing straight down, so a light
-	//	that gets activated before its owner's first Update contributes
-	//	nothing. R5 previously defaulted to the origin pointing +Z, which is
-	//	a REAL spot light standing at world (0,0,0) - the player torch is
-	//	activated by CTorch before its transform is pushed, and the origin
-	//	light drew a full static shadow walk from there (1170 considered,
-	//	887 draws) with cone 115 and range 80 before the first Update
-	//	corrected it. Parking it out of the world is what makes that frame
-	//	inert instead of merely wrong.
+	//	Stored light state for the accumulation phase: the game sets it through the IRender_Light virtuals and the accumulator
+	//	reads it back, so every field MUST be kept. Defaults are R4's unset-light defaults (xrRender/light.cpp:21-25): an
+	//	unpositioned light is parked 1000 m BELOW the origin pointing straight down, so a light activated before its owner's
+	//	first Update (the player torch) contributes nothing instead of casting a static shadow walk from the world origin.
 	Fvector stored_position = {0, -1000, 0};
 	Fvector stored_direction = {0, -1, 0};
 	//	The light's own ROLL reference, supplied by the owner alongside the
@@ -780,11 +666,9 @@ class CLight_R5 : public IRender_Light
 	float stored_cone = deg2rad(60.f);
 	Fcolor stored_color = {1.f, 1.f, 1.f, 1.f};
 
-	//	4B-HWOCC-2 per-face occlusion state - R4's light::vis (light.h) with the
-	//	pending bookkeeping moved OUT of the light: pending queries live in
-	//	CRender::m_occq_pending, keyed by (light, face, generation), so no
-	//	per-face pending index/ring is kept here (review correction 6).
-	//	Defaults are the fail-open ones: visible, test due immediately.
+	//	Per-face occlusion state: R4's light::vis (light.h) with the pending bookkeeping moved OUT of the light - pending
+	//	queries live in CRender::m_occq_pending keyed by (light, face, generation). Defaults are fail-open: visible, test due
+	//	immediately.
 	//	  visible            the stored verdict; true until `hysteresis`
 	//	                     consecutive hidden results arrive.
 	//	  inv_streak         consecutive Hidden results, saturating at 255.
@@ -810,38 +694,16 @@ private:
 	//	harvest instead of applied.
 	u32 m_occq_gen = 1;
 
-	//	R4's hud_light_apply/hud_light_restore save slot (lights_render.cpp).
-	//	A HUD-mode light's owner authors position/direction in the HUD
-	//	projection, while every consumer downstream of the light walk - shadow
-	//	xform, volume hull, scissor sphere, accumulation constants, volumetric
-	//	march, shadow LOD, sector seed - reads them as world space. The walk
-	//	therefore transforms once at its top and restores once at its bottom
-	//	(CRender::Render), so the HUD-space value is what the game's own
-	//	setters keep comparing their next tick against. R4 keeps this in a
-	//	per-call xr_map keyed by light pointer; here it lives on the light,
-	//	which already owns the values being swapped, so the walk costs no
-	//	allocation.
-	//
-	//	stored_right is transformed alongside them, which is a divergence from
-	//	R4 rather than a port of it. R4's light carries a `right` of its own
-	//	(light.h), and its xform_calc reads it to pick the basis - a
-	//	non-degenerate one is re-orthonormalized against the direction, a zero
-	//	one falls back to world up. What R4's HUD bracket saves and transforms
-	//	is position and direction ONLY, so on R4 the roll reference keeps
-	//	whatever space its owner authored it in.
-	//
-	//	Transforming it here keeps the basis internally consistent: a
-	//	world-space aim crossed against a HUD-space right would roll the
-	//	cookie and shadow frustum by the angle between the two spaces. But it
-	//	is also a roll R4 never applies, so the two renderers frame a HUD
-	//	light's cone differently by construction. Neither the roll angle nor
-	//	its visual consequence has been measured, so this must not be settled
-	//	from source: it takes a paired capture of the cone edge to decide
-	//	whether this line stays or the bracket drops back to R4's two fields.
-	//
-	//	m_hud_xformed is what makes restore exact rather than flag-dependent:
-	//	R4 re-tests get_hud_mode() on the way out, so a light whose owner
-	//	clears the flag mid-walk keeps its transformed position forever.
+	//	R4's hud_light_apply/hud_light_restore save slot (lights_render.cpp). A HUD-mode light's owner authors position/direction
+	//	in the HUD projection, while everything downstream of the light walk reads world space, so the walk transforms once at its
+	//	top and restores once at its bottom (CRender::Render); the HUD-space value is what the owner's setters compare against
+	//	next tick. R4 keeps this in a per-call xr_map; here it lives on the light, so no allocation.
+	//	stored_right is transformed alongside them, a DIVERGENCE from R4, whose bracket saves only position and direction and
+	//	leaves the roll reference in the owner's space. Transforming keeps the basis consistent (a world-space aim crossed with a
+	//	HUD-space right would roll the cookie and shadow frustum) but is a roll R4 never applies, so a HUD light's cone is framed
+	//	differently by construction. Its visual effect is unmeasured: decide keep-vs-revert from a paired capture of the cone edge.
+	//	m_hud_xformed makes restore exact rather than flag-dependent: R4 re-tests get_hud_mode() on the way out, so a light whose
+	//	owner clears the flag mid-walk keeps its transformed position forever.
 	Fvector m_hud_saved_position = {0, 0, 0};
 	Fvector m_hud_saved_direction = {0, 0, 0};
 	Fvector m_hud_saved_right = {0, 0, 0};
@@ -856,138 +718,52 @@ private:
 	Fvector m_hud_world_direction = {0, 0, 0};
 	Fvector m_hud_world_right = {0, 0, 0};
 
-	//	The shadow-caster gather's per-light sector seed, lazily resolved from
-	//	stored_position, plus the dirty bit that invalidates it. R4's
-	//	equivalent is a chain, not a single field: light::spatial_move() updates
-	//	the spatial DB then calls get_sectors(), which lazily resolves
-	//	`SpatialComponent->spatial.sector` through
-	//	ISpatial::spatial_updatesector() - whose body is exactly
-	//	`::Render->detectSector(sector_point)`, the same entry point this
-	//	renderer owns. R4 then seeds its per-light walk from that resolved
-	//	sector every time a shadowed spot renders.
-	//
-	//	The fields live directly on CLight_R5 rather than in an external table
-	//	keyed by light pointer, because CLight_R5 already IS the R5-native
-	//	replacement for shared `light`: it carries
-	//	stored_position/stored_direction/stored_range the identical way, and a
-	//	side table would re-add exactly the pointer-keyed indirection this
-	//	class exists to avoid. (The read-only level-data structs below make the
-	//	opposite choice for the opposite reason.) No
-	//	ISpatialOwner/SpatialComponent exists here to hang the cache off, so
-	//	resolution reads stored_position directly.
-	//
-	//	Simplified from R4's dirty check: ISpatial::spatial_updatesector()
-	//	re-resolves only when its sector point differs from a cached one by
-	//	more than similar()'s epsilon, an optimization that exists because R4
-	//	calls it unconditionally on every spatial_move(). This class instead
-	//	uses a plain "moved -> stale" bit, set by set_position/set_rotation
-	//	below and cleared by resolve_smap_sector() on the next actual read -
-	//	equivalent laziness (a light that never renders never pays a
-	//	detectSector ray probe) with no epsilon compare to get subtly wrong.
-	//	Dirtied on ROTATION too, not just position: the seed sector itself
-	//	depends only on position, but a light-frustum-dependent CONSUMER of
-	//	this seed is invalidated by either move, and one bit covering both
-	//	costs at most one extra detectSector call on a rotation-only frame.
-	//	m_smap_sector_dirty must stay a conservative superset of "the seed
-	//	might be stale", never an unsafe subset. mutable, because resolution
-	//	happens from const-shaped get-style call sites even though it writes
-	//	the cache.
-	//
-	//	Also re-armed by the sector-visibility admission gate's own
-	//	seed_unresolved retry when resolve_smap_sector() itself found no
-	//	seed: that function clears this bit unconditionally on every run,
-	//	even a miss, so without a separate re-arm a light whose position
-	//	resolves to no loaded sector would cache that miss forever instead
-	//	of retrying once a sector loads.
-	//
-	//	m_smap_sector_gen guards the one hazard the dirty bit alone cannot: a
-	//	light surviving a level transition with m_smap_sector_dirty still
-	//	false. CRender::m_sectors is a by-value xr_vector<CSector_R5>, so
-	//	UnloadSectors' clear() and the next LoadSectors' resize() both
-	//	invalidate every CSector_R5* taken into it, silently - a resize can
-	//	either reallocate (dangling pointer) or not (a pointer that reads as
-	//	some unrelated sector of the NEW level, wrong rather than crashing, and
-	//	therefore worse to leave unguarded). CRender::m_sectors_generation
-	//	increments on both calls for exactly this reason; resolve_smap_sector()
-	//	re-resolves whenever its own cached generation stamp disagrees,
-	//	independent of the dirty bit.
+	//	The shadow-caster gather's per-light sector seed, lazily resolved from stored_position, plus the dirty bit that
+	//	invalidates it. R4's chain is light::spatial_move() -> get_sectors() -> ISpatial::spatial_updatesector() ->
+	//	::Render->detectSector(sector_point), the entry point this renderer owns. The fields live on CLight_R5 rather than in a
+	//	pointer-keyed side table; no ISpatialOwner/SpatialComponent exists to hang the cache off.
+	//	Dirty rule, simpler than R4's epsilon compare: set_position/set_rotation set a plain 'moved -> stale' bit, cleared by
+	//	resolve_smap_sector() on the next real read (a light that never renders never pays a detectSector probe). Rotation
+	//	dirties it too, since a frustum-dependent consumer of the seed is invalidated by either move. m_smap_sector_dirty must stay
+	//	a conservative superset of 'the seed might be stale'; mutable because const-shaped call sites resolve it. The
+	//	sector-visibility admission gate re-arms it (seed_unresolved retry) when resolve_smap_sector() found no seed, since that
+	//	function clears the bit even on a miss and a miss would otherwise be cached forever.
+	//	m_smap_sector_gen guards what the dirty bit cannot: a light surviving a level transition. CRender::m_sectors is a by-value
+	//	xr_vector<CSector_R5>, so UnloadSectors' clear() and LoadSectors' resize() silently invalidate every CSector_R5* taken
+	//	into it (dangling, or a pointer that reads as an unrelated sector of the NEW level). CRender::m_sectors_generation
+	//	increments on both; resolve_smap_sector() re-resolves whenever its cached stamp disagrees, independent of the dirty bit.
 	mutable CSector_R5* m_smap_sector = nullptr;
 	mutable bool m_smap_sector_dirty = true;
 	mutable u32 m_smap_sector_gen = 0;
 
-	//	Owner-sector cache for the per-light sector-visibility admission
-	//	gate in phase_accumulate (r5_rendertarget.cpp) - R5's port of
-	//	light::has_light_visible_from_sectors' loop over light::m_sectors
-	//	(xrRender/light.cpp), populated through detectSectorsBox (POINT) /
-	//	detectSectorsFrustum (SPOT) the same way light::get_sectors() (same
-	//	file) populates m_sectors through
-	//	detectSectors_sphere/detectSectors_frustum. CRender::
-	//	light_visible_from_sectors (r5_sectors.cpp) is this cache's sole
-	//	reader and writer, reached through the same friend access
-	//	render_smap_static_cached already uses on m_static_caster_cache
-	//	above.
-	//
-	//	A SEPARATE dirty bit from m_smap_sector_dirty above, not a reuse of
-	//	it: m_smap_sector_dirty is cleared by resolve_smap_sector() on
-	//	whichever caller reaches it first each frame (render_spot_smap,
-	//	render_point_smap, or this cache's own seed lookup, which also
-	//	calls resolve_smap_sector()) - a shared bit would let one reader's
-	//	clear silently starve the other's refresh the same frame.
-	//	The volume cache also depends on range and cone. Keep its invalidation
-	//	separate from shadow-seed refresh, including unresolved-owner retries.
+	//	Owner-sector cache for the sector-visibility admission gate in phase_accumulate (r5_rendertarget_accum.cpp): R5's port of
+	//	light::has_light_visible_from_sectors' loop over light::m_sectors, populated through detectSectorsBox (POINT) /
+	//	detectSectorsFrustum (SPOT). CRender::light_visible_from_sectors (r5_sectors.cpp) is its sole reader and writer.
+	//	Its dirty bit is SEPARATE from m_smap_sector_dirty: that one is cleared by whichever caller reaches
+	//	resolve_smap_sector() first each frame, so a shared bit would let one reader's clear starve the other's refresh. The volume
+	//	cache also depends on range and cone; keep its invalidation separate from shadow-seed refresh, including
+	//	unresolved-owner retries.
 	mutable xr_vector<CSector_R5*> m_light_sectors;
 	mutable bool m_light_sectors_dirty = true;
 	mutable u32 m_light_sectors_gen = 0;
 
-	//	R4's static-caster cache, gated by its m_moving_frames settle counter,
-	//	ported 1:1. R4 gates the sector/portal walk that resolves and buckets a
-	//	light's static casters on `m_moving_frames < 32u`, incrementing after
-	//	every walk and simply never re-entering the branch once it reaches 32:
-	//	the static-pass containers that walk last populated are then rendered
-	//	untouched every frame after.
-	//	R5 has no dsgraph to leave alone, so the port is an explicit per-slot
-	//	cache of the walk's OUTPUT: render_smap_static_cached resolves and
-	//	records each caster's (ShaderElement*, pass, LOD) exactly as
-	//	render_smap_static does, then on a frozen frame replays that recorded
-	//	list directly - no sector traversal, no per-candidate frustum test,
-	//	matching R4 skipping clear/traverse/capture together. LOD is frozen
-	//	with everything else, because R4's own capture resolves shader and LOD
-	//	once at traverse time and never touches them again while frozen: a
-	//	static light's shadow casters keep whatever LOD they had at the last
-	//	real walk until the light moves. Intentional parity, not a staleness
-	//	bug.
-	//
-	//	Six slots: slot 0 for a SPOT light's one walk, slots [0..5] for a
-	//	POINT light's six faces. R4's equivalent is six independent omnipart
-	//	sublights, each carrying its OWN settle counter rather than one shared
-	//	one, and a per-face array keeps that independence even though R5
-	//	renders all six faces from the SAME CLight_R5 instance.
-	//
-	//	Invalidation mirrors R4's spatial_move() gate on ALL FOUR of its real
-	//	triggers - set_position/set_rotation/set_range/set_cone - and NOT on
-	//	m_smap_sector_dirty above, which is unconditional and would defeat this
-	//	cache every frame for any light whose owner calls one of those setters
-	//	every tick with an UNCHANGED value. Each of those four setters compares
-	//	the incoming value against the stored one with the SAME eps R4 compares
-	//	with before zeroing every slot's counter.
-	//	m_static_caster_gen catches the one hazard R4 has no analogue for: a
-	//	cached draw list holds raw dxRender_Visual* pointers into the CPU scene
-	//	graph, which LoadSectors/UnloadSectors free and rebuild on every level
-	//	transition, bumping RImplementation.m_sectors_generation as they go.
-	//
-	//	R2/R3/R4's device-reset arm - zeroing every light's settle counter on
-	//	the first frame after a reset - is ported too:
-	//	m_bFirstFrameAfterReset's own declaration has the mechanism.
-	//	reset_end() sets the flag on vid_restart and the next Render() call
-	//	zeroes every light's m_static_caster_frames before returning without
-	//	doing scene work. The reason is R4's own: some data, camera position
-	//	included, is not ready in the first frame - a data-freshness concern
-	//	independent of what survives a device reset, and it applies to R5's
-	//	camera-dependent static-caster walk exactly as it does to R4's.
+	//	R4's static-caster cache, gated by its m_moving_frames settle counter (`< 32u`), ported 1:1. R4 stops re-entering the
+	//	sector/portal walk after 32 frames and renders the last populated static-pass containers untouched. R5 has no dsgraph, so
+	//	the port is a per-slot cache of the walk's OUTPUT: render_smap_static_cached records each caster's (ShaderElement*, pass,
+	//	LOD) as render_smap_static does, and a frozen frame replays that list with no traversal or frustum test. LOD is frozen too,
+	//	as in R4: a static light's casters keep the LOD of the last real walk until the light moves (parity, not staleness).
+	//	Six slots: slot 0 for a SPOT's walk, [0..5] for a POINT's faces (R4's six omnipart sublights each own a settle counter).
+	//	Invalidation mirrors R4's spatial_move() gate on all four real triggers (set_position/set_rotation/set_range/set_cone),
+	//	each comparing against the stored value with R4's eps before zeroing every slot's counter. It is NOT m_smap_sector_dirty,
+	//	which is unconditional and would defeat the cache for owners that call a setter every tick with an unchanged value.
+	//	m_static_caster_gen covers a hazard R4 lacks: the cached list holds raw dxRender_Visual* into the CPU scene graph, which
+	//	LoadSectors/UnloadSectors free and rebuild per level (bumping RImplementation.m_sectors_generation).
+	//	R2/R3/R4's device-reset arm is ported too: reset_end() sets m_bFirstFrameAfterReset and the next Render() zeroes every
+	//	light's m_static_caster_frames before returning, because camera position and other data are not ready in the first frame.
 	mutable u8 m_static_caster_frames[6] = {};
 	mutable u32 m_static_caster_gen = 0;
 	mutable xr_vector<CachedStaticCasterDraw> m_static_caster_cache[6];
-	//	5B: 1 = this slot's cache is currently in (SPass*, SGeometry*) order,
+	//	1 = this slot's cache is currently in (SPass*, SGeometry*) order,
 	//	0 = the legacy (E, iPass, V) order every writer produces. Cleared at
 	//	the ONE clear site, render_smap_static_cached's fresh branch, because
 	//	every rewrite of m_static_caster_cache happens inside that branch; a new
@@ -995,42 +771,23 @@ private:
 	//	place whenever this differs from r__vk_shadow_mdi != 0.
 	mutable u8 m_static_caster_mdi_order[6] = {};
 
-	//	R4's is_sector_visible(pOutdoorSector) answer for THIS slot's own walk,
-	//	cached the same way m_static_caster_cache above is: refreshed only on a
-	//	FRESH walk, held stale across FROZEN frames exactly as R4 itself holds
-	//	it - R4's per-light traverse only runs inside its settle window, so its
-	//	own sector-visibility answer reads whatever the LAST real traverse
-	//	populated. One slot per m_static_caster_frames slot: a spot uses slot
-	//	0, a point one independent slot per face, because the answer is
-	//	per-walk and a point's six faces each run their OWN frustum/seed walk.
-	//	Default true matches the detail manager's own light_sector_visible
-	//	default, so every reader before the first walk, or with no outdoor
-	//	sector loaded, sees "visible".
+	//	R4's is_sector_visible(pOutdoorSector) answer for THIS slot's walk, cached like m_static_caster_cache: refreshed only on
+	//	a FRESH walk and held across FROZEN frames, since R4's per-light traverse only runs inside its settle window. One slot per
+	//	m_static_caster_frames slot (a point's six faces each run their own walk). Default true matches the detail manager's
+	//	light_sector_visible default, so readers before the first walk, or with no outdoor sector loaded, see "visible".
 	mutable bool m_static_caster_sector_visible[6] = {true, true, true, true, true, true};
 
 public:
-	//	Public reader for m_static_caster_sector_visible above. Unlike
-	//	m_static_caster_frames/_cache, its readers are the per-light detail
-	//	shadow helpers, which are file-local free functions in r5.cpp that the
-	//	`friend class CRender` grant above does not cover - and they cannot be
-	//	added as named friends the way r5_compute_smap_size is, because a
-	//	friend declaration here would be their FIRST declaration, with external
-	//	linkage, conflicting with their later `static` forward declaration.
-	//	CRender::render_smap_static_cached remains the sole WRITER, through its
-	//	own friend access.
+	//	Public reader for m_static_caster_sector_visible. Its readers are file-local free functions in r5_smap.cpp that the `friend
+	//	class CRender` grant does not cover, and they cannot be named friends (the friend declaration here would be their FIRST,
+	//	with external linkage, conflicting with their later `static` forward declaration). render_smap_static_cached is the sole
+	//	writer, through its own friend access.
 	bool static_caster_sector_visible(u32 slot) const { return m_static_caster_sector_visible[slot]; }
 private:
 
-	//	R4's own shadow-map size hysteresis, ported: a cached PREVIOUS size per
-	//	light so a borderline light does not thrash its shadow-map resolution
-	//	every frame on sub-1%-factor noise, and pay the destroy/create cost an
-	//	actual resize carries. Six slots, the same shape
-	//	m_static_caster_frames above carries for the identical R4 reason: a
-	//	spot uses slot 0 only, a point uses one independent slot per face,
-	//	because R4's six omnipart children each own their own size. Zero means
-	//	"no cached size yet" - the size computation always adopts the fresh
-	//	value on a slot's first call, which is the same practical outcome R4's
-	//	own cold start has.
+	//	R4's shadow-map size hysteresis, ported: a cached PREVIOUS size per light so a borderline light does not thrash its
+	//	resolution on sub-1% noise and pay the destroy/create cost. Six slots like m_static_caster_frames (spot: slot 0, point: one
+	//	per face; R4's omnipart children each own their size). Zero = no cached size yet; the first call adopts the fresh value.
 	mutable u32 m_smap_size[6] = {};
 
 	//	Projected spot texture. R4's light::set_texture builds a dedicated
@@ -1069,32 +826,18 @@ private:
 	//	Nothing in xrGame calls set_ortho today, so the default stays false.
 	bool m_ortho = false;
 
-	//	Reflected/GI photon-mapped bounce samples. Mirrors shared light.h's
-	//	indirect vector and photon count minus the IRender_Sector* field: R5's
-	//	synthetic reflected draw needs no sector, unlike R4's, because it never
-	//	registers a real IRender_Light/SpatialComponent for the bounce sample.
-	//	Regenerated lazily by CLight_R5::gi_generate() (out-of-line: it needs
-	//	RImplementation's raycast DB the same way resolve_smap_sector() does)
-	//	from gi_resolve_indirect() below, on the next accumulate that actually
-	//	reads it.
-	//
-	//	SEVEN sets, because R4 has seven. A SPOT or an unshadowed POINT
-	//	accumulates from the light's own set (INDIRECT_WHOLE). A SHADOWED point
-	//	light accumulates from its six OMNIPART children's sets instead, one per
-	//	face, each generated with that face's axis and PI_DIV_2 - R4 never draws
-	//	the parent's set for such a light (light::export_ pushes only the
-	//	children into v_shadowed).
-	//
-	//	m_indirect_built is one bit per slot, set once that slot has been built
-	//	against the CURRENT light state and photon budget, and cleared wholesale
-	//	at the SAME real-move gates R4's spatial_move() regenerates on (eps-gated
-	//	set_position/_rotation/_range/_cone) plus set_active's activation edge.
-	//	m_indirect_photon_budget remembers the count the sets were built with, so
-	//	a live r2_gi_photons edit - R4's other trigger - is still honoured from
-	//	gi_resolve_indirect() even though R5 has no vis_prepare/occlusion-query
-	//	subsystem to host that check.
+	//	Reflected/GI photon-mapped bounce samples. Mirrors shared light.h's indirect vector and photon count minus the
+	//	IRender_Sector* field (R5's synthetic reflected draw registers no real IRender_Light/SpatialComponent). Regenerated lazily
+	//	by CLight_R5::gi_generate() (out of line: it needs RImplementation's raycast DB) from gi_resolve_indirect().
+	//	SEVEN sets, as in R4: a SPOT or unshadowed POINT accumulates from its own set (INDIRECT_WHOLE); a SHADOWED point
+	//	accumulates from its six OMNIPART children's sets, one per face generated with that face's axis and PI_DIV_2 (R4 never
+	//	draws the parent's set for such a light: light::export_ pushes only the children into v_shadowed).
+	//	m_indirect_built is one bit per slot, set once built against the CURRENT light state and photon budget, and cleared
+	//	wholesale at the real-move gates R4's spatial_move() regenerates on (eps-gated set_position/_rotation/_range/_cone) plus
+	//	set_active's activation edge. m_indirect_photon_budget records the build count so a live r2_gi_photons edit is still
+	//	honoured from gi_resolve_indirect().
 public:
-	//	Public ONLY because r5_rendertarget.cpp's free functions (r5_render_
+	//	Public ONLY because r5_rendertarget_accum.cpp's free functions (r5_render_
 	//	indirect/r5_accum_reflected) need to name CLight_R5::Indirect
 	//	explicitly for gi_resolve_indirect()'s return type below - the
 	//	fields that actually STORE it stay private, immediately below.
@@ -1123,8 +866,8 @@ public:
 		m_type = type;
 	}
 	virtual LT get_type() { return m_type; }
-	//	4B-HWOCC-2 occlusion state access. Public because CRenderTarget::phase_occq
-	//	(its own class, r5_rendertarget.cpp) writes it; CRender's harvest and
+	//	Occlusion state access. Public because CRenderTarget::phase_occq
+	//	(its own class, r5_rendertarget_accum.cpp) writes it; CRender's harvest and
 	//	accessor use the same entry points. `slot` < R5_OCCQ_FACE_SLOTS: point
 	//	face 0..5, or 0 for a spot.
 	OccqFace& occq_face(u32 slot) { return m_occq_face[slot]; }
@@ -1145,7 +888,7 @@ public:
 	//	changed), so this only fires on the false->true transition.
 	virtual void set_active(bool b)
 	{
-		//	4B-HWOCC-2: any activation EDGE (torch toggles etc.) forces every
+		//	Any activation EDGE (torch toggles etc.) forces every
 		//	face visible and orphans the queries still in flight. Edge only,
 		//	not every call: an owner that re-asserts the same value each tick
 		//	must not invalidate every pending result each frame.
@@ -1180,7 +923,7 @@ public:
 	//	m_static_caster_frames slots per event.
 	virtual void set_shadow(bool b)
 	{
-		//	4B-HWOCC-2: a shadow toggle changes whether the light is queried at
+		//	A shadow toggle changes whether the light is queried at
 		//	all (R4 recreates the omnipart children on it), so older state and
 		//	pending queries are meaningless.
 		if (b != m_shadow)
@@ -1194,7 +937,7 @@ public:
 		m_shadow = b;
 	}
 	//	Raw m_shadow read, deliberately separate from is_shadowing():
-	//	the full-admission-drop test in r5_rendertarget.cpp's
+	//	the full-admission-drop test in r5_rendertarget_accum.cpp's
 	//	phase_accumulate (progressive shadow-LOD residual) needs
 	//	the light's OWN configured shadow flag, not is_shadowing()'s
 	//	g_r5_noshadows-suppressed view of it - see that call site's own
@@ -1265,40 +1008,22 @@ public:
 		registration_sphere(sphere_P, sphere_R);
 		return lod_from_sphere(sphere_P, sphere_R);
 	}
-	//	Progressive shadow-LOD fade and -noshadows/-r4_dev suppression, both
-	//	folded onto this ONE accessor: every shadow-facing consumer in this
-	//	tree already reads is_shadowing() before doing anything shadow-related
-	//	(smap gates, volumetric-cone gate, shadowing census), and unlike
-	//	get_active() this is NOT part of the IRender_Light interface, so
-	//	xrGame never calls it - folding renderer-only admission logic in here
-	//	cannot corrupt gameplay-visible state the way overloading get_active()
-	//	would.
-	//
-	//	g_r5_noshadows: R4's -noshadows/-r4_dev suppression of local/static
-	//	shadows, re-tested live here the same way R4 re-tests it on every
-	//	export - see g_r5_noshadows's own declaration comment above.
-	//
-	//	get_LOD() > ps_r2_shadow_lod_min: R4's progressive-LOD admission gate.
-	//	R4's gate drops a rejected light from the frame ENTIRELY - it never
-	//	reaches Lights.add_light, so it casts no shadow AND contributes no
-	//	unshadowed light either. R5's per-frame light admission loop lives in
-	//	the render-target layer, so a light rejected here still accumulates
-	//	unshadowed rather than dropping outright: a residual gap, smaller than
-	//	full-strength shadow at any distance, not full closure.
-	//	has_light_visible_from_sectors(*this), R4's other AND term on the same
-	//	line, is ported separately as CRender::light_visible_from_sectors
-	//	(r5_sectors.cpp), gated in phase_accumulate's own admission loop
-	//	(r5_rendertarget.cpp) rather than folded into this accessor.
+	//	Progressive shadow-LOD fade and -noshadows/-r4_dev suppression, folded onto this ONE accessor: every shadow-facing
+	//	consumer already reads is_shadowing() first, and unlike get_active() it is not part of IRender_Light, so xrGame never calls
+	//	it and renderer-only admission logic here cannot corrupt gameplay-visible state.
+	//	g_r5_noshadows: R4's suppression, re-tested live (see its declaration comment).
+	//	get_LOD() > ps_r2_shadow_lod_min: R4's progressive-LOD admission gate. R4 drops a rejected light from the frame ENTIRELY;
+	//	R5's light admission loop lives in the render-target layer, so a rejected light still accumulates unshadowed - a residual
+	//	gap, not full closure. R4's other AND term, has_light_visible_from_sectors(*this), is ported as
+	//	CRender::light_visible_from_sectors (r5_sectors.cpp) and gated in phase_accumulate's admission loop instead.
 	bool is_shadowing() const
 	{
 		if (!m_shadow || g_r5_noshadows)
 			return false;
 		return get_LOD() > ps_r2_shadow_lod_min;
 	}
-	//	All three of these DISCARD the caller's value the way R4 does, and that
-	//	is deliberate parity, not sloppiness. Storing the config value
-	//	faithfully is the more "correct" reading of the interface and produces
-	//	a visibly different game:
+	//	All three DISCARD the caller's value the way R4 does - deliberate parity: storing the config value faithfully is the
+	//	more "correct" reading of the interface but produces a visibly different game:
 	//
 	//	  * set_volumetric: R4 forces b TRUE for EVERY light whenever
 	//	 ps_ssfx_volumetric.x > 0, and it ships at 1.0 - so on R4
@@ -1328,15 +1053,9 @@ public:
 	//	callers pass their own eps on every move, and treating it as a radius
 	//	collapses the beam to a centimetre light. Range moves only through
 	//	set_range.
-	//	Both flip m_smap_sector_dirty (above) - see that field's comment for
-	//	why rotation invalidates the seed cache too, not just position. Both
-	//	also carry R4's OWN eps-gate, which resets m_static_caster_frames only
-	//	on a REAL move - see that field's comment for why this second,
-	//	eps-gated check exists separately from the always-dirty bit.
-	//	R4's own compare-then-return: light::set_position returns before
-	//	touching anything when the incoming value is within eps, so a
-	//	sub-epsilon move neither re-stores the position nor re-seeds the
-	//	smap sector (both below) - only a REAL move does either.
+	//	Both flip m_smap_sector_dirty (see that field for why rotation dirties the seed too) and carry R4's own eps-gate, which
+	//	resets m_static_caster_frames only on a REAL move. R4's light::set_position returns before touching anything when the
+	//	value is within eps, so a sub-epsilon move neither re-stores the position nor re-seeds the smap sector.
 	virtual void set_position(const Fvector& P, const float eps = EPS)
 	{
 		if (stored_position.similar(P, eps))
@@ -1353,18 +1072,10 @@ public:
 	}
 	virtual void set_rotation(const Fvector& D, const Fvector& R, const float eps = EPS)
 	{
-		//	R4's own eps-gate (xrRender/light.cpp): the dot test reads the
-		//	OLD stored direction against the raw incoming D, exactly as
-		//	here, and on a real change gates BOTH the caster-frame reset
-		//	and spatial_move()'s registration-sphere refresh - a SPOT's
-		//	sphere is position+direction*R (light.cpp's SPOT arm), so a
-		//	sub-epsilon rotation must not re-seed m_light_sectors any more
-		//	than R4 re-registers the light. Counted as its own separate
-		//	cause, never folded into the position/cone/range counters
-		//	above/below.
-		//	m_smap_sector_dirty stays unconditional below - see its own
-		//	field comment for why rotation dirties it regardless of this
-		//	gate.
+		//	R4's eps-gate (xrRender/light.cpp): the dot test reads the OLD stored direction against the raw incoming D and, on a
+		//	real change, gates BOTH the caster-frame reset and spatial_move()'s registration-sphere refresh (a SPOT's sphere is
+		//	position+direction*R), so a sub-epsilon rotation must not re-seed m_light_sectors. Counted as its own cause, never folded
+		//	into the position/cone/range counters. m_smap_sector_dirty stays unconditional below (see its field comment).
 		if (!fsimilar(1.f, stored_direction.dotproduct(D), eps))
 		{
 			if (RenderDebug::Enabled())
@@ -1388,18 +1099,10 @@ public:
 			stored_right.set(0.f, 0.f, 0.f);
 		m_smap_sector_dirty = true;
 	}
-	//	R4's OWN eps-gate for range/cone resets m_static_caster_frames the same
-	//	way set_position/set_rotation above do - see those comments and the
-	//	field's own comment. R4's set_range scales its epsilon by the range
-	//	itself (eps = max(range*0.1f, EPS)); set_cone compares with fsimilar's
-	//	default EPS. Reproduced faithfully so a light whose owner calls
-	//	set_range/set_cone every tick with an effectively-unchanged value
-	//	(config re-application, idle zones) does not keep zeroing the 32-frame
-	//	settle counters and starving static shadows the way an always-dirty
-	//	gate would.
-	//	R4's own compare-then-return, same shape as set_position above: a
-	//	sub-epsilon cone/range does not re-store the value either, not just
-	//	skip the caster-frames reset.
+	//	R4's eps-gate for range/cone resets m_static_caster_frames like set_position/set_rotation above. set_range scales its
+	//	epsilon by the range (eps = max(range*0.1f, EPS)); set_cone uses fsimilar's default EPS. Reproduced so an owner that
+	//	re-applies an effectively-unchanged value every tick does not keep zeroing the 32-frame settle counters. As in
+	//	set_position, a sub-epsilon cone/range is not re-stored either.
 	virtual void set_cone(float angle)
 	{
 		if (fsimilar(stored_cone, angle))
@@ -1436,15 +1139,10 @@ public:
 	//	flat bias swamps them, and shadowed lights read as self-occluded.
 	virtual void set_virtual_size(float R) { m_virtual_size = R; }
 	float get_virtual_size() const { return m_virtual_size; }
-	//	Eager create, matching R4's light::set_texture (xrRender/light.cpp),
-	//	which builds this light's cookie shader at the owner's configuration
-	//	call and so starts the image load THERE. ref_texture::create both
-	//	registers the texture and admits its load onto the loader pool
-	//	(resptrcode_texture::create, xrRenderVK/vkSH_Texture.cpp); the load
-	//	itself stays asynchronous, so this call never stalls. It MUST stay
-	//	here rather than move to the first read: a resolve at the first
-	//	accumulate starts the load from the very draw that needs it, and that
-	//	draw then necessarily binds an unresident image.
+	//	Eager create, as R4's light::set_texture (xrRender/light.cpp) builds the cookie shader at the owner's configuration
+	//	call. ref_texture::create registers the texture and admits its load onto the loader pool (resptrcode_texture::create,
+	//	xrRenderVK/vkSH_Texture.cpp); the load stays asynchronous. It MUST stay here, not move to the first read: resolving at the
+	//	first accumulate starts the load from the very draw that needs it, which then binds an unresident image.
 	virtual void set_texture(LPCSTR name)
 	{
 		shared_str new_name = (name && name[0]) ? shared_str(name) : shared_str();
@@ -1518,57 +1216,29 @@ public:
 		Device.hud_to_world(stored_position);
 		Device.hud_to_world_dir(stored_direction);
 		Device.hud_to_world_dir(stored_right);
-		//	The settle counter is NOT reset merely because the bracket ran.
-		//	R4's hud_light_apply (xrRender/lights_render.cpp) assigns
-		//	light::position/direction as fields, not through a setter, so it
-		//	reaches NONE of the paths that zero R4's m_moving_frames:
-		//	neither light::spatial_move() (xrRender/light.cpp), which
-		//	set_active/set_position/set_range/set_cone/set_rotation route
-		//	through, nor the m_bFirstFrameAfterReset arm of CRender::Render
-		//	(xrRenderPC_R4/r4_R_render.cpp), which zeroes it for every light
-		//	in v_all_lights. An R4 HUD light therefore keeps refreshing its
-		//	static casters through its ordinary settle window - from the
-		//	transformed position, since the bracket runs ahead of the walk -
-		//	and then freezes the last capture it took; zeroing on every
-		//	bracket would instead pin the counter at 0, so the freeze is
-		//	never reached and every frame pays a full sector traverse plus
-		//	static walk that R4 does not.
+		//	The settle counter is NOT reset merely because the bracket ran. R4's hud_light_apply (lights_render.cpp) assigns
+		//	position/direction as fields, reaching NONE of the paths that zero m_moving_frames (spatial_move(), or the
+		//	m_bFirstFrameAfterReset arm of CRender::Render). An R4 HUD light therefore refreshes its static casters through its
+		//	ordinary settle window (from the transformed position, since the bracket runs first) and then freezes; zeroing on every
+		//	bracket would pin the counter at 0 and pay a full sector traverse plus static walk every frame.
 		//
-		//	It IS reset when the transformed basis itself moved. R4 builds a
-		//	HUD light's shadow frustum in light::export_ (whose first act is
-		//	xform_calc, itself frame-guarded), reached frame-guarded from
-		//	CLight_DB::add_light BEFORE hud_light_apply runs - so R4 freezes
-		//	its caster list against the very frustum that gathered it, and
-		//	never rebuilds that frustum from the transformed basis. R5 has no
-		//	such capture point: CRender::build_spot_xform/build_point_xform
-		//	read get_position()/get_direction() LIVE, inside this bracket,
-		//	every frame. Without this gate a frozen list could therefore be
-		//	replayed under a frustum that has since moved, a state neither R4
-		//	nor R5 without the freeze can reach. The epsilon is the
-		//	eps-gated setters' own, so a bracket that reproduces the same
-		//	world basis still costs nothing.
+		//	It IS reset when the transformed basis itself moved. R4 builds a HUD light's shadow frustum in light::export_ (frame-guarded
+		//	xform_calc, reached from CLight_DB::add_light BEFORE hud_light_apply), so it freezes its list against the frustum that
+		//	gathered it. R5's build_spot_xform/build_point_xform read get_position()/get_direction() LIVE inside this bracket every
+		//	frame; without this gate a frozen list could be replayed under a frustum that has since moved. The epsilon is the
+		//	eps-gated setters' own, so a bracket that reproduces the same world basis costs nothing.
 		//
-		//	The settle counter is not the only thing reset: the sector seed
-		//	and the GI photon set go with it. The reset must invalidate EVERY
-		//	input keyed to the light's world placement, because R5 rebuilds
-		//	all three from the transformed
-		//	basis INSIDE this bracket. resolve_smap_sector() seeds the
-		//	re-enabled static walk, and gi_generate() ray-casts from
-		//	stored_position/stored_direction, both reached from
-		//	phase_accumulate/render_spot_smap within it - where R4 computes
-		//	its equivalents OUTSIDE, in spatial_move()'s get_sectors and
-		//	gi_generate, so no R4-parity argument covers leaving them stale
-		//	here. Nothing else refreshes them for a light placed once: this
-		//	bracket assigns the fields directly, and the seed's only other
-		//	writers are set_position/set_rotation. GI's severity is low only
-		//	because R2FLAG_GI is off by default; the reset is still correct.
+		//	The sector seed and the GI photon set are reset with it: R5 rebuilds all three from the transformed basis INSIDE this
+		//	bracket (resolve_smap_sector() seeds the re-enabled static walk; gi_generate() ray-casts from
+		//	stored_position/stored_direction), where R4 computes its equivalents outside, in spatial_move(). Nothing else refreshes
+		//	them for a light placed once, since this bracket assigns the fields directly. (GI matters little: R2FLAG_GI is off by default.)
 		if (!m_hud_world_position.similar(stored_position, EPS) ||
 		    !m_hud_world_direction.similar(stored_direction, EPS) ||
 		    !m_hud_world_right.similar(stored_right, EPS))
 		{
 			//	The one cause-attributed reset count: this branch, and only
 			//	this branch, means the basis-move gate fired. The walk-site
-			//	counters in r5.cpp cannot separate this cause from an
+			//	counters in r5_smap.cpp cannot separate this cause from an
 			//	eps-gated setter, a sector-generation change or a truncated
 			//	retry, which is why both exist.
 			if (RenderDebug::Enabled())
@@ -1742,21 +1412,13 @@ public:
 	//	has no dsgraph to capture lights, so the list is raw and unfiltered.
 	xr_vector<CLight_R5*> v_all_lights;
 
-	//	Static-hemi set, loaded once per level in level_Load (build.lights
-	//	chunk 1, mirroring R4's LoadHemi) and cleared in level_Unload. The ONLY
-	//	reader is CROS_impl::prepare_lights' R5 arm, a bounded linear scan,
-	//	chosen so this never touches g_SpatialSpaceLights or CLight_R5.
-	//
-	//	INVARIANT: these records must NEVER be pushed into v_all_lights and
-	//	must NEVER be walked by CRenderTarget::phase_accumulate. They are R4's
-	//	`bStatic` hemi lights, and static lighting already lives in lightmaps
-	//	(R4's own bStatic skip in add_light is exactly this rule) - so
-	//	accumulating them here a second time as dynamic lights would
-	//	double-light the level.
-	//	Observable consequence of the invariant: the '* VK light list: %u held'
-	//	count, which walks v_all_lights only, must stay numerically unchanged
-	//	across a level load with a non-trivial hemi set, because nothing in
-	//	this array ever calls light_create().
+	//	Static-hemi set, loaded once per level in level_Load (build.lights chunk 1, mirroring R4's LoadHemi) and cleared in
+	//	level_Unload. Its ONLY reader is CROS_impl::prepare_lights' R5 arm, a bounded linear scan, so this never touches
+	//	g_SpatialSpaceLights or CLight_R5.
+	//	INVARIANT: these records must NEVER be pushed into v_all_lights or walked by CRenderTarget::phase_accumulate. They are R4's
+	//	`bStatic` hemi lights (R4's bStatic skip in add_light is this rule); static lighting already lives in lightmaps, so
+	//	accumulating them as dynamic lights would double-light the level. Observable: the '* VK light list: %u held' count (which
+	//	walks v_all_lights only) must not change across a level load with a non-trivial hemi set.
 	xr_vector<SHemiLight> v_hemi;
 
 	//	fsL_LIGHT_DYNAMIC's non-directional records (R4's static-point branch),
@@ -1963,7 +1625,7 @@ public:
 	void detectSectorsFrustum(CSector_R5* sector, const CFrustum& frustum, const SectorVisitor& visit);
 	//	R5's port of light::has_light_visible_from_sectors (xrRender/
 	//	light.cpp) - phase_accumulate's own per-light admission loop
-	//	(r5_rendertarget.cpp) is the call site this backs; the fail-open
+	//	(r5_rendertarget_accum.cpp) is the call site this backs; the fail-open
 	//	rules and the R4 citation live on the definition (r5_sectors.cpp).
 	bool light_visible_from_sectors(CLight_R5* L);
 	virtual IRender_Target* getTarget() { return &m_target; }
@@ -2031,21 +1693,13 @@ public:
 	virtual void ros_destroy(IRender_ObjectSpecific*& p) { xr_delete(p); }
 	virtual IRender_Glow* glow_create() { return xr_new<CGlow_R5>(); }
 
-	//	Per-object lighting for model shaders. Static geometry samples its hemi
-	//	term out of the level lightmap; a model has no lightmap, so with these
-	//	left unset its hemi reads zero and the object goes black wherever the
-	//	sun does not reach it.
-	//
-	//	Filled by apply_object from the object's CROS_impl, exactly as R4's own
-	//	apply_object fills its three.
-	//
-	//	Initial values only - they cover frame zero and any draw whose object
-	//	carries no ROS at all. They are R4's OPEN-SKY CEILING at the default
-	//	r2_dhemi_sky_scale (0.08): the per-face sums of LightTrack's 26-entry
-	//	`hdir` table with every ray reaching the sky, times that scale, floored
-	//	at CROS_impl::update's own 1/255. No hdir entry points below the
-	//	horizon, hence the floor on the down face. Face order is CROS_impl's:
-	//	+X +Y +Z then -X -Y -Z. A real traced object lands at or below these.
+	//	Per-object lighting for model shaders. Static geometry samples its hemi term from the level lightmap; a model has none,
+	//	so with these unset its hemi reads zero and the object goes black wherever the sun does not reach. Filled by apply_object
+	//	from the object's CROS_impl, as R4's apply_object fills its three.
+	//	Initial values only (frame zero, and draws whose object carries no ROS): R4's OPEN-SKY CEILING at the default
+	//	r2_dhemi_sky_scale (0.08) - the per-face sums of LightTrack's 26-entry `hdir` table with every ray reaching the sky, times
+	//	that scale, floored at CROS_impl::update's 1/255 (no hdir entry points below the horizon, hence the floor on the down
+	//	face). Face order is CROS_impl's: +X +Y +Z then -X -Y -Z. A real traced object lands at or below these.
 	float o_hemi = 0.75f * 0.08f;
 	float o_sun = 0.75f;
 	float o_hemi_cube[6] = {0.540f, 0.809f, 0.538f, 0.540f, 1.f / 255.f, 0.538f};
@@ -2064,17 +1718,13 @@ public:
 	//	writes through. See r5.cpp's set_LOD/calcLOD comment block.
 	void set_LOD(float LOD);
 
-	//	By name rather than through RCache.hemi: that caches an R_constant* which
-	//	the blender recorder only fills while a draw applies its table, so on
-	//	R5's push-descriptor path the pointer would still belong to the previous
-	//	shader. A name lookup always resolves against the table now bound.
-	//	The four constant names apply_lmaterial resolves per call, interned
-	//	ONCE as members so a call does table lookups only, never a string-
-	//	container dock. Members and NOT function-local statics on purpose: the
-	//	shared_str container is torn down before function-local statics at CRT
-	//	atexit, so a static shared_str here would dereference a dead container
-	//	at shutdown (xrstring.h's own note on str_container). Filled lazily on
-	//	first use, released by CRender::destroy().
+	//	By name rather than through RCache.hemi: that caches an R_constant* which the blender recorder only fills while a draw
+	//	applies its table, so on R5's push-descriptor path the pointer would still belong to the previous shader. A name lookup
+	//	resolves against the table now bound.
+	//	The four constant names apply_lmaterial resolves are interned ONCE as members so a call does table lookups only. Members,
+	//	NOT function-local statics: the shared_str container is torn down before function-local statics at CRT atexit, so a static
+	//	shared_str would dereference a dead container at shutdown (xrstring.h's note on str_container). Filled lazily on first use,
+	//	released by CRender::destroy().
 	shared_str m_lmat_k_base;
 	shared_str m_lmat_k_pos;
 	shared_str m_lmat_k_neg;
@@ -2108,7 +1758,7 @@ public:
 	//	R4 does so the shader's lookup lands on the same row.
 	static float lmat_mtl_w(float mtl) { return (mtl < 5.f) ? (mtl + .5f) / 4.f : mtl; }
 
-	//	Counters for the -dxdebug 'VK lmat elide:' line (r5.cpp): runs that
+	//	Counters for the -dxdebug 'VK lmat elide:' line (r5_scene.cpp): runs that
 	//	applied vs runs apply_lmaterial_tracked skipped. -dxdebug only.
 	u32 m_lmat_applied = 0;
 	u32 m_lmat_elided = 0;
@@ -2302,22 +1952,16 @@ public:
 	virtual void models_Clear(BOOL b_complete);
 	virtual bool models_Exists(LPCSTR name, bool no_prefetch = false);
 
-	//	Lua level.take_screenshot. Implemented in r5_stubs.cpp, the same
+	//	Lua level.take_screenshot. Implemented in r5_screenshot.cpp, the same
 	//	out-of-line convention as Screenshot()/ScreenshotImpl() below.
 	virtual void TakeScreenshot(LPCSTR path, Fvector2 dimensions, DxEncoding encoding = eDXE_A8R8G8B8);
 
-	//	Distortion draws held back for the rt_Distort scope. Statics carry
-	//	identity; dynamics carry their world transform; HUD entries
-	//	additionally need the HUD projection re-applied at draw time, since a
-	//	lens sits centimetres from the camera and is clipped under the world
-	//	near plane.
-	//	R4's distort drain takes static, THEN dynamic, THEN HUD under its own
-	//	CHudInitializer(true) bracket - three independent DESCENDING-distSQ
-	//	sorts (the same direction as the strict-B2F Sorted bucket, opposite of
-	//	Wmark/Emissive), never one merged sort. `dynamic` and `distSQ` are what
-	//	render_scene_distort needs to reproduce that three-phase drain out of
-	//	this single stash; both default to the static classification
-	//	(FALSE/0.f).
+	//	Distortion draws held back for the rt_Distort scope. Statics carry identity; dynamics carry their world transform; HUD
+	//	entries also need the HUD projection re-applied at draw time (a lens sits centimetres from the camera and is clipped under
+	//	the world near plane). R4's distort drain runs static, THEN dynamic, THEN HUD under its own CHudInitializer(true) bracket,
+	//	as three independent DESCENDING-distSQ sorts (same direction as the strict-B2F Sorted bucket, opposite of Wmark/Emissive).
+	//	`dynamic` and `distSQ` let render_scene_distort reproduce that three-phase drain from this one stash; both default to the
+	//	static classification (FALSE/0.f).
 	struct DistortEntry
 	{
 		dxRender_Visual* v;
@@ -2339,7 +1983,7 @@ public:
 		float fov = 0.f;
 	};
 	//	Water surfaces held back for the forward pass into rt_Color. Collected
-	//	during the flat walk because drawing them into the G-buffer writes the
+	//	during the static walk because drawing them into the G-buffer writes the
 	//	distortion offset into position data, which the composite reads as a
 	//	dark artifact. The forward pass draws them alpha-blended into rt_Color
 	//	with depth test on and write off, like R4's combine-side water pass.
@@ -2430,31 +2074,18 @@ public:
 	xr_vector<WaterEntry> m_water;
 	xr_vector<DistortEntry> m_distort;
 	xr_vector<ForwardEntry> m_forward;
-	//	3DSS (3D Shader Scopes) queues. R4 switches on SH->flags.iScopeLense
-	//	(1=back, 2=zwrite, 3=reticle) right after selecting the dynamic
-	//	element and BEFORE distortion/emissive/wallmark/priority/strict-B2F
-	//	routing, and every nonzero case returns immediately: a lens element
-	//	never reaches R4's HUD/cam-attached containers the ordinary way, and
-	//	must never reach m_forward here either. R5 has no shared dsgraph to
-	//	route through, so these three stand in for R4's
-	//	mapHUD/mapScopeHUD/mapScopeHUDSorted. `key` is EPS for the back lens
-	//	(R4 front-pins it) or distSQ for the other two, ascending and
-	//	strict-descending back-to-front respectively.
-	//	No hud/cam flags: every 3DSS lens shader lives on a weapon scope mesh,
-	//	reached almost always through add_Dynamic's own switch (gated on
-	//	m_in_hud there). render_scene_static's static walk carries the identical
-	//	switch, ungated on m_in_hud since the static walk has no such concept,
-	//	as a defensive counterpart R4 itself does not implement.
+	//	3DSS (3D Shader Scopes) queues. R4 switches on SH->flags.iScopeLense (1=back, 2=zwrite, 3=reticle) right after selecting the
+	//	dynamic element and BEFORE distortion/emissive/wallmark/priority/strict-B2F routing, and every nonzero case returns
+	//	immediately: a lens element never reaches R4's HUD/cam-attached containers the ordinary way, and must never reach
+	//	m_forward here. R5 has no dsgraph, so these three stand in for R4's mapHUD/mapScopeHUD/mapScopeHUDSorted. `key` is EPS for
+	//	the back lens (R4 front-pins it) or distSQ for the other two (ascending / strict-descending back-to-front).
+	//	No hud/cam flags: every lens shader lives on a weapon scope mesh, reached through add_Dynamic's switch (gated on m_in_hud
+	//	there). render_scene_static carries the identical switch, ungated on m_in_hud, as a defensive counterpart R4 lacks.
 	//
-	//	R4's mapHUD is ALSO where ordinary (non-strict-B2F, non-wallmark,
-	//	non-cam) HUD geometry lands - the same container, same EPS-vs-distSQ
-	//	ascending sort, same single sorted drain that type 1 uses. `is_lens`
-	//	below is that discriminator: add_Dynamic's plain-HUD `else` arm
-	//	collects into m_scope_back with is_lens=false instead of drawing
-	//	immediately, so it sorts and drains alongside type 1 rather than
-	//	always landing before it. EPS is orders of magnitude below any real
-	//	distSQ, so a type-1 entry still sorts first in that shared drain,
-	//	matching R4's own order.
+	//	R4's mapHUD is ALSO where ordinary (non-strict-B2F, non-wallmark, non-cam) HUD geometry lands, with the same EPS-vs-distSQ
+	//	ascending sort and single drain as type 1. `is_lens` is that discriminator: add_Dynamic's plain-HUD arm collects into
+	//	m_scope_back with is_lens=false, so it sorts and drains alongside type 1. EPS is far below any real distSQ, so a type-1
+	//	entry still sorts first, as in R4.
 	struct ScopeLenseEntry
 	{
 		dxRender_Visual* v;
@@ -2504,19 +2135,13 @@ public:
 	//	CRenderTarget::phase_ssfx_afterupscaling draws them after TAA, without
 	//	jitter, into the scene with the HUD depth. key is EPS (R4 sorts them by it).
 	xr_vector<ScopeLenseEntry> m_after_upscaling;
-	//	Particles whose selected element is a single-output forward shader,
-	//	collected by the G-buffer-section particle pass and drawn by
-	//	render_scene_particles in the forward section. The G-buffer-class
-	//	particles (multi-output deffer shaders) are drawn immediately where
-	//	they are classified, inside the G-buffer scope - which is R4's routing
-	//	too, keyed here on the shader's actual output count rather than on
-	//	bucket arithmetic. Cleared with the other walk lists, so a frame that
-	//	never reaches the forward pass cannot carry pointers into freed
-	//	visuals.
+	//	Particles whose selected element is a single-output forward shader, collected by the G-buffer-section particle pass and
+	//	drawn by render_scene_particles in the forward section. G-buffer-class particles (multi-output deffer shaders) are drawn
+	//	immediately inside the G-buffer scope, as in R4, keyed on the shader's actual output count. Cleared with the other walk
+	//	lists, so a frame that never reaches the forward pass cannot carry pointers into freed visuals.
 	//
-	//	Per item, not per object: a particle group owns no shader, its items
-	//	do, and a group can mix SET with forward blend modes - each item must
-	//	land in the scope its own element fits.
+	//	Per item, not per object: a particle group owns no shader, its items do, and a group can mix SET with forward blend modes -
+	//	each item must land in the scope its own element fits.
 	struct ParticleForwardEntry
 	{
 		ISpatialShared ref;     // keeps the renderable alive until the drain
@@ -2524,28 +2149,17 @@ public:
 		Fmatrix xform;                       // the transform it draws with
 	};
 	xr_vector<ParticleForwardEntry> m_particles_forward;
-	//	Wallmark-flagged geometry: materials whose SELECTED element carries
-	//	bWmark, the decal-like surfaces R4 defers past the base pass into
-	//	their own priority phase. R4 routes both static (identity transform)
-	//	and non-HUD dynamic wallmark-shader visuals here, and its control flow
-	//	never reaches the wallmark gate for HUD/cam-attached geometry at all
-	//	(the HUD branch returns first), so unlike Distort/Emissive this stash
-	//	carries no hud flag - there is no HUD case to carry.
-	//	R4 keeps static and dynamic wallmarks in separate pools and drains
-	//	statics whole, THEN dynamics whole, each independently ascending by
-	//	distSQ, rather than merging both into one sort: a static wallmark
-	//	always draws before every dynamic one regardless of relative distance.
-	//	`dynamic` is that partition key so this single stash reproduces the
-	//	two-phase drain; distSQ is captured at insert time, R4's own sort key
-	//	for this bucket.
-	//	Default member initializers, not bare fields like the sibling stashes:
-	//	xform defaults to identity (R4's own static-Wmark transform), dynamic
-	//	to FALSE and distSQ to 0.f, so a 2-field aggregate push site stays
-	//	correct for xform/dynamic and merely front-of-queue for distSQ -
-	//	never wrong, never uninitialized.
-	//	The physics wallmarks engine (m_wallmarks_engine) is R4's SEPARATE
-	//	bullet-hole/blood-decal system, drawn in the same phase_wallmarks call
-	//	right after this list - not this stash.
+	//	Wallmark-flagged geometry: materials whose SELECTED element carries bWmark, the decal-like surfaces R4 defers past the base
+	//	pass into their own priority phase. R4 routes static (identity transform) and non-HUD dynamic wallmark visuals here and never
+	//	reaches the wallmark gate for HUD/cam-attached geometry (the HUD branch returns first), so unlike Distort/Emissive this
+	//	stash has no hud flag.
+	//	R4 keeps static and dynamic wallmarks in separate pools and drains statics whole, THEN dynamics whole, each ascending by
+	//	distSQ: a static wallmark always draws before every dynamic one. `dynamic` is that partition key; distSQ is captured at
+	//	insert time (R4's sort key for this bucket).
+	//	Default member initializers, unlike the sibling stashes: xform = identity (R4's static-Wmark transform), dynamic = FALSE,
+	//	distSQ = 0.f, so a 2-field aggregate push stays correct for xform/dynamic and merely front-of-queue for distSQ.
+	//	The physics wallmarks engine (m_wallmarks_engine) is R4's SEPARATE bullet-hole/blood-decal system, drawn in the same
+	//	phase_wallmarks call right after this list - not this stash.
 	struct WmarkEntry
 	{
 		dxRender_Visual* v;
@@ -2575,40 +2189,25 @@ public:
 	//	Nulled by level_Unload.
 	void* m_walk_level = nullptr;
 
-	//	Precomputed subset of Visuals[] indices that pass render_scene_smap's
-	//	sun-cascade static gate (!V || MT_HIERRARHY==V->Type ||
-	//	MT_LOD==V->Type || !V->shader || V->flags.test(eNoShadow)). That gate
-	//	is a property of the VISUAL, not of the frame or the cascade, so
-	//	retesting it once per static per cascade every frame is pure waste for
-	//	an answer that cannot change without a level reload.
-	//	Built ONCE per level in the SAME rebuild block as the walk tables
-	//	below (identical g_pGameLevel/size-mismatch gate), so
-	//	it can never go stale independently of them: Visuals[] has
-	//	exactly three mutation sites - LoadVisuals' push_back and
-	//	level_Unload's two clears - and every one of them already invalidates
-	//	this same gate. The sun loop iterates THIS list instead of raw
-	//	Visuals[] and must not re-run the gate at all.
-	//	m_sun_castable_excluded is (Visuals.size() - m_sun_castable.size()) as
-	//	of the last rebuild, so the work that no longer happens stays visible
-	//	in the census instead of only showing up as a drop in `tested`.
+	//	Precomputed subset of Visuals[] indices that pass render_scene_smap's sun-cascade static gate (!V || MT_HIERRARHY==V->Type ||
+	//	MT_LOD==V->Type || !V->shader || V->flags.test(eNoShadow)). The gate is a property of the VISUAL, not of the frame or
+	//	cascade, so it is tested once per level instead of per static per cascade per frame.
+	//	Built ONCE per level in the same rebuild block as the walk tables below (identical g_pGameLevel/size-mismatch gate), so it
+	//	cannot go stale independently: Visuals[] has exactly three mutation sites (LoadVisuals' push_back, level_Unload's two
+	//	clears), each of which invalidates this gate. The sun loop iterates THIS list and must not re-run the gate.
+	//	m_sun_castable_excluded = Visuals.size() - m_sun_castable.size() at the last rebuild, so the skipped work stays visible
+	//	in the census.
 	xr_vector<u32> m_sun_castable;
 	u32 m_sun_castable_excluded = 0;
 
-	//	Hierarchical static walk tables, rebuilt in the SAME per-level
-	//	block as m_sun_castable (identical
-	//	g_pGameLevel/size gate) and read-only for the rest of the level, so
-	//	concurrent shadow-cull workers share them without synchronisation.
-	//	CSR child lists indexed by Visuals[] index: visual `vi`'s children (as
-	//	Visuals[] indices, null/foreign children dropped) are
-	//	m_walk_children[m_walk_child_begin[vi] .. m_walk_child_begin[vi+1]).
-	//	Built from get_children() for every visual; the walks only FOLLOW them
-	//	for MT_HIERRARHY/MT_LOD, the same switch R4's add_Static has.
-	//	m_walk_sector_root[sector id] is the Visuals[] index of that sector's
-	//	root visual, or R5_NO_VISUAL. Sized Visuals.size()+1 / m_sectors.size()
-	//	when valid and stamped with the live IGame_Level (m_walk_level,
-	//	nulled by level_Unload, so a same-size reload cannot reuse them); any
-	//	other state means "not built yet". Defined in r5.cpp (needs
-	//	g_pGameLevel).
+	//	Hierarchical static walk tables, rebuilt in the same per-level block as m_sun_castable and read-only for the rest of the
+	//	level, so concurrent shadow-cull workers share them without synchronisation. CSR child lists indexed by Visuals[] index:
+	//	visual `vi`'s children (Visuals[] indices, null/foreign dropped) are
+	//	m_walk_children[m_walk_child_begin[vi] .. m_walk_child_begin[vi+1]). Built from get_children() for every visual; the walks
+	//	only FOLLOW them for MT_HIERRARHY/MT_LOD, as R4's add_Static does. m_walk_sector_root[sector id] is the Visuals[] index of
+	//	that sector's root visual, or R5_NO_VISUAL. Sized Visuals.size()+1 / m_sectors.size() when valid and stamped with the live
+	//	IGame_Level (m_walk_level, nulled by level_Unload, so a same-size reload cannot reuse them); any other state means
+	//	"not built yet". Rebuilt in r5_scene.cpp (needs g_pGameLevel).
 	xr_vector<u32> m_walk_child_begin;
 	xr_vector<u32> m_walk_children;
 	xr_vector<u32> m_walk_sector_root;
@@ -2629,38 +2228,19 @@ public:
 	//	of re-traversing.
 	R5_SectorFrustums m_camera_sector_frustums;
 
-	//	Per-item HOM cache for render_scene_dynamic and
-	//	render_scene_particles_gbuffer. Their HOM.visible(Fsphere&) call is
-	//	R4-faithful in CHOICE of overload - R4 genuinely re-probes every
-	//	dynamic/particle candidate every frame against the raw spatial sphere,
-	//	never a cached vis_data - but that probe is not free (8 corner
-	//	transforms plus a raster rect test), and nothing here throttles how
-	//	many transient particle systems can be alive at once: one rain or
-	//	water-splash burst can push thousands of particle spatials through
-	//	q_frustum in a single frame. R4's static geometry gets
-	//	CHOM::visible(vis_data&)'s frame-delay cache for free because
-	//	dxRender_Visual::vis is a stable per-visual slot; dynamic and particle
-	//	spatials have no such slot, since their sphere moves.
-	//
-	//	This map gives each one an equivalent hom_frame/hom_tested pair keyed
-	//	by its own ISpatial* identity, and hom_dynamic_visible() applies
-	//	CHOM::visible(vis_data&)'s exact delay formula: visible -> skip
-	//	re-test for Random.randI(10,25) frames, hidden -> re-test next frame.
-	//	That is a deliberate departure from strict per-item fidelity in
-	//	exchange for R4's own cost shape - bounded (<=25 frames, ~0.4s at
-	//	60fps) visibility staleness on fast-moving objects, in exchange for
-	//	collapsing the common case (a visible splash system in frame for its
-	//	multi-second lifetime) from "probed every frame" to "probed roughly
-	//	one frame in fifteen".
-	//
-	//	Admission SEMANTICS are unchanged: an entry starts at hom_frame=0 and
-	//	Device.dwFrame < 0 is never true, so a never-seen pointer is always
-	//	tested on first lookup, and a pointer reused by an unrelated spatial
-	//	at a coincidentally identical address inherits at worst one stale
-	//	verdict for the remainder of the old delay window - the same class of
-	//	imprecision CHOM already accepts for static geometry. No level-unload
-	//	clear is needed for that same reason, and the size cap in
-	//	hom_dynamic_visible() bounds memory regardless.
+	//	Per-item HOM cache for render_scene_dynamic and render_scene_particles_gbuffer. R4 re-probes every dynamic/particle
+	//	candidate each frame against the raw spatial sphere (no cached vis_data), but that probe is not free (8 corner transforms
+	//	plus a raster rect test) and a rain or splash burst can push thousands of particle spatials through q_frustum in one frame.
+	//	R4's static geometry gets CHOM::visible(vis_data&)'s frame-delay cache from dxRender_Visual::vis, a stable per-visual slot;
+	//	dynamic and particle spatials have none.
+	//	This map gives each an equivalent hom_frame/hom_tested pair keyed by ISpatial* identity, and hom_dynamic_visible() applies
+	//	CHOM::visible(vis_data&)'s delay formula: visible -> skip re-test for Random.randI(10,25) frames, hidden -> re-test next
+	//	frame. A deliberate departure from per-item fidelity: bounded (<=25 frames, ~0.4 s at 60 fps) visibility staleness on
+	//	fast-moving objects in exchange for probing a long-lived visible splash system roughly one frame in fifteen.
+	//	Admission semantics are unchanged: an entry starts at hom_frame=0 and Device.dwFrame < 0 is never true, so a never-seen
+	//	pointer is tested on first lookup; a pointer reused by an unrelated spatial inherits at worst one stale verdict for the
+	//	rest of the old delay window (the imprecision CHOM already accepts for statics). No level-unload clear is needed for that
+	//	reason, and the size cap in hom_dynamic_visible() bounds memory.
 	xr_map<ISpatial*, std::pair<u32, u32>> m_hom_dyn_cache;
 
 	//	hom_dynamic_visible: cached counterpart of HOM.visible(Fsphere&) for
@@ -2691,15 +2271,10 @@ public:
 	ref_shader m_fade_shader;
 	ref_geom m_fade_geom;
 
-	//	Base-pass draw list. render_scene_static's walk collects into this instead
-	//	of drawing at visit time, then sorts it and draws the sorted runs - see
-	//	the draw phase at the end of that function for why that is R4's own
-	//	design and why it is legal here.
-	//
-	//	Member, not a local: cleared per frame so the capacity survives, which
-	//	is the whole point - a per-frame xr_vector of ~10k entries on the hot
-	//	path would trade the state saving straight back for allocator time.
-	//	Drained inside render_scene_static, so no pointer here outlives the frame
+	//	Base-pass draw list. render_scene_static's walk collects into this instead of drawing at visit time, then sorts it
+	//	and draws the sorted runs (see the draw phase at the end of that function for why that is R4's design and legal here).
+	//	Member, not a local: cleared per frame so the capacity survives; a per-frame xr_vector of ~10k entries on the hot path would
+	//	trade the state saving back for allocator time. Drained inside render_scene_static, so no pointer here outlives the frame
 	//	that filled it.
 	struct FlatDraw
 	{
@@ -2794,42 +2369,22 @@ public:
 	//	read is not guaranteed settled yet.
 	bool m_bFirstFrameAfterReset = false;
 
-	//	Previous-frame state the SSFX temporal/screen-space stack reprojects
-	//	against, kept as the raw VIEW / PROJECT / full VIEW*PROJECT and camera
-	//	position OF LAST FRAME.
-	//
-	//	R4 stores an already-composed reprojection matrix instead:
-	//	Matrix_previous = (previous frame's full view*project) composed with
-	//	(this frame's inverse view), i.e. this-frame VIEW-SPACE position ->
-	//	world -> last frame's CLIP space, with Matrix_current being this
-	//	frame's PROJECT alone. That compose step needs THIS frame's invView,
-	//	which only exists at the consumer's own call time, so it is left to
-	//	the consumer here: R4's Matrix_previous is reconstructable as
-	//	m_prev_project.mul(m_prev_view, <that consumer's current invView>).
-	//
-	//	Consumers use the pair exactly as R4's do: transform this frame's
-	//	view-space position by the previous matrix to find where it was last
-	//	frame, by the current one to get this frame's clip position, and diff
-	//	the two. This is the BASE/STATIC-pass arm only. Vanilla's G-buffer PS
-	//	writes no per-pixel static velocity target; rain's forward pass writes
-	//	velocity/mask into its own motion-vector slot separately, and the
-	//	dynamic/skinned arm is a different, shader-side mechanism - see
-	//	rt_MotionVectors for those contracts.
-	//
-	//	Distinct from, not a duplicate of, the engine's own
-	//	Device.mView_prev/mProject_prev/mFullTransform_prev and the
-	//	RCache.xforms.m_v_prev/m_p_prev cache they feed through
-	//	SetCacheXform_prev: that mechanism is engine-level and carries no
-	//	SVP-frame guard, which is precisely what this capture must have.
-	//
-	//	Captured at the END of CRender::Render() (CaptureFrameHistory) from
-	//	THIS frame's Device.mView/mProject/mFullTransform/vCameraPosition,
-	//	after every pass this renderer draws, so next frame's "previous" is
-	//	what this frame actually used, one frame lagged. MUST be skipped on an
-	//	SVP frame (m_svp_frame, latched above) and whenever the scene block
-	//	did not run (menu_only, or !b_loaded/!Target/!Target->Valid()): R4
-	//	guards its own capture with the identical SVP test, and a frame that
-	//	drew no scene has nothing valid to remember as "previous".
+	//	Previous-frame state the SSFX temporal/screen-space stack reprojects against: the raw VIEW / PROJECT / full VIEW*PROJECT
+	//	and camera position OF LAST FRAME.
+	//	R4 stores an already-composed matrix instead: Matrix_previous = (previous full view*project) composed with this frame's
+	//	inverse view (this-frame view space -> world -> last frame's clip space), with Matrix_current = this frame's PROJECT alone.
+	//	That compose needs THIS frame's invView, which only exists at the consumer's call time, so the consumer does it:
+	//	Matrix_previous = m_prev_project.mul(m_prev_view, <that consumer's current invView>).
+	//	Consumers use the pair as R4's do: transform this frame's view-space position by the previous matrix to find where it was
+	//	last frame, by the current one for this frame's clip position, and diff. This is the BASE/STATIC-pass arm only: the G-buffer
+	//	PS writes no per-pixel static velocity target, rain's forward pass writes velocity/mask into its own motion-vector slot, and
+	//	the dynamic/skinned arm is shader-side (see rt_MotionVectors).
+	//	Distinct from the engine's Device.mView_prev/mProject_prev/mFullTransform_prev and the RCache.xforms.m_v_prev/m_p_prev cache
+	//	they feed through SetCacheXform_prev: those carry no SVP-frame guard, which this capture needs.
+	//	Captured at the END of CRender::Render() (CaptureFrameHistory) from THIS frame's Device.mView/mProject/mFullTransform/
+	//	vCameraPosition, so next frame's "previous" is what this frame actually used. MUST be skipped on an SVP frame (m_svp_frame,
+	//	latched above; R4 guards its capture with the same test) and whenever the scene block did not run (menu_only, or
+	//	!b_loaded/!Target/!Target->Valid()): such a frame has nothing valid to remember.
 	Fmatrix m_prev_view, m_prev_project, m_prev_full;
 	//	R4's Position_previous - CAMERA position, not object position -
 	//	captured at the same site and frame as the matrices above. R4's
@@ -2855,31 +2410,17 @@ public:
 #ifndef R5_SMAP_CASCADES
 #define R5_SMAP_CASCADES 3
 #endif
-//	R4's SMAP_adapt_max literal (light.cpp), the ceiling r5_compute_smap_size
-//	(r5.cpp) clamps a spot/point light's adaptive shadow-map bucket to.
-//	Exposed here, not just local to r5_compute_smap_size, so
-//	phase_accumulate's SE_L_FULLSIZE-vs-SE_L_NORMAL pick (r5_rendertarget.cpp)
-//	reads the SAME ceiling rather than a second, driftable copy of the
-//	literal.
-//
-//	That pick is NOT R4's test, and the difference is deliberate but real.
-//	R4's bFullSize compares the light's adapted size against o.smapsize - the
-//	configured shadow-atlas edge, 2048 unless the operator forces one of the
-//	other buckets - so a light capped at this 1536 ceiling is NOT full-size on
-//	a stock install and R4 lands on SE_L_NORMAL; only the 1536 atlas makes
-//	SE_L_FULLSIZE reachable there. R5 has no shared atlas to compare against
-//	and tests the bound per-light target's own edge against this ceiling
-//	instead, so a light sitting in the top bucket DOES take SE_L_FULLSIZE.
-//
-//	A HUD light reaches that difference by a route of its own:
-//	r5_compute_smap_size declines to adapt it (R4's optimize_smap_size
-//	declines too), so its slot keeps whatever it already held - and a slot
-//	that was never computed resolves to this ceiling, which is the state a
-//	light that has been HUD-mode since creation stays in. Such a light takes
-//	the FULLSIZE element on R5 and the NORMAL one on R4. A light that adapted
-//	before its owner flipped the flag keeps its last bucket instead and may
-//	land either side. Left as-is on purpose - aligning the test means adopting
-//	R4's atlas-relative comparison, and R5 has no atlas to compare to.
+//	R4's SMAP_adapt_max literal (light.cpp), the ceiling r5_compute_smap_size (r5_smap.cpp) clamps a spot/point light's adaptive
+//	shadow-map bucket to. Exposed so phase_accumulate's SE_L_FULLSIZE-vs-SE_L_NORMAL pick reads the SAME ceiling, not a
+//	driftable copy of the literal.
+//	That pick is NOT R4's test, deliberately. R4's bFullSize compares the adapted size against o.smapsize (the configured atlas
+//	edge, 2048 unless forced), so on a stock install a light capped at this 1536 ceiling is NOT full-size and R4 lands on
+//	SE_L_NORMAL. R5 has no shared atlas and tests the bound per-light target's own edge against this ceiling, so a light in the
+//	top bucket DOES take SE_L_FULLSIZE.
+//	A HUD light reaches that difference by its own route: r5_compute_smap_size declines to adapt it (as R4's optimize_smap_size
+//	does), so its slot keeps what it held, and a never-computed slot resolves to this ceiling. Such a light takes FULLSIZE on R5
+//	and NORMAL on R4; a light that adapted before its owner flipped the flag keeps its last bucket and may land either side.
+//	Left as-is: aligning means adopting R4's atlas-relative comparison, and R5 has no atlas.
 #ifndef R5_SMAP_ADAPT_MAX
 #define R5_SMAP_ADAPT_MAX 1536u
 #endif
@@ -2903,24 +2444,14 @@ public:
 	//	Ortho far = dist + full extent, R4's own near/far rather than a
 	//	shared pullback - see build_sun_xform's banner.
 	float m_smap_far[R5_SMAP_CASCADES] = {0.f, 0.f, 0.f};
-	//	R4's per-cascade `cascade.rays`: the view-frustum-corner rays the
-	//	fixed convex volume chains from one cascade to the next, so cascade
-	//	N+1's cuboid picks up exactly where cascade N's left off. Cascade 0
-	//	always reseeds its rays fresh from the camera frustum
-	//	(build_sun_xform's `reset_chain`); cascades 1/2 read what the previous
-	//	cascade wrote THIS SAME FRAME, which holds because the cascade walk is
-	//	strictly 0,1,2 in order, as R4's is. Kept as a CRender member for the
-	//	same reason R4 keeps it on its cascade object, and reset on level
-	//	unload for the same reason m_smap_center_prev is.
-	//
-	//	R4 also forces reset_chain true on the FAR cascade whenever sunshafts
-	//	need rendering, so a shaft march reads a fresh full-frustum fit rather
-	//	than the chained remainder. build_sun_xform reproduces that: the far
-	//	cascade takes cascade 0's fresh-reseed branch whenever the sunshaft
-	//	mode is on and this frame's shaft intensity clears R4's floor. The
-	//	predicate is recomputed every call rather than stored per cascade
-	//	(R4's own shape), so no restore step is needed on a frame where it is
-	//	false.
+	//	R4's per-cascade `cascade.rays`: the view-frustum-corner rays the fixed convex volume chains from one cascade to the next.
+	//	Cascade 0 always reseeds fresh from the camera frustum (build_sun_xform's `reset_chain`); cascades 1/2 read what the previous
+	//	cascade wrote THIS SAME FRAME, which holds because the walk is strictly 0,1,2 as in R4. Kept on CRender as R4 keeps it on its
+	//	cascade object, and reset on level unload like m_smap_center_prev.
+	//	R4 also forces reset_chain true on the FAR cascade whenever sunshafts need rendering, so a shaft march reads a fresh
+	//	full-frustum fit. build_sun_xform reproduces that: the far cascade takes cascade 0's reseed branch when the sunshaft mode is
+	//	on and this frame's shaft intensity clears R4's floor. The predicate is recomputed every call rather than stored per cascade
+	//	(R4's shape), so no restore step is needed.
 	xr_vector<sun::ray> m_sun_rays[R5_SMAP_CASCADES];
 	//	build_sun_xform's per-cascade world-space anchor, sampled AFTER every
 	//	step that can move it (R4's alignment shift AND the 4-pixel viewport
@@ -2996,9 +2527,9 @@ public:
 	bool m_smap_dyn_forward_seen = false;
 	void build_sun_xform(u32 cascade);
 	void render_scene_smap();
-	//	3A-4 sun-cascade cull fan-out. sun_cull_begin (render thread, called
+	//	Sun-cascade cull fan-out. sun_cull_begin (render thread, called
 	//	from render_scene_static once the per-level tables are current) runs
-	//	build_sun_xform for ALL cascades serially (hazard 7: it chains
+	//	build_sun_xform for ALL cascades serially (it chains
 	//	m_sun_rays/m_smap_center_prev between cascades) and, when
 	//	r__vk_mt_smap_cull is on, spawns one pure-CPU cull task per cascade on
 	//	m_smap_tasks so the cull overlaps the camera walk. sun_cull_join (always
@@ -3016,7 +2547,7 @@ public:
 	bool m_sun_xforms_ready = false; // build_sun_xform(0..2) ran for this frame
 	bool m_sun_cull_pending = false; // tasks spawned, not yet joined
 	bool m_sun_cull_collected = false; // m_sun_work[] holds this frame's collect
-	//	3A-4 local-light static-caster prefetch. smap_static_prefetch (render
+	//	Local-light static-caster prefetch. smap_static_prefetch (render
 	//	thread, inside Render()'s hud_to_world bracket, ahead of
 	//	phase_accumulate) builds a job for every unfrozen spot/point-face static
 	//	walk the accumulate loop is likely to request and spawns the pure-CPU
@@ -3068,82 +2599,43 @@ public:
 	BOOL m_rain_smap_active = FALSE;
 	void render_rain_smap();
 
-	//	Per-light spot shadow map: ONE physical target, reused serially.
-	//	CRenderTarget::phase_accumulate already walks v_all_lights
-	//	sequentially, so "render this light's depth, then accumulate this
-	//	light, then move on" needs no atlas and no per-light pool at all, at
-	//	the cost of one RT scope switch per shadowed light instead of one per
-	//	whole batch - see CRender::render_spot_smap.
-	//
-	//	INVARIANT: every shadow-requesting spot renders fresh depth every
-	//	frame it asks for one. No cap on concurrently-shadowed spots, no
-	//	rotation, no persistent-slot tracking, no reuse of a prior frame's
-	//	depth. This is R4 parity: R4's smap generation loop keeps opening new
-	//	generations of its shared atlas until every shadow-requesting light is
-	//	packed, never dropping one, and its render loop depth-renders every
-	//	one of them in the SAME frame before accumulating it. Any scheme that
-	//	reuses a stale map pairs a new beam position with an old shadow, and
-	//	cannot represent a dynamic caster that entered a static light's cone
-	//	since that map was rendered.
-	//
-	//	What makes the uncapped walk affordable is gather_sector_casters
-	//	below: it bounds render_spot_smap's walk to the sector-scoped union
-	//	TraverseSectors reaches - the same shape R4's own traverse gives it -
-	//	instead of the flat Visuals[] array. It flattens the union of every
-	//	sector TraverseSectors reaches from `seed` through
-	//	`F`/`vBase`/`mFullXFORM` into `out`: every node, container AND leaf,
-	//	reachable from each such sector's root visual, NOT pre-filtered or
-	//	pre-culled. `out` is a smaller, sector-scoped stand-in for Visuals[]
-	//	itself, fed to the SAME unchanged render_smap_static, which keeps
-	//	doing its own per-entry type/shader/frustum/budget work.
-	//	Returns false (leaving `out` empty) when `seed` is null: the caller's
-	//	cue to fall back to the flat Visuals[] walk rather than draw zero
-	//	casters, because a light outside the loaded sector graph still shadows
-	//	on R4.
-	//	`reach_target`/`out_reached` let a caller piggyback R4's
-	//	is_sector_visible(pOutdoorSector) answer onto this SAME walk instead
-	//	of paying a second traverse - the collector compares every sector it
-	//	visits against `reach_target`. `*out_reached` stays false when `seed`
-	//	is null, since the early return visits nothing.
+	//	Per-light spot shadow map: ONE physical target, reused serially. CRenderTarget::phase_accumulate walks v_all_lights
+	//	sequentially, so "render this light's depth, accumulate it, move on" needs no atlas or per-light pool, at the cost of one RT
+	//	scope switch per shadowed light (see CRender::render_spot_smap).
+	//	INVARIANT: every shadow-requesting spot renders fresh depth every frame it asks for one: no cap on concurrently shadowed
+	//	spots, no rotation, no persistent-slot tracking, no reuse of a prior frame's depth. This is R4 parity: R4's smap generation
+	//	loop keeps opening generations of its shared atlas until every shadow-requesting light is packed and depth-renders each in the
+	//	SAME frame before accumulating it. Reusing a stale map pairs a new beam position with an old shadow and cannot represent a
+	//	dynamic caster that entered a static light's cone since.
+	//	gather_sector_casters is what makes the uncapped walk affordable: it bounds the walk to the sector-scoped union
+	//	TraverseSectors reaches from `seed` through `F`/`vBase`/`mFullXFORM`, flattened into `out` (every node, container AND leaf,
+	//	reachable from each such sector's root visual, NOT pre-filtered or pre-culled). `out` is a smaller stand-in for Visuals[],
+	//	fed to the unchanged render_smap_static, which keeps its own per-entry type/shader/frustum/budget work. Returns false
+	//	(leaving `out` empty) when `seed` is null: the caller falls back to the Visuals[] walk, because a light outside the loaded
+	//	sector graph still shadows on R4.
+	//	`reach_target`/`out_reached` piggyback R4's is_sector_visible(pOutdoorSector) answer onto this SAME walk (the collector
+	//	compares every visited sector against `reach_target`). `*out_reached` stays false when `seed` is null: the early return
+	//	visits nothing.
 	bool gather_sector_casters(CSector_R5* seed, const CFrustum& F, const Fvector& vBase,
 	                            const Fmatrix& mFullXFORM, xr_vector<dxRender_Visual*>& out,
 	                            SectorTraverseStats* stats = nullptr,
 	                            CSector_R5* reach_target = nullptr, bool* out_reached = nullptr);
-	//	The static-caster walk render_spot_smap and render_point_smap both
-	//	need goes through this ONE shared entry point instead of each call
-	//	site duplicating its own gather + render pair - see
-	//	CLight_R5::m_static_caster_cache for the settle-window mechanism this
-	//	ports, and this function's definition for the fresh-vs-frozen split.
-	//	render_smap_static itself stays the shared cull/resolve/draw loop over
-	//	a candidate list, and additionally feeds out_cache while walking
-	//	fresh so the resolved draw list can be replayed without re-walking.
-	//
-	//	Fresh walks complete against the caller's local-light unbounded
-	//	boundary, then advance the settle counter. Frozen replay skips the
-	//	candidate walk and reuses the resolved cache list; the generic
-	//	render_smap_static budget contract remains live for rain.
-	//
-	//	`apply_ssa_discard` ports R4's static-insert leaf gate - the hard
-	//	SSA<r_ssaDISCARD reject plus the gradient/hash fade band every R4
-	//	static-shadow capture applies - onto this shared walk, which
-	//	otherwise would not apply it. All three caller kinds enable it:
-	//	render_rain_smap passes it directly, and render_spot_smap /
-	//	render_point_smap pass it through render_smap_static_cached. The
-	//	signature default stays false only as a safe fallback for a caller
-	//	that omits it explicitly; no current call site relies on that
-	//	default.
-	//	`kind` routes this walk's cull/resolve/draw ticks into the per-kind
-	//	shadow-map split buckets; SMAP_SPLIT_COUNT (the default) means "do not
-	//	attribute".
-	//	`out_forward_seen`, when non-null, is set TRUE (never cleared) the
-	//	moment a DRAWN caster's resolved element carries R4's own forward-
-	//	shadow markers - (E->flags.iPriority/2)!=0 or E->flags.bStrictB2F,
-	//	the exact two tests r_dsgraph_insert_static (r__dsgraph_build.cpp)
-	//	uses to route a static leaf into R4's mapStaticPasses[1][0]/
-	//	mapStaticSorted.Sorted, the two buckets whose non-emptiness is half
-	//	of R4's own bForward_Shadows (lights_render.cpp). Pure observation of
-	//	a caster this walk was already drawing - never gates or skips a
-	//	draw, never widens or narrows the admitted set.
+	//	The static-caster walk render_spot_smap and render_point_smap both need goes through this ONE shared entry point (see
+	//	CLight_R5::m_static_caster_cache for the settle-window mechanism it ports, and this function's definition for the
+	//	fresh-vs-frozen split). render_smap_static stays the shared cull/resolve/draw loop over a candidate list and additionally
+	//	feeds out_cache while walking fresh so the resolved draw list can be replayed without re-walking.
+	//	Fresh walks complete against the caller's local-light unbounded boundary, then advance the settle counter. Frozen replay
+	//	skips the candidate walk and reuses the resolved cache list; the generic render_smap_static budget contract remains live
+	//	for rain.
+	//	`apply_ssa_discard` ports R4's static-insert leaf gate (hard SSA<r_ssaDISCARD reject plus the gradient/hash fade band every
+	//	R4 static-shadow capture applies) onto this shared walk. All three caller kinds enable it (render_rain_smap directly;
+	//	spot/point through render_smap_static_cached); the default false is a fallback no call site relies on.
+	//	`kind` routes this walk's cull/resolve/draw ticks into the per-kind shadow-map split buckets; SMAP_SPLIT_COUNT (the
+	//	default) means "do not attribute".
+	//	`out_forward_seen`, when non-null, is set TRUE (never cleared) the moment a DRAWN caster's resolved element carries R4's
+	//	forward-shadow markers - (E->flags.iPriority/2)!=0 or E->flags.bStrictB2F, the two tests r_dsgraph_insert_static
+	//	(r__dsgraph_build.cpp) uses to route a static leaf into mapStaticPasses[1][0]/mapStaticSorted.Sorted, half of R4's
+	//	bForward_Shadows (lights_render.cpp). Pure observation: never gates a draw or changes the admitted set.
 	bool render_smap_static(const xr_vector<dxRender_Visual*>& casters, const CFrustum& F, u64 budget,
 	                         u32& considered, u32& draws, LPCSTR budget_pass,
 	                         xr_vector<CachedStaticCasterDraw>* out_cache, bool apply_ssa_discard = false,
@@ -3166,24 +2658,15 @@ public:
 	                               ESmapSplitKind kind = SMAP_SPLIT_COUNT,
 	                               bool* out_forward_seen = nullptr);
 	void build_spot_xform(CLight_R5* L, Fmatrix& xform, CFrustum& frustum);
-	//	Target->rt_spot_smap is a single physical target reused serially, not
-	//	a tracked pool, so this signature carries no slot - see that member's
-	//	own comment for the storage decision.
-	//	out_any_casters lets the caller (phase_accumulate) re-derive R4's own
-	//	admission rule instead of always treating a shadow walk as admitted -
-	//	Local-light stages use the ring's real primary/spill capacity;
-	//	a genuine allocation failure in this required map is unrecoverable
-	//	and reaches the caller's Debug.do_exit overflow gate rather than
-	//	publishing a partial shadow map.
-	//	out_transluent mirrors R4's per-light X.S.transluent (lights_render.cpp
-	//	bForward_Shadows): TRUE when this walk's admitted static OR dynamic
-	//	casters included at least one R4 would have routed into its forward-
-	//	priority or strict-sorted shadow buckets. Read-only classification of
-	//	casters this walk already visited - see render_smap_static's own
-	//	out_forward_seen comment and add_Dynamic's smap-drop branch (r5.cpp)
-	//	for the two halves. Selects SE_L_TRANSLUENT at accumulation instead
-	//	of SE_L_FULLSIZE/SE_L_NORMAL; never changes what this walk admits or
-	//	draws.
+	//	Target->rt_spot_smap is a single physical target reused serially, not a tracked pool, so this signature carries no slot
+	//	(see that member's comment).
+	//	out_any_casters lets the caller (phase_accumulate) re-derive R4's own admission rule instead of always treating a shadow walk
+	//	as admitted. Local-light stages use the ring's real primary/spill capacity; a genuine allocation failure in this required
+	//	map is unrecoverable and reaches the caller's Debug.do_exit overflow gate rather than publishing a partial shadow map.
+	//	out_transluent mirrors R4's per-light X.S.transluent (lights_render.cpp bForward_Shadows): TRUE when this walk's admitted
+	//	static OR dynamic casters included at least one R4 would route into its forward-priority or strict-sorted shadow buckets (see
+	//	render_smap_static's out_forward_seen and add_Dynamic's smap-drop branch in r5_scene.cpp). Selects SE_L_TRANSLUENT at
+	//	accumulation instead of SE_L_FULLSIZE/SE_L_NORMAL; read-only classification, never changes what the walk admits or draws.
 	void render_spot_smap(CLight_R5* L, Fmatrix& out_xform, u32& considered, u32& draws,
 	                       BOOL& out_any_casters, BOOL& out_transluent);
 
@@ -3200,18 +2683,18 @@ public:
 	void build_point_xform(CLight_R5* L, u32 face, Fmatrix& xform, CFrustum& frustum,
 	                       Fvector& out_center, float& out_radius);
 
-	//	4A-3 (r__vk_point_face_cull): TRUE if face `face`'s whole lit wedge lies
+	//	r__vk_point_face_cull: TRUE if face `face`'s whole lit wedge lies
 	//	outside `cam`, so neither its shadow map nor its wedge accumulate draw
 	//	can reach the image. `cam` is the CURRENT frame's Device.mFullTransform
 	//	frustum, LRTB + far and no near plane, built by the caller. This is the
 	//	per-face replacement for - not a revival of - the retired whole-light
-	//	ViewBase sphere test (15affe51): that one tested a single sphere for all
-	//	six faces against a once-per-frame ViewBase and so culled them together.
+	//	ViewBase sphere test: that one tested a single sphere for all six faces against a
+	//	once-per-frame ViewBase and so culled them together.
 	//	Callers must exempt volumetric and HUD lights themselves. Definition and
-	//	the containment argument: r5.cpp, after build_point_xform.
+	//	the containment argument: r5_smap.cpp, after build_point_xform.
 	bool point_face_camera_culled(const CLight_R5* L, u32 face, const CFrustum& cam) const;
 
-	//	4B-HWOCC-2/-3 (r__vk_light_occq): per-light, per-face occlusion verdicts from
+	//	r__vk_light_occq: per-light, per-face occlusion verdicts from
 	//	async VkQueryPool queries. Mode 1 gates rendering on light_occq_visible;
 	//	mode 2 only measures.
 	//
@@ -3237,17 +2720,12 @@ public:
 	};
 	OccqPending m_occq_pending[R5_FRAMES_IN_FLIGHT][R5_OCCQ_PER_SLOT] = {};
 	u32 m_occq_pending_used[R5_FRAMES_IN_FLIGHT] = {};
-	//	-dxdebug flip probe. A live log showed every shadowed face turning
-	//	Visible within a few frames of a static scene and camera, which no
-	//	per-light state can explain, so the harvest reports the frame a whole
-	//	harvest changes verdict together with the process-global draw state the
-	//	issuing frame's last hull ran under: the viewport depth range (rmNear/
-	//	rmFar leave it behind, nothing in phase_occq resets it) and the depth
-	//	format of the open scope (0 = no depth attachment, where the backend
-	//	silently turns the depth test off and every hull reads as visible).
-	//	One entry per frame slot, written by occq_record; read by
-	//	occq_apply_harvest. m_occq_regime: 0 none yet, 1 last decisive harvest
-	//	was all Visible, 2 all Hidden.
+	//	-dxdebug flip probe. Every shadowed face turning Visible within a few frames of a static scene and camera cannot be
+	//	explained by per-light state, so the harvest reports the frame a whole harvest changes verdict together with the
+	//	process-global draw state the issuing frame's last hull ran under: the viewport depth range (rmNear/rmFar leave it behind,
+	//	nothing in phase_occq resets it) and the depth format of the open scope (0 = no depth attachment, where the backend
+	//	silently turns the depth test off and every hull reads as visible). One entry per frame slot, written by occq_record, read by
+	//	occq_apply_harvest. m_occq_regime: 0 none yet, 1 last decisive harvest was all Visible, 2 all Hidden.
 	struct OccqIssueProbe
 	{
 		u32 frame;
@@ -3260,13 +2738,13 @@ public:
 	OccqIssueProbe m_occq_probe[R5_FRAMES_IN_FLIGHT] = {};
 	u8 m_occq_regime = 0;
 
-	//	S2.7a root-cause diagnostics, all written only under RenderDebug::Enabled()
+	//	Root-cause diagnostics, all written only under RenderDebug::Enabled()
 	//	(-vkdebug) and read only by occq_apply_harvest's report; none of it feeds
 	//	back into any decision.
 	//	OccqScopeProbe: the draw state of the issuing frame's FIRST hull, taken once
-	//	per frame by phase_occq after it bound the G-buffer set. Separates H1 (the
-	//	depth the hulls test against is not the scene's: wrong image, a clear since)
-	//	and the viewport/scissor half of H2 from the per-query columns below.
+	//	per frame by phase_occq after it bound the G-buffer set. Separates a wrong
+	//	depth (the hulls test against an image that is not the scene's, or one cleared since) and a
+	//	wrong viewport/scissor from the per-query columns below.
 	struct OccqScopeProbe
 	{
 		u32 frame;                 //	Device.dwFrame of the issuing frame
@@ -3293,7 +2771,7 @@ public:
 	//	layout the VS block stores it; ring_off is the offset of the VS constant block
 	//	the draw bound (VK_ConstantBufferShadow::RingOffset right after the draw), so
 	//	two hulls with different wvp_hash and the same ring_off in one frame mean the
-	//	second draw reused the first's constants (H2-GPU). ring_hash is the same
+	//	second draw reused the first's constants. ring_hash is the same
 	//	matrix read BACK from the ring (only for the first R5_OCCQ_DIAG_RING_READS
 	//	hulls of a frame - write-combined memory), shadow_hash the shadow's copy.
 	static constexpr u32 R5_OCCQ_DIAG_RING_READS = 8;
@@ -3330,7 +2808,7 @@ public:
 	//	OccqRawSamples, n entries): the legacy 'VK light occq flip:' line when `flip`
 	//	(to_visible = the new regime is Visible), else the 10 s 'VK occq probe:'
 	//	heartbeat, then 'VK occq scope:' / 'VK occq stats:' and, on a flip, up to 16
-	//	'VK occq row' lines. See r5.cpp for the formats and how to read them.
+	//	'VK occq row' lines. See r5_smap.cpp for the formats and how to read them.
 	void occq_log_harvest(u32 slot, const EOccqResult* res, const u64* raw, u32 n, u32 applied_visible,
 	                      u32 applied_hidden, bool flip, bool to_visible);
 	//	Nulls every pending entry that names `L`. Called from ~CLight_R5, which
@@ -3353,51 +2831,32 @@ public:
 	//	point face 0..5, or 0 for a spot. Read-only. The census's W counter reads
 	//	this one, so it keeps working in mode 2 and does not see exemptions.
 	bool light_occq_state_visible(const CLight_R5* L, u32 face) const;
-	//	THE gate (4B-HWOCC-3): TRUE = this face/light must be rendered. FALSE only in
+	//	THE gate: TRUE = this face/light must be rendered. FALSE only in
 	//	mode 1, for a face whose stored verdict is not visible, on a light that is
 	//	not exempt (volumetric, HUD, player torch, get_occq_mode() cleared) and not
 	//	on an SVP frame. Read in phase_accumulate's spot branch and six-face point
-	//	loop (a gated face is treated exactly as a 4A-3 camera-culled one) and in
+	//	loop (a gated face is treated exactly as a camera-culled one) and in
 	//	smap_static_prefetch. Read-only.
 	bool light_occq_visible(const CLight_R5* L, u32 face) const;
 
-	//	Renders one face's casters into Target->rt_point_smap[face]. ONE cull:
-	//	the per-caster CFrustum::testSphere_dirty against the face's own
-	//	shadow frustum, through the shared dynamic-caster walk plus an inline
-	//	static walk mirroring render_spot_smap's. There must be NO whole-light
-	//	camera cull: a single sphere test shared by all six faces culls them
-	//	together during camera motion and the light's entire accumulation
-	//	vanishes, and R4 has no such gate (its OMNIPARTs are captured
-	//	per-part against the current frame's frustum).
-	//
-	//	Grass/detail arm: the shared detail-manager shadow reject is
-	//	radius-only, not frustum-aware, so six unconditional per-face calls
-	//	would redraw the same instances six times - R4 pays exactly that
-	//	cost, since its per-child grass test uses the parent's position and
-	//	range verbatim. The R5 per-face detail draw instead tests each face's
-	//	own offset representative sphere (centred half a range along that
-	//	face's axis, not at the light) against ViewBase, so a face pointing
-	//	away from the camera's view volume skips its detail draw even when a
-	//	sibling face, or the unconditional per-caster shadow walk, does not.
-	//
-	//	'rendered' is a separate signal from considered/draws: TRUE once the
-	//	face proceeds (the depth clear is consumed), independent of whether
-	//	the caster walk finds anything. FALSE only for invalid input or a
-	//	missing target - by itself it never means "this face's wedge gets
-	//	zero light".
-	//
-	//	out_any_casters carries the admission decision, which mirrors R4
-	//	admitting each OMNIPART sub-light independently: a shadowed sub-light
-	//	whose capture found NO caster is not drawn at all that frame unless
-	//	the parent is volumetric - dropped outright, never drawn unshadowed.
-	//	This face's local-light stages likewise use the ring's real
-	//	primary/spill capacity; genuine allocation failure reaches the
-	//	point-face Debug.do_exit overflow gate rather than degrading to
-	//	an unshadowed face.
-	//	out_transluent - see render_spot_smap's own declaration comment; the
-	//	per-face analogue, reset at this face's own walk rather than shared
-	//	across faces (each OMNIPART sub-light is independent, same reasoning
-	//	as out_any_casters above).
+	//	Renders one face's casters into Target->rt_point_smap[face]. ONE cull: the per-caster CFrustum::testSphere_dirty against
+	//	the face's own shadow frustum, through the shared dynamic-caster walk plus an inline static walk mirroring render_spot_smap's.
+	//	There must be NO whole-light camera cull: a sphere test shared by all six faces culls them together during camera motion and
+	//	the light's entire accumulation vanishes; R4 has no such gate (its OMNIPARTs are captured per part against the current
+	//	frame's frustum).
+	//	Grass/detail arm: the shared detail-manager shadow reject is radius-only, not frustum-aware, so six per-face calls would
+	//	redraw the same instances six times (R4 pays that, since its per-child grass test uses the parent's position and range). The
+	//	R5 per-face detail draw instead tests each face's offset representative sphere (centred half a range along the face's axis)
+	//	against ViewBase, so a face pointing away from the view volume skips its detail draw even when a sibling face, or the
+	//	unconditional per-caster shadow walk, does not.
+	//	'rendered' is separate from considered/draws: TRUE once the face proceeds (the depth clear is consumed), whether or not the
+	//	caster walk finds anything; FALSE only for invalid input or a missing target, and never by itself means "this face's wedge
+	//	gets zero light".
+	//	out_any_casters carries the admission decision, mirroring R4 admitting each OMNIPART sub-light independently: a shadowed
+	//	sub-light whose capture found NO caster is dropped outright that frame unless the parent is volumetric, never drawn
+	//	unshadowed. Local-light stages use the ring's real primary/spill capacity; genuine allocation failure reaches the point-face
+	//	Debug.do_exit overflow gate rather than degrading to an unshadowed face. out_transluent: see render_spot_smap; reset at this
+	//	face's own walk, not shared across faces (each OMNIPART sub-light is independent).
 	void render_point_smap(CLight_R5* L, u32 face, Fmatrix& out_xform, u32& considered, u32& draws, BOOL& rendered,
 	                        BOOL& out_any_casters, BOOL& out_transluent);
 
@@ -3559,17 +3018,12 @@ public:
 	//	census of a freshly loaded level for the whole period.
 	u32 m_dyn_gap_next = 0;
 
-	//	R4 reads the D3D backbuffer synchronously from wherever the caller
-	//	stands (input handling, CMainMenu::OnFrame, TakeScreenshot,
-	//	ScreenshotAsyncEnd) because a D3D texture can be copied at any time; a
-	//	Vulkan swapchain image can only be transferred from inside a command
-	//	buffer, and none of those callers are recording one. R5's answer is a
-	//	persistent mirror of the last presented frame, refreshed every
-	//	CRenderDeviceRenderR5::End() and read synchronously at call time
-	//	through a standalone one-shot command buffer - see r5_stubs.cpp's
-	//	screenshot header comment (r5_screenshot_mirror_update_pregrade /
-	//	r5_screenshot_read_mirror) for the full design.
-	//	All four entry points below are implemented in r5_stubs.cpp.
+	//	R4 reads the D3D backbuffer synchronously from wherever the caller stands (input handling, CMainMenu::OnFrame,
+	//	TakeScreenshot, ScreenshotAsyncEnd); a Vulkan swapchain image can only be transferred inside a command buffer and none of
+	//	those callers record one. R5 keeps a persistent mirror of the last presented frame, refreshed every
+	//	CRenderDeviceRenderR5::End() and read synchronously through a standalone one-shot command buffer (see the header comment of
+	//	r5_screenshot.cpp: r5_screenshot_mirror_update_pregrade / r5_screenshot_read_mirror). All four entry points below are
+	//	implemented there.
 	virtual void Screenshot(ScreenshotMode = SM_NORMAL, LPCSTR = 0);
 	virtual void Screenshot(ScreenshotMode, CMemoryWriter&);
 	virtual void ScreenshotAsyncBegin();
@@ -3583,19 +3037,12 @@ public:
 	virtual void rmFar();
 	virtual void rmNormal();
 	virtual u32 active_phase() { return phase; }
-	//	Captures the backbuffer into a named $user$ target. rtPDA is honoured
-	//	unconditionally - the 3D PDA screen, whose content CLevel::OnRender
-	//	draws onto the backbuffer before the scene and expects to sample back
-	//	as "$user$ui". rtSVP is honoured for the reason it is correct to be:
-	//	CCameraManager::ApplyDevice overwrites Device.mProject/mFullTransform
-	//	on an SVP frame before CRender::Render() builds its scene frustum from
-	//	it, so the active frame target at CLevel::OnRender's
-	//	RenderToTarget(rtSVP) call genuinely holds the second-camera view on
-	//	that frame. Presentation is suppressed for the whole frame before
-	//	Begin() ever records it (CRenderDeviceRenderR5::Begin, r5_stubs.cpp),
-	//	so the scope view is captured but never displayed - no restore blit
-	//	is needed the way an always-presenting frame would need one.
-	//	Defined in r5_rendertarget.cpp.
+	//	Captures the backbuffer into a named $user$ target. rtPDA is honoured unconditionally (the 3D PDA screen: CLevel::OnRender
+	//	draws it onto the backbuffer before the scene and samples it back as "$user$ui"). rtSVP is honoured because
+	//	CCameraManager::ApplyDevice overwrites Device.mProject/mFullTransform on an SVP frame before CRender::Render() builds its
+	//	scene frustum, so the active frame target at CLevel::OnRender's RenderToTarget(rtSVP) call holds the second-camera view.
+	//	Presentation is suppressed for the whole SVP frame before Begin() records it (CRenderDeviceRenderR5::Begin), so the scope
+	//	view is captured but never displayed and no restore blit is needed. Defined in r5_rendertarget.cpp.
 	virtual void RenderToTarget(RRT target);
 	//	Captures m_prev_view/m_prev_project/m_prev_full/m_prev_cam_pos and
 	//	blits rt_scene into rt_prev_color - see m_prev_view's own comment

@@ -9,7 +9,7 @@
 // copies, never aliases: the reticle draw attaches rt_scene and rt_Position as colour targets,
 // and sampling an attached image is a feedback loop.
 //
-// S5 replaces the pos/heat copies by R4's temporal pass (CBlender_ssfx_dlss elements 3 and 4,
+// The pos/heat copies are replaced by R4's temporal pass (CBlender_ssfx_dlss elements 3 and 4,
 // shaders ssfx_upscale_pos / ssfx_upscale_pos_pack) when the install ships both: the position and
 // heat buffers are blended with last frame's (`$user$upscaled_pos_pv`, `$user$upscaled_data_pv`,
 // reprojected by the motion vectors), which is what keeps thermal contours stable under TAA
@@ -21,7 +21,7 @@
 // smearing stale positions for ~30 frames. Without the shader pair only the reticle phase
 // refreshes the targets, from copies.
 //
-// Rules this module keeps (see the wave notes):
+// Rules this module keeps:
 //  - Nothing is recorded in create()/destroy(): they run at device/target create, outside
 //    BeginFrame, where a transfer has no command buffer. The one-time clear is prime(), called
 //    from CRenderTarget::phase_frame_begin(), so no target is ever sampled in UNDEFINED layout.
@@ -50,8 +50,8 @@ enum scope_target_id : u32
 	TGT_SCENE_FINAL = 0,
 	TGT_POS,
 	TGT_HEAT,
-	TGT_POS_PV,  // S5 history, only with the upscale shaders
-	TGT_DATA_PV, // S5 history
+	TGT_POS_PV,  // temporal history, only with the upscale shaders
+	TGT_DATA_PV, // temporal history
 	TGT_COUNT,
 };
 
@@ -65,7 +65,7 @@ bool g_logged_first_prepare = false;
 LPCSTR const g_names[TGT_COUNT] = {r2_RT_sceneFinal, r2_RT_upscaled_pos, r2_RT_upscaled_heat,
                                    r2_RT_upscaled_pos_pv, r2_RT_upscaled_data_pv};
 
-// S5: element 0 is R4's element 3 (blend into upscaled_pos/heat), element 1 its element 4 (pack
+// Temporal pass: element 0 is R4's element 3 (blend into upscaled_pos/heat), element 1 its element 4 (pack
 // them into the history). Only these two are compiled, the other elements stay empty.
 ref_shader g_upscale;
 ref_geom g_geom;
@@ -331,7 +331,7 @@ bool r5_ssfx_scope_create(u32 w, u32 h, D3DFORMAT scene_fmt)
 		}
 	}
 
-	// S5: the temporal pass needs both shaders of this install. Without them, or when anything
+	// The temporal pass needs both shaders of this install. Without them, or when anything
 	// below fails, the per-frame copies of S1 stay the producer.
 	if (upscale)
 	{

@@ -14,8 +14,7 @@
 // by the resource manager (DEV is live - R5 owns the CResourceManager). R5's own
 // passes want a bare module plus reflection they hold and destroy themselves,
 // with no registry entry and no ref-counted shader object. This is that path -
-// implementation in r5_stubs.cpp, where it grew as the -vkselftest pipeline
-// self-test's file-local helper before anything else needed it.
+// implementation in r5_corpus_shader.cpp.
 
 #pragma once
 

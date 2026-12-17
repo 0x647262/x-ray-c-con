@@ -246,7 +246,7 @@ void r5_fluid_unload()
 	// Releases every volume's own 3D simulation volumes before the data they
 	// were built from goes - see r5_fluid.h's r5_fluid_sim_unload comment for
 	// the split from r5_fluid_sim_shutdown's process-lifetime half.
-	//	DR-4: this function has exactly one caller (r5_loader.cpp, level
+	//	This function has exactly one caller (r5_loader.cpp, level
 	//	transition) - unlike r5_fluid_sim_shutdown's CRenderTarget::Destroy
 	//	call, the reason is never ambiguous here.
 	r5_fluid_sim_unload("level unload");
@@ -904,7 +904,7 @@ namespace
 namespace
 {
 	// Per-frame cache for r5_fluid_visible() (r5_fluid.h) - shared between
-	// the sim loop (r5.cpp, CRender::Render, ahead of the draw call below in
+	// the sim loop (r5_scene.cpp, CRender::Render, ahead of the draw call below in
 	// frame order) and r5_fluid_draw() itself, so both gate on an identical
 	// per-volume answer without walking TraverseSectors twice a frame. Keyed
 	// on Device.dwFrame, the same once-per-frame-then-reuse idiom r5.h's
@@ -1037,7 +1037,7 @@ void r5_fluid_draw()
 		fluid_world_bounds(volume.transform, center, radius, half_extent);
 
 		// The same gate the sim loop already applied before this volume's
-		// sim state advanced this frame (r5.cpp, CRender::Render) - see
+		// sim state advanced this frame (r5_scene.cpp, CRender::Render) - see
 		// r5_fluid_visible()'s own comment (r5_fluid.h) for the shared,
 		// per-frame-cached sphere+sector contract.
 		if (!r5_fluid_visible(vi))

@@ -78,7 +78,7 @@ public:
 	dxRender_Visual* root = nullptr;
 	//	Dense index into CRender::m_sectors (0..size-1), assigned by
 	//	LoadSectors. Keys R5_SectorFrustums and the traverse's visited-sector
-	//	table in place of the former xr_map/xr_set pointer probes.
+	//	table, replacing pointer-keyed xr_map/xr_set probes.
 	u32 id = 0;
 	//	First slot of this sector's run in the traverse's flat visited-portal
 	//	table: slot portal_slot_base + i is "portals[i] already recursed through
@@ -259,7 +259,7 @@ void TraverseSectors(CSector_R5* seed, const CFrustum& frustum, const Fvector& v
                       R5_SectorFrustums* out_frustums = nullptr);
 
 // -dxdebug per-seed sample + aggregate throttled report for one finished
-// TraverseSectors call (the former in-call logging, moved out so
+// TraverseSectors call (kept out of the walk so
 // TraverseSectors itself stays free of shared mutable state). Render thread
 // only: callers invoke it serially with the stats a walk produced, after any
 // worker join. No-op unless RenderDebug::Enabled().

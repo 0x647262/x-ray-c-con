@@ -50,68 +50,44 @@
 //////////////////////////////////////////////////////////////////////////
 //	Screenshots.
 //
-//	R4's mechanism: every mode takes ONE surface - HW.pBaseRT's resource, the
-//	swapchain's buffer 0 - synchronously, at whatever moment the caller
-//	invokes Screenshot()/TakeScreenshot()/ScreenshotAsyncEnd(): input dispatch
-//	(F12), CMainMenu::OnFrame (gamesave thumbnail), a console command, or the
-//	MP screenshot manager. D3D allows that because a backbuffer surface can be
-//	locked/copied from anywhere. A Vulkan swapchain image cannot: it may only
-//	be transferred from inside a command buffer, and none of those call sites
-//	is inside one.
+//	R4's mechanism: every mode takes ONE surface - HW.pBaseRT's resource, the swapchain's buffer 0 - synchronously, at
+//	whatever moment the caller invokes Screenshot()/TakeScreenshot()/ScreenshotAsyncEnd(): input dispatch (F12),
+//	CMainMenu::OnFrame (gamesave thumbnail), a console command, or the MP screenshot manager. D3D allows that because a
+//	backbuffer surface can be locked/copied from anywhere. A Vulkan swapchain image cannot: it may only be transferred from
+//	inside a command buffer, and none of those call sites is inside one.
 //
-//	R5 keeps a device-local mirror of the latest submitted pre-grade frame
-//	(s_mirror_pregrade below), refreshed by
-//	r5_screenshot_mirror_update_pregrade() in CRenderDeviceRenderR5::End() -
-//	but only on frames something wants it (r5_screenshot_mirror_wanted():
-//	an armed async latch, a queued screenshot, or the main menu's save-game
-//	thumbnail settle window), so steady-state gameplay records no copy at
-//	all. Every public entry point below
-//	(ScreenshotImpl, TakeScreenshot, ScreenshotAsyncEnd) reads that mirror
-//	SYNCHRONOUSLY, at call time, through a standalone one-shot command buffer
-//	(HWVK.upload_pool + the upload timeline semaphore, the same command-buffer
-//	API the load-time uploads use) - no parking, no frame-count bookkeeping, no dependence
-//	on which point in the frame the caller runs at.
+//	R5 keeps a device-local mirror of the latest submitted pre-grade frame (s_mirror_pregrade below), refreshed by
+//	r5_screenshot_mirror_update_pregrade() in CRenderDeviceRenderR5::End() - but only on frames something wants it
+//	(r5_screenshot_mirror_wanted(): an armed async latch, a queued screenshot, or the main menu's save-game thumbnail settle
+//	window), so steady-state gameplay records no copy at all. Every public entry point (ScreenshotImpl, TakeScreenshot,
+//	ScreenshotAsyncEnd) reads that mirror SYNCHRONOUSLY, at call time, through a standalone one-shot command buffer
+//	(HWVK.upload_pool + the upload timeline semaphore, the same API the load-time uploads use): no parking, no frame-count
+//	bookkeeping, no dependence on which point in the frame the caller runs at.
 //
-//	Reading the mirror rather than parking a capture to the current frame's
-//	End() is what keeps a screenshot on the frame the player is looking at.
-//	CMainMenu::OnFrame requests a gamesave thumbnail, re-adds g_pGameLevel to
-//	seqRender for exactly one settle frame, then on the NEXT OnFrame both
-//	calls Screenshot() AND removes the level again - all inside the same call,
-//	before this frame's own render runs. A capture parked to that frame's
-//	End() would therefore catch the level-less menu; R4 has no such hazard
-//	because its synchronous pBaseRT read happens before the removal has had a
-//	frame to take effect. The mirror always holds the LAST PRESENTED frame -
-//	the one still on screen the instant Screenshot() runs - independent of
-//	whatever the caller does to the scene graph in the same breath. While a
-//	screenshot wants the mirror, the GPU cost is one device-local
-//	vkCmdCopyImage per frame, with no host readback and no map; host-visible
-//	staging is allocated only when an actual screenshot is requested.
+//	Reading the mirror rather than parking a capture to the current frame's End() keeps a screenshot on the frame the player is
+//	looking at. CMainMenu::OnFrame requests a gamesave thumbnail, re-adds g_pGameLevel to seqRender for exactly one settle
+//	frame, then on the NEXT OnFrame both calls Screenshot() AND removes the level again - all before this frame's own render
+//	runs. A capture parked to that frame's End() would catch the level-less menu; R4 has no such hazard because its synchronous
+//	pBaseRT read happens before the removal has had a frame to take effect. The mirror always holds the LAST PRESENTED frame -
+//	the one still on screen the instant Screenshot() runs. While a screenshot wants the mirror, the GPU cost is one
+//	device-local vkCmdCopyImage per frame, with no host readback and no map; host-visible staging is allocated only when a
+//	screenshot is actually requested.
 //
-//	A synchronous entry point called while the mirror is NOT current (no
-//	frame was being mirrored - the F12 case, where nothing can know a frame
-//	ahead) queues the request instead: the next End() records the copy,
-//	and once that frame is submitted the queued request runs against it
-//	(r5_screenshot_service_pending). The captured frame is the one being
-//	presented when the key was handled or the next one, never an older one.
-//	The save-game thumbnail does not take that path: its settle window is
-//	visible to the renderer through the main menu's flag, so the mirror is
-//	already current when CMainMenu::OnFrame finally calls Screenshot().
+//	A synchronous entry point called while the mirror is NOT current (no frame was being mirrored - the F12 case, where nothing
+//	can know a frame ahead) queues the request instead: the next End() records the copy, and once that frame is submitted the
+//	queued request runs against it (r5_screenshot_service_pending). The captured frame is the one being presented when the key
+//	was handled or the next one, never an older one. The save-game thumbnail does not take that path: its settle window is
+//	visible to the renderer through the main menu's flag, so the mirror is already current when CMainMenu::OnFrame calls
+//	Screenshot().
 //
-//	THE WRITERS. D3DX11SaveTextureToMemory has no Vulkan counterpart, and
-//	there is no renderer-independent image writer in the engine either.
-//	JPEG goes through CxImage (xrEngine already links it for xrGame's MP
-//	screenshots); PNG has no encoder anywhere in this tree - CxImage ships
-//	with CXIMAGE_SUPPORT_PNG 0 in ximacfg.h (no libpng/zlib vendored), and
-//	R4's own PNG path is D3DX11SaveTextureToMemory's black box, not a
-//	portable encoder either. A PNG request must produce a real PNG rather
-//	than a differently-named file, so r5_write_png below is a dependency-free
-//	encoder: 24-bit RGB, DEFLATE "stored" (uncompressed) blocks per RFC 1951
-//	wrapped in a minimal zlib stream per RFC 1950, framed as PNG chunks per
-//	RFC 2083 with hand-rolled CRC-32/Adler-32. Every byte is spec-legal; any
-//	PNG decoder opens the result. It is larger than a real DEFLATE encoder
-//	would produce - screenshots are a rare, latency-insensitive path, so that
-//	trade beats vendoring a new compression dependency. TGA (xrRender's own
-//	TGAdesc) remains the fallback for the non-jpg/non-png token value.
+//	THE WRITERS. D3DX11SaveTextureToMemory has no Vulkan counterpart, and the engine has no renderer-independent image writer.
+//	JPEG goes through CxImage (xrEngine already links it for xrGame's MP screenshots); PNG has no encoder in this tree (CxImage
+//	ships with CXIMAGE_SUPPORT_PNG 0 in ximacfg.h, no libpng/zlib vendored). A PNG request must produce a real PNG rather than a
+//	differently-named file, so r5_write_png below is a dependency-free encoder: 24-bit RGB, DEFLATE "stored" (uncompressed)
+//	blocks per RFC 1951 in a minimal zlib stream per RFC 1950, framed as PNG chunks per RFC 2083 with hand-rolled
+//	CRC-32/Adler-32. Any PNG decoder opens the result; it is larger than a real DEFLATE encoder's output, a fair trade on a
+//	rare, latency-insensitive path against vendoring a compression dependency. TGA (xrRender's own TGAdesc) remains the fallback
+//	for the non-jpg/non-png token value.
 //////////////////////////////////////////////////////////////////////////
 
 #include "../xrRender/tga.h"
@@ -1383,9 +1359,9 @@ void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* me
 			p.data = square.data();
 			p.maketga(*fs);
 			FS.w_close(fs);
-			//	The only mirrored-screenshot path that used to write its image
-			//	without naming it in the log; DedicatedOnly, as a new record,
-			//	while the records above stay where R4-comparable readers expect.
+			//	Names the written file in the log; DedicatedOnly, as a separate
+			//	record, while the records above stay where R4-comparable readers
+			//	expect.
 			VkLog(ELogCategory::Resource, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
 			    "VK screenshot: %s (%ux%u), source frame %u", buf, h, h, src_frame);
 		}

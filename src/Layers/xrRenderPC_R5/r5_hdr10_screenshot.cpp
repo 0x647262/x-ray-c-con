@@ -1,6 +1,6 @@
 // HDR10 screenshot helpers on R5. Contract in r5_hdr10_screenshot.h.
 //
-// Pure CPU on purpose: the PNG writer is a small copy of the one in r5_stubs.cpp (r5_write_png) widened
+// Pure CPU on purpose: the PNG writer is a small copy of the one in r5_screenshot.cpp (r5_write_png) widened
 // to 16-bit samples, and the PQ -> SDR conversion is R4's HDR10ToSDR math without its D3D11 staging
 // readback, so both run in the offline validator's --selftest.
 //

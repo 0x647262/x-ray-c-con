@@ -11,13 +11,13 @@
 #include "r5_stubs.h"
 #include "r5_vk_demand.h"
 #include "../xrRender/FBasicVisual.h"
-#include "../xrRender/FVisual.h" // Fvisual::m_fast/rm_geom - W5-D4 MDI legal-key probe
-#include "../xrRender/FProgressive.h" // FProgressive::vk_resolve_draw - 5B R5MdiReplay
+#include "../xrRender/FVisual.h" // Fvisual::m_fast/rm_geom (MDI legal-key probe)
+#include "../xrRender/FProgressive.h" // FProgressive::vk_resolve_draw (R5MdiReplay)
 #include "../xrRender/DetailManager.h"
 #include "../xrRender/DetailModel.h"
 #include "r5_rendertarget.h"
 #include "r5_ui3d_atlas.h"
-#include "r5_fluid.h" // r5_fluid_update/r5_fluid_volumes - CRender::Render() below
+#include "r5_fluid.h" // r5_fluid_update/r5_fluid_volumes
 #include "r5_bus_passes.h" // r5_bus_phase - the shader bus pass slots in CRender::Render() below
 #include "r5_hdr10.h" // r5_hdr10_phase_bloom/_lens_flare - CRender::Render() below
 #include "r5_bus_mask.h" // r5_bus_mask_* - the shader bus object masks: tag stamp, draw capture and replay
@@ -51,7 +51,7 @@
 //	r5_report_once: the shared budget table the add_Dynamic diagnostic and
 //	the level-transition re-arm go through.
 #include "../xrRenderVK/vkDraw.h"
-#include "../xrRenderVK/vkState.h" // vkState::z_enable/z_write/z_func - 5B pass legality
+#include "../xrRenderVK/vkState.h" // vkState::z_enable/z_write/z_func (pass legality)
 #include "../xrRenderVK/vkLog.h"
 #include "../xrRender/dxRenderDeviceRender.h"
 #include "../xrRenderVK/vkSH_Texture.h" // r5_texture_prefetch_stage - models_Prefetch below
@@ -65,19 +65,12 @@
 CRender RImplementation;
 R5_ShaderOptions& r5_o = RImplementation.o;
 
-//	ENGINE dims, not the swapchain extent. Every caller of these two is a
-//	screen-pixel-space UI consumer - ui_core::pp_start (the PP-UI scale the main
-//	menu lays out with, plus g_current_font_scale), GameFont's DI2PX/DI2PY,
-//	CHUDCrosshair, CHUDTarget - and all of them have to agree with the number
-//	the UI vertex shader divides by, which is screen_res = Device.dwWidth
-//	(cl_screen_res in Blender_Recorder_StandartBinding.cpp feeding
-//	stub_notransform_t.vs). Under borderless render-scale the swapchain is the
-//	monitor while Device is the vid_mode, so answering from the swapchain made
-//	pp_start lay the menu out in monitor pixels and screen_res then map them to
-//	twice the NDC they should occupy: the 2x-and-cropped menu the boot-path
-//	extent mismatch produced. It is also what R4 answers - its CRenderTarget
-//	dwWidth/dwHeight is the bound RT (u_setrt), which at menu time is
-//	Device.dwWidth, and on DX11 that IS the vid_mode backbuffer DXGI stretches.
+//	ENGINE dims, not the swapchain extent. Every caller of these two is a screen-pixel-space UI consumer (ui_core::pp_start
+//	incl. g_current_font_scale, GameFont's DI2PX/DI2PY, CHUDCrosshair, CHUDTarget) and all must agree with screen_res =
+//	Device.dwWidth, the number the UI vertex shader divides by (cl_screen_res in Blender_Recorder_StandartBinding.cpp feeding
+//	stub_notransform_t.vs). Under borderless render-scale the swapchain is the monitor while Device is the vid_mode, so
+//	answering from the swapchain would lay the menu out in monitor pixels and map it to twice the NDC it should occupy. This is
+//	also what R4 answers: its dwWidth/dwHeight is the bound RT (u_setrt), which at menu time is Device.dwWidth.
 u32 CRenderTargetR5::get_width() { return Device.dwWidth; }
 u32 CRenderTargetR5::get_height() { return Device.dwHeight; }
 
@@ -103,7 +96,7 @@ CLight_R5::~CLight_R5()
 	//	the freed pointer on the first render of the next level (the second-
 	//	save-load crash).
 	set_active(false);
-	//	4B-HWOCC-2: no pending occlusion query may keep naming this light -
+	//	No pending occlusion query may keep naming this light -
 	//	harvest dereferences entry.light, and a later light allocated at this
 	//	address would otherwise inherit the dead light's results.
 	RImplementation.occq_forget_light(this);
@@ -111,20 +104,8 @@ CLight_R5::~CLight_R5()
 		std::remove(RImplementation.v_all_lights.begin(),
 		            RImplementation.v_all_lights.end(), this),
 		RImplementation.v_all_lights.end());
-	//	RETIRED the call that used to sit here:
-	//	Target->spot_smap_track_release_owner (this), which nulled this light's
-	//	slot in the now-deleted m_spot_smap_track pool before this destructor
-	//	finished. Preserved history: that hook existed because
-	//	m_spot_smap_track's owner field was a pointer-identity tag into this
-	//	light with no lifetime tie to it - without the release, a slot this
-	//	light still held would stay keyed to its freed address until LRU-
-	//	evicted, and if xr_new handed that address to a later light before
-	//	eviction, the wait-ranking lookup (r5_rendertarget.cpp) would
-	//	misattribute the dead light's xform and frames_since_render to the
-	//	unrelated new light - a use-after-free-by-identity bug, not a
-	//	dereference of freed memory. Moot now: m_spot_smap_track is gone with
-	//	the ranking pool it tracked, so there is no pointer-identity slot left
-	//	to misattribute.
+	//	No spot shadow-map slot release is needed here: shadow slots are no longer keyed by light pointer, so there is no
+	//	freed-address identity that a later light could inherit.
 }
 
 //	Lazy per-light shadow-caster seed sector. Full contract/rationale on the
@@ -172,25 +153,16 @@ float r_dtex_range = 50.f;
 extern float r_ssaGLOD_start, r_ssaGLOD_end;
 
 //////////////////////////////////////////////////////////////////////////
-//	Constant set-ups ported from r4.cpp. Every one of these constants is
-//	declared by shipped Anomaly shaders; without a binder a shader reading the
-//	name reads whatever the previous draw left in the constant ring — the
-//	visible defect from unset constants ranges from black geometry
-//	(pos_decompression_params) to white water (water_intensity). The maths are
-//	R4's, verbatim: even a plausible-looking rewrite that packs components
-//	differently reconstructs positions that look almost right, the hardest
-//	class of bug to find. Four binders read live game state (sun shafts, water
-//	intensity, hemi/wet surfaces) the same way R4 does, through
-//	g_pGamePersistent->Environment(). The DEV macro in dxRenderDeviceRender.h
-//	maps to r5_resources(), which is R5's own CResourceManager created in
-//	r5_stubs.cpp. cl_LOD (triLOD) drives R4's set_LOD curve from a genuine per-
-//	draw signal: see the class below, CRender::set_LOD, and calcLOD just after
-//	it. Every leaf draw in the main static walk (render_scene_static), the
-//	dynamic walk (add_Dynamic) and the three shadow walks (sun/rain/spot+point)
-//	computes calcLOD(ssa, R) and calls CRender::set_LOD with it immediately
-//	before Visual::Render(LOD) - the same pairing r__dsgraph_render.cpp makes
-//	per item. m_AlphaRef still sets 0.0 (no alpha clipping) because R5 has no
-//	StateManager.
+//	Constant set-ups ported from r4.cpp. Every one of these constants is declared by shipped Anomaly shaders; without a
+//	binder a shader reads whatever the previous draw left in the constant ring (black geometry for pos_decompression_params,
+//	white water for water_intensity). The maths are R4's, verbatim: a plausible-looking rewrite that packs components
+//	differently reconstructs positions that look almost right. Four binders read live game state (sun shafts, water intensity,
+//	hemi/wet surfaces) as R4 does, through g_pGamePersistent->Environment(). The DEV macro in dxRenderDeviceRender.h maps to
+//	r5_resources(), R5's own CResourceManager created in r5_stubs.cpp.
+//	cl_LOD (triLOD) drives R4's set_LOD curve from a per-draw signal (see the class below, CRender::set_LOD and calcLOD): every
+//	leaf draw in the static walk (render_scene_static), the dynamic walk (add_Dynamic) and the three shadow walks computes
+//	calcLOD(ssa, R) and calls CRender::set_LOD immediately before Visual::Render(LOD), as r__dsgraph_render.cpp does per item.
+//	m_AlphaRef still sets 0.0 (no alpha clipping) because R5 has no StateManager.
 
 static class cl_parallax : public R_constant_setup
 {
@@ -201,17 +173,11 @@ static class cl_parallax : public R_constant_setup
 	}
 } binder_parallax;
 
-//	R5's per-draw LOD driver - R4's R_Backend_LOD.cpp (R_LOD) ported without
-//	the separate RCache.LOD wrapper class R5 has no analogue for. R4 splits
-//	registration from the per-draw write so the constant handle only needs
-//	resolving once per shader: `R_LOD::set_LOD(R_constant* C)` (the binder's
-//	setup callback, called from CBackend::set_Constants whenever the bound
-//	shader's constant table changes) just stores the handle; `R_LOD::
-//	set_LOD(float LOD)` (called once per draw item, r__dsgraph_render.cpp)
-//	computes R4's curve and writes through the stored handle. This binder's
-//	setup() plays the first role; CRender::set_LOD below plays the second - every
-//	draw site calls it directly, bypassing the setup-on-table-change cache the
-//	same way R4's split does.
+//	R5's per-draw LOD driver: R4's R_Backend_LOD.cpp (R_LOD) without the separate RCache.LOD wrapper class. R4 splits
+//	registration (`R_LOD::set_LOD(R_constant*)`, the setup callback from CBackend::set_Constants whenever the constant table
+//	changes, which stores the handle) from the per-draw write (`R_LOD::set_LOD(float)`, once per draw item, computing R4's curve
+//	and writing through the handle). This binder's setup() is the first role; CRender::set_LOD below is the second - every draw
+//	site calls it directly, bypassing the setup-on-table-change cache as R4's split does.
 static R_constant* g_r5_lod_constant = nullptr;
 
 static class cl_LOD : public R_constant_setup
@@ -237,10 +203,10 @@ static class cl_LOD : public R_constant_setup
 int r__vk_mt_smap_cull = 1;
 int r__vk_point_face_cull = 1;
 #endif
-//	  r__vk_light_occq  4B-HWOCC-2, async per-light occlusion queries (CRender::
+//	  r__vk_light_occq  async per-light occlusion queries (CRender::
 //	                    occq_*, CRenderTarget::phase_occq). 0 = off: no
 //	                    query issued, no state touched, one branch per frame.
-//	                    1 (default) = GATE (4B-HWOCC-3): issue + harvest + census, and a
+//	                    1 (default) = GATE: issue + harvest + census, and a
 //	                    shadowed spot light / point face whose stored state says
 //	                    not visible skips its shadow render AND its accumulation
 //	                    (CRender::light_occq_visible). Volumetric, HUD and
@@ -257,20 +223,17 @@ int r__vk_light_occq_hysteresis = 4;
 //	                    VK_QUERY_CONTROL_PRECISE_BIT (exact sample counts);
 //	                    clamped to 0 when the device lacks occlusionQueryPrecise.
 //	                    0 = flags 0 (non-precise: ANY non-zero count means visible,
-//	                    never threshold it). Live logs on the RX 6950 XT showed
-//	                    multi-second episodes where every light face flipped to
-//	                    Visible with raw counts of only 1-2 (driver boolean) at
-//	                    +3 ms of point-light shadow cost; real counts (184-677)
-//	                    only appeared with precise on or during level load.
+//	                    never threshold it; a driver may answer with a boolean 1-2
+//	                    while real counts only appear with precise on).
 //	                    Read at every vkCmdBeginQuery, so it toggles live.
 int r__vk_light_occq_precise = 1;
-//	  r__vk_smap_dyn_apply  5A-1 (wave5a §2.3), shadow-caster dynamic draws only;
+//	  r__vk_smap_dyn_apply  shadow-caster dynamic draws only;
 //	                    the scene walk is untouched. 0 = apply_object then
 //	                    apply_lmaterial, as before. 1 (default) = ROS pump only
 //	                    (CROS_impl::update_smooth), apply_lmaterial skipped - the
 //	                    hemi/material outputs it writes are not read by any
 //	                    shadow element shader. Live toggle, no restart.
-//	5B: see the declaration comment in r5.h. Default 1 = grouped static shadow replay
+//	See the declaration comment in r5.h. Default 1 = grouped static shadow replay
 //	(0 = the per-draw replay).
 #ifdef R5_DEV_TOOLS
 int r__vk_smap_dyn_apply = 1;
@@ -334,18 +297,11 @@ static class cl_sun_shafts_intensity : public R_constant_setup
 
 static class cl_alpha_ref : public R_constant_setup
 {
-	//	R4 uploads the active pass's alpha-reference token, normalized by 255,
-	//	through dx10StateManager.cpp: SetAlphaRef/BindAlphaRef both push
-	//	(float)m_uiAlphaRef / 255.0f whenever the applied state's
-	//	D3DRS_ALPHAREF changes or a new constant table binds it. R5's shared
-	//	state decoder already records the same token: tss_def.cpp's
-	//	D3DRS_ALPHAREF case fills vkState::alpha_ref from the blender recorder,
-	//	and set_States seeds CBackend::alpha_ref from it on every applied state
-	//	- so RCache.get_AlphaRef() is already the live, per-pass value R4's
-	//	m_uiAlphaRef would be. This binder previously ignored it and always
-	//	uploaded 0.0f (clip(res - 0) never discards), so shaders clipping
-	//	against m_AlphaRef passed every low-alpha texel R4 would have
-	//	discarded.
+	//	R4 uploads the active pass's alpha-reference token, normalized by 255, through dx10StateManager.cpp (SetAlphaRef/
+	//	BindAlphaRef push (float)m_uiAlphaRef / 255.0f whenever D3DRS_ALPHAREF changes or a new constant table binds it). R5's state
+	//	decoder already records the same token (tss_def.cpp's D3DRS_ALPHAREF case fills vkState::alpha_ref and set_States seeds
+	//	CBackend::alpha_ref from it on every applied state), so RCache.get_AlphaRef() is the live per-pass value. Uploading a
+	//	constant 0.0f instead would make clip(res - 0) never discard, passing every low-alpha texel R4 discards.
 	virtual void setup(R_constant* C)
 	{
 		RCache.set_c(C, float(RCache.get_AlphaRef()) / 255.0f);
@@ -380,40 +336,25 @@ void CRender::create()
 	//	the struct first, so running it twice is harmless.
 	r5_setup_shader_options();
 	Models = xr_new<CModelPool>();
-	//	Right after the model pool, as in r4.cpp's component order. R4 builds
-	//	this in level_Load and tears it down in level_Unload; R5 owns it for
-	//	the renderer's lifetime instead and only moves the level data in and
-	//	out of it, because MT_CALC dereferences RImplementation.Details from a
-	//	worker thread and a pointer that only exists between two loads is one
-	//	more race than the bring-up needs.
+	//	Right after the model pool, as in r4.cpp's component order. R4 builds this in level_Load and tears it down in
+	//	level_Unload; R5 owns it for the renderer's lifetime and only moves level data in and out, because MT_CALC dereferences
+	//	RImplementation.Details from a worker thread and a pointer that exists only between two loads is one more race.
 	//
-	//	Reuse across levels is safe because Load() re-runs cache_Initialize(),
-	//	which cache_Task's every slot: that recycles each slot's SlotItems back
-	//	into the pool, re-reads its object ids from the new level's slot grid
-	//	and marks it pending. The one piece of per-slot state Load does not
-	//	touch is Slot::frame, and a slot only skips the refill while dwFrame is
-	//	still below it - at most 30 frames, against the thousands the loading
-	//	screen draws between two levels.
+	//	Reuse across levels is safe because Load() re-runs cache_Initialize(), which cache_Task's every slot: it recycles each
+	//	slot's SlotItems into the pool, re-reads its object ids from the new level's slot grid and marks it pending. The one
+	//	per-slot state Load does not touch is Slot::frame, and a slot only skips the refill while dwFrame is still below it - at
+	//	most 30 frames, against the thousands the loading screen draws between two levels.
 	Details = xr_new<CDetailManager>();
-	//	Wallmark engine (bullet holes, blood, decals). Created here, not in
-	//	the CRender constructor: RImplementation is a static global whose
-	//	constructor runs before the device exists, and CWallmarksEngine's own
-	//	constructor captures RCache's dynamic VB - which is null until the
-	//	device layer creates it, so a ctor-time engine would hold a null
-	//	geometry forever and every wallmark draw would bind nothing.
+	//	Wallmark engine (bullet holes, blood, decals). Created here, not in the CRender constructor: RImplementation is a
+	//	static global whose constructor runs before the device exists, and CWallmarksEngine's constructor captures RCache's dynamic
+	//	VB, which is null until the device layer creates it - a ctor-time engine would hold null geometry forever and every
+	//	wallmark draw would bind nothing.
 	//
-	//	This create()/destroy() pair is now ONLY the process-start bootstrap and
-	//	the final-teardown backstop, not the whole lifetime story an earlier
-	//	version of this comment claimed. R4 creates/deletes Wallmarks once PER
-	//	LEVEL, and R5's level_Load/ level_Unload (r5_loader.cpp) now do the same
-	//	to m_wallmarks_engine - see either call site's own comment for why (stale
-	//	cross-level decals referencing freed geometry). This instance exists only
-	//	to give the unguarded accessor methods (add_StaticWallmark,
-	//	clear_static_wallmarks, update_Wallmarks et al. - r5.h) something valid to
-	//	dereference before the first level_Load ever runs and after the last
-	//	level_Unload has torn its own instance down, exactly as R4's identically-
-	//	unguarded accessors depend on Wallmarks being non-null only while a level
-	//	is loaded.
+	//	This create()/destroy() pair is only the process-start bootstrap and final-teardown backstop. R4 creates/deletes Wallmarks
+	//	once PER LEVEL, and R5's level_Load/level_Unload (r5_loader.cpp) do the same to m_wallmarks_engine (stale cross-level decals
+	//	would reference freed geometry). This instance gives the unguarded accessors (add_StaticWallmark, clear_static_wallmarks,
+	//	update_Wallmarks et al. - r5.h) something valid to dereference before the first level_Load and after the last
+	//	level_Unload, as R4's identically unguarded accessors depend on Wallmarks being non-null only while a level is loaded.
 	m_wallmarks_engine = xr_new<CWallmarksEngine>();
 	PSLibrary.OnCreate();
 	Target = xr_new<CRenderTarget>();
@@ -425,7 +366,7 @@ void CRender::create()
 
 	//	Shader-constant registrations, matching r4.cpp. The resource manager
 	//	(r5_resources()) was created along with the device render in
-	//	r5_stubs.cpp, before ::Render->create(), so it is alive at this point.
+	//	r5_device_render.cpp, before ::Render->create(), so it is alive at this point.
 	//	Without these binders every shader that names one of these constants
 	//	reads whatever the previous draw left in the constant ring.
 	CResourceManager* RM = r5_resources();
@@ -483,8 +424,7 @@ void CRender::remove_SkeletonWallmarksFromObject(IKinematics* obj)
 	m_wallmarks_engine->RemoveSkeletonWallmarksFromObject(static_cast<CKinematics*>(obj));
 }
 
-//	R4's reset pair (r4.cpp CRender::reset_begin/reset_end) minus the HWOCC R5
-//	does not have. The Details reload is R4's AVO block verbatim: the condition
+//	R4's reset pair (r4.cpp CRender::reset_begin/reset_end). The Details reload is R4's AVO block verbatim: the condition
 //	compares the live detail cvars against the snapshot the CDetailManager
 //	constructor took (DetailManager.cpp syncs dm_size and the ps_current_* pair
 //	there), so it only fires when the user changed a detail option before this
@@ -510,7 +450,7 @@ void CRender::reset_begin()
 	//	previous-frame history clears this flag - see m_history_valid's
 	//	declaration (r5.h) for the full contract.
 	m_history_valid = false;
-	//	4B-HWOCC-2: pending queries belong to the frame loop this reset is about
+	//	Pending queries belong to the frame loop this reset is about
 	//	to rebuild; none may be applied against the new one.
 	occq_clear_pending();
 	//	The swapchain-reset bracket purges the pipeline cache; the per-model warm memo
@@ -591,16 +531,10 @@ void CRender::OnFrame()
 	//	computes.
 	g_pGamePersistent->ssfx_rain = o.ssfx_rain;
 
-	//	Wall-clock-throttled visual and buffer accounting. Printed every ~1 s
-	//	so live values appear rather than a one-shot main-menu snapshot. The
-	//	first four fields are the paired set - same names, same order as R4's
-	//	line (r4.cpp) behind -dxdebug, so one grep compares both renderers.
-	//	The static-buffer census after them is explicitly labelled "vk static
-	//	buffers" because it has NO R4 counterpart: D3D11 visual buffers are
-	//	refcounted per visual and never pooled, so there is nothing on that
-	//	side to compare against. R4's line used to carry the same slot filled
-	//	with the literal "n/a", which reads as a measurement rather than an
-	//	absent subsystem.
+	//	Wall-clock-throttled visual and buffer accounting, printed every ~1 s so live values appear rather than a one-shot
+	//	main-menu snapshot. The first four fields are the paired set - same names and order as R4's line (r4.cpp) behind -dxdebug,
+	//	so one grep compares both renderers. The static-buffer census after them is labelled "vk static buffers" because it has NO
+	//	R4 counterpart: D3D11 visual buffers are refcounted per visual and never pooled.
 	{
 		static CTimer throttle;
 		if (RenderDebug::Enabled() && throttle.GetElapsed_sec() > 1.0f)
@@ -671,7 +605,7 @@ IRenderVisual* CRender::model_CreateChild(LPCSTR name, IReader* data) { return M
 IRenderVisual* CRender::model_Duplicate(IRenderVisual* V) { return Models->Instance_Duplicate((dxRender_Visual*)V); }
 void CRender::model_Logging(BOOL bEnable) { Models->Logging(bEnable); }
 //	IGame_Persistent::Prefetch starts here and ends with ResourcesDeferredUpload
-//	(r5_stubs.cpp), which closes the stage this opens - see vkSH_Texture.h.
+//	(r5_device_render.cpp), which closes the stage this opens - see vkSH_Texture.h.
 void CRender::models_Prefetch()
 {
 	r5_texture_prefetch_stage(true);
@@ -987,22 +921,15 @@ HRESULT CRender::shader_compile(LPCSTR name, DWORD const* pSrcData, UINT SrcData
 	for (const auto& opt : m_ShaderOptions)
 		defines.emplace_back(opt);
 
-	//	Cache-path counters (self-diagnosing by construction): every call
-	//	that reaches the Load() of the cold path below falls into exactly one of
-	//	`hit`/`load_error`/`miss` - Load() either returns a blob (split into
-	//	`hit`, which built successfully, and `load_error`, which did not) or
-	//	returns nothing (`miss`). A warm-path hit (manifest answered, no Prepare)
-	//	counts as `hit` too; a warm-path attempt that does not yield a module
-	//	counts nothing and falls through, so the cold path counts it once.
-	//	`fallback` is the one NESTED counter: a subset of `load_error`
-	//	alone, counting how many of those recompiles then SUCCEEDED -
-	//	fallback must never exceed load_error, and a gap between them
-	//	means the recompile ALSO failed. Atomics: since 3B-4c the callers
-	//	(CResourceManager::_CreateVS/_CreatePS/CreateShader<T>) no longer hold
-	//	creationGuard across this call, so shader_compile can be entered from
-	//	several threads at once and the counters and their throttle stamp are
-	//	shared. Relaxed ordering: they are diagnostics, nothing is published
-	//	through them.
+	//	Cache-path counters (self-diagnosing by construction): every call that reaches the Load() of the cold path below falls
+	//	into exactly one of `hit`/`load_error`/`miss` - Load() either returns a blob (`hit` if it built successfully, `load_error`
+	//	if not) or nothing (`miss`). A warm-path hit (manifest answered, no Prepare) counts as `hit` too; a warm-path attempt that
+	//	yields no module counts nothing and falls through to the cold path. `fallback` is the one NESTED counter: a subset of
+	//	`load_error` counting recompiles that then SUCCEEDED, so fallback must never exceed load_error (a gap means the recompile
+	//	also failed).
+	//	Atomics: the callers (CResourceManager::_CreateVS/_CreatePS/CreateShader<T>) no longer hold creationGuard across this call,
+	//	so shader_compile can be entered from several threads and the counters and their throttle stamp are shared. Relaxed
+	//	ordering: diagnostics only, nothing is published through them.
 	static std::atomic<u32> s_cache_hit{0}, s_cache_miss{0}, s_cache_load_error{0}, s_cache_fallback{0};
 	static std::atomic<u32> s_cache_stats_next{0};
 	const auto log_cache_stats = [&]()
@@ -1198,23 +1125,11 @@ ShaderElement* CRender::rimp_select_sh_dynamic(dxRender_Visual* pVisual, float c
 	return pVisual->shader->E[id]._get();
 }
 
-//	The feature is unconditional at head. Every SPOT light with is_shadowing()
-//	true renders every frame it asks for one, gated at runtime only by
-//	m_spot_smap_ok (r5_rendertarget.cpp) - deleted the R5_SPOT_SMAP_MAX_LIGHTS
-//	cap this comment used to cite (see r5.h's retirement note on that define).
-//	An earlier pass planned a per-light kill switch here, default OFF pending a
-//	build/launch confirmation that never happened - that switch was never
-//	registered (no CMD4, no extern, no definition anywhere in the tree) and
-//	does not exist today. The shadow pass has since run for real, gained
-//	-dxdebug probes (r5_spot_map_stats, r5_spot_shadow_probe) and a frame
-//	census (`* VK lights:`), and had two shipped bugs fixed at the RT-reopen
-//	site in r5_rendertarget.cpp (the wiped accumulator, the dead vertex
-//	shader). Kept from that plan, verbatim, because it records a real shipped
-//	bug and still applies to this file: Declared, not defined: the definition
-//	and its CMD4 registration live in xrRender/xrRender_console.cpp beside the
-//	other r5-only knobs. Defining it here instead is what broke the DX11 link -
-//	that shared console file is compiled into every renderer, and r5.cpp is
-//	not.
+//	Every SPOT light with is_shadowing() true renders its own shadow map every frame it asks for one, gated at runtime only by
+//	m_spot_smap_ok (r5_rendertarget_accum.cpp); there is no per-light cap or kill switch.
+//	Console knobs whose CMD4 registration lives in the shared xrRender/xrRender_console.cpp are declared, never defined, in this
+//	renderer's files: that console file is compiled into every renderer and r5.cpp is not, so defining one here breaks the DX11
+//	link.
 
 //	Phase census storage (r5.h:eR5Phase). Accumulates ticks across a report
 //	window and is zeroed by the report at the tail of CRender::Render.
@@ -1410,15 +1325,10 @@ void CRender::Calculate()
 	//	the substitution band scales with resolution exactly as it does there.
 	r_ssaLOD_A = _sqr(ps_r2_ssaLOD_A / 3) / g_fSCREEN;
 	r_ssaLOD_B = _sqr(ps_r2_ssaLOD_B / 3) / g_fSCREEN;
-	//	The HQ/LQ element-switch distance and the parallax depth-texel scale.
-	//	R4's formula verbatim; before this line R5 fixed the value at 50 m,
-	//	which at 1080p is roughly a seventh of where R4 switches. Progressive-
-	//	mesh LOD band: R4's own formula (R_calculate.cpp), verbatim. Feeds
-	//	calcLOD (this file, mirrors r__dsgraph_render.cpp), which every leaf
-	//	draw in the main static walk, the dynamic walk and the three shadow
-	//	walks now calls before Visual::Render - see CRender::set_LOD's own
-	//	comment block. r_ssaDONTSORT and r_ssaHZBvsTEX still feed a sorted-list
-	//	path and an HZB path R5 does not link, so those two remain uncomputed.
+	//	The HQ/LQ element-switch distance and the parallax depth-texel scale: R4's formula verbatim (R_calculate.cpp).
+	//	Progressive-mesh LOD band likewise; it feeds calcLOD (this file, mirrors r__dsgraph_render.cpp), which every leaf draw in
+	//	the main static walk, the dynamic walk and the three shadow walks calls before Visual::Render (see CRender::set_LOD).
+	//	r_ssaDONTSORT and r_ssaHZBvsTEX feed a sorted-list path and an HZB path R5 does not link, so they remain uncomputed.
 	r_ssaGLOD_start = _sqr(ps_r__GLOD_ssa_start / 3) / g_fSCREEN;
 	r_ssaGLOD_end = _sqr(ps_r__GLOD_ssa_end / 3) / g_fSCREEN;
 	r_dtex_range = ps_r2_df_parallax_range * g_fSCREEN / (1024.f * 768.f);
@@ -1527,7 +1437,7 @@ bool CRender::IsSun()
 {
 	if (o.sunstatic)
 		return false;
-	//	(SCENE-05): m_has_sun_record mirrors R4's load-time invariant
+	//	m_has_sun_record mirrors R4's load-time invariant
 	//	(Light_DB.cpp, R_ASSERT2(sun_original && sun_adapted, "Where is sun?"))
 	//	- every level CLight_DB::Load successfully loads carries a directional
 	//	record, and R4 has nothing to render a sun from otherwise. This only
@@ -1546,26 +1456,16 @@ bool CRender::IsSun()
 }
 
 //	---------------------------------------------------------------------------
-//	(SCENE-05): live consumption gate v_static (r5.h), R5's mirror of
-//	CLight_DB::add_light's static arm: if (L->flags.bStatic &&
-//	!ps_r2_ls_flags.test(R2FLAG_R1LIGHTS)) return; if
-//	(Device.vCameraPosition.distance_to_sqr(...) > _sqr(fog_distance)) return;
-//	L->export_(); R4 re-runs that gate every frame, per light, from the dsgraph
-//	render walk (r__dsgraph_render.cpp's Lights.add_light(L)) - so both the
-//	flag and the fog-distance test are live, not latched once. R5 has no per-
-//	frame per-light traversal to hang the same call on, so this function is it,
-//	called once per frame from CRender::Render() ahead of
-//	Target->phase_accumulate(), the one thing that reads v_all_lights for this
-//	purpose. v_static itself is never mutated or walked directly by the
-//	accumulation loop - RImplementation.v_all_lights only ever holds CLight_R5
-//	instances, so v_static_feed is the adapter: one CLight_R5 wrapper per live
-//	v_static record, created the first frame the flag goes on and destroyed the
-//	first frame it goes off (not merely deactivated), so that with the flag at
-//	its default OFF, v_all_lights carries exactly what it would without this
-//	feature - zero static fixtures, active or not, and every counter
-//	phase_accumulate derives from it (held/inactive/reached the loop) reads
-//	bit-for-bit as it did before this feature existed. ------------------------
-//	-----------------------------------------------------
+//	Live consumption gate for v_static (r5.h), R5's mirror of CLight_DB::add_light's static arm: if (L->flags.bStatic &&
+//	!ps_r2_ls_flags.test(R2FLAG_R1LIGHTS)) return; if (Device.vCameraPosition.distance_to_sqr(...) > _sqr(fog_distance))
+//	return; L->export_(). R4 re-runs that gate every frame per light from the dsgraph walk (r__dsgraph_render.cpp's
+//	Lights.add_light(L)), so both the flag and the fog-distance test are live. R5 has no per-frame per-light traversal to hang
+//	the call on, so this function is it, called once per frame from CRender::Render() ahead of Target->phase_accumulate(), the
+//	one reader of v_all_lights for this purpose.
+//	v_all_lights only ever holds CLight_R5 instances, so v_static_feed is the adapter: one CLight_R5 wrapper per live v_static
+//	record, created the first frame the flag goes on and destroyed (not merely deactivated) the first frame it goes off, so
+//	with the flag at its default OFF, v_all_lights and every counter phase_accumulate derives from it read exactly as without
+//	the feature.
 //
 void CRender::UpdateStaticLightFeed()
 {

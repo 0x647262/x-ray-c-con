@@ -79,26 +79,20 @@
 // ---------------------------------------------------------------------------
 // Pipeline pre-warm.
 //
-// A VkPipeline bakes shaders, blend/raster state, the vertex input layout and
-// the attachment formats into one immutable object, and R5 creates it lazily -
-// CBackend::PrepareDrawVK misses the cache, calls
-// VK_PipelineManager::GetGraphics, and vkCreateGraphicsPipelines runs on the
-// render thread inside the frame. Every material first seen mid-traversal is a
-// multi-millisecond stall there, which is what terrain and detail slots
-// streaming in do. The disk VkPipelineCache removes the driver's compile cost
-// but not the create call, and not the first run's compile at all.
+// A VkPipeline bakes shaders, blend/raster state, the vertex input layout and the attachment formats into one immutable
+// object, and R5 creates it lazily: CBackend::PrepareDrawVK misses the cache, calls VK_PipelineManager::GetGraphics, and
+// vkCreateGraphicsPipelines runs on the render thread inside the frame - a multi-millisecond stall for every material first
+// seen mid-traversal (terrain and detail slots streaming in). The disk VkPipelineCache removes the driver's compile cost but
+// not the create call, and not the first run's compile.
 //
-// KEYS COME FROM Visuals[], NOT FROM THE SHADER TABLE. VK_PipelineKey carries
-// the vertex declaration - set per draw from SGeometry - and the attachment
-// formats, which come from whichever render scope is open. A key built without
-// those matches no real draw and warms nothing. The level's visuals carry a
-// real SDeclaration through their rm_geom, and the phase targets carry the
-// real formats, so the keys built below are the same bytes PrepareDrawVK will
-// build.
+// KEYS COME FROM Visuals[], NOT FROM THE SHADER TABLE. VK_PipelineKey carries the vertex declaration (set per draw from
+// SGeometry) and the attachment formats (from whichever render scope is open); a key built without those matches no real draw
+// and warms nothing. The level's visuals carry a real SDeclaration through rm_geom and the phase targets carry the real
+// formats, so the keys built below are the same bytes PrepareDrawVK will build.
 //
 // PASSES, in priority order, all inside the one r__vk_prewarm_ms budget:
 //   1. Visuals[] against the G-buffer scope and the shadow scope (the base
-//      pass, kept exactly as it was);
+//      pass);
 //   2. Visuals[] elements pass 1 had to skip because render_scene_static routes
 //      them elsewhere - forward/strict-B2F (and water when ssfx_water is off),
 //      the ssfx water override, wallmarks, the E[4] emissive element - plus the
@@ -118,20 +112,15 @@
 //     build in-frame on first appearance;
 //   - elements carrying a 3DSS scope-lens routing (iScopeLense), which draw
 //     into the scope's own targets.
-// Threading: every pass WALKS on the thread that calls PrewarmPipelines (the
-// level-load thread, straight after Details->Load()): that is where shaders,
-// passes, declarations and render-target formats are resolved, and all of it
-// is main-thread engine state. Details, the model pool and the particle
-// library are read, never written, and the pool is walked under its shared
-// lock. The walk does not build: each distinct key is appended, in priority
-// order, to an R5WarmQueue (key and VK_PipelineBuildInfo by value - the info's
-// pointers name SPass/SVS/SDeclaration/R_constant_table objects owned by the
-// level's shaders, the resource manager and the model/particle pools, all of
-// which outlive this call). The queue is then drained by up to
-// min(8, logical CPUs) threads, the calling thread included, each doing
-// nothing but PipelineManagerVK.GetGraphics (r5_warm_run) - which is built for
-// concurrent callers: the driver compile runs outside its lock. PrewarmPipelines
-// returns only after every worker has finished.
+// Threading: every pass WALKS on the thread that calls PrewarmPipelines (the level-load thread, straight after
+// Details->Load()), because shaders, passes, declarations and render-target formats are resolved from main-thread engine
+// state. Details, the model pool and the particle library are read, never written, and the pool is walked under its shared
+// lock. The walk does not build: each distinct key is appended, in priority order, to an R5WarmQueue (key and
+// VK_PipelineBuildInfo by value - the info's pointers name SPass/SVS/SDeclaration/R_constant_table objects owned by the
+// level's shaders, the resource manager and the model/particle pools, all of which outlive this call). The queue is then
+// drained by up to min(8, logical CPUs) threads, the caller included, each doing only PipelineManagerVK.GetGraphics
+// (r5_warm_run), which is built for concurrent callers: the driver compile runs outside its lock. PrewarmPipelines returns
+// only after every worker has finished.
 // ---------------------------------------------------------------------------
 
 //	Keys already handed to (or seen by) the pre-warm walk, so no pass enqueues
@@ -172,29 +161,20 @@ struct R5WarmQueue
 	xr_vector<R5WarmItem> repeats;
 };
 
-//	One key exactly as PrepareDrawVK builds it, from data available at load. The
-//	pass supplies the shader modules, the state object and the constant table;
-//	the visual supplies the declaration; the caller supplies the phase's formats.
-//	The remaining key fields are CBackend overrides that CBackend::set_States
-//	seeds from the state object and does not otherwise touch on this path, plus
-//	the topology class, which is TRIANGLE for every level visual - Fvisual::Render
-//	and FTreeVisual::Render both issue D3DPT_TRIANGLELIST.
+//	One key exactly as PrepareDrawVK builds it, from data available at load. The pass supplies the shader modules, the state
+//	object and the constant table; the visual the declaration; the caller the phase's formats. The remaining key fields are
+//	CBackend overrides that set_States seeds from the state object and does not otherwise touch on this path, plus the topology
+//	class, TRIANGLE for every level visual (Fvisual::Render and FTreeVisual::Render both issue D3DPT_TRIANGLELIST).
 //
-//	Returns true when it queued a GetGraphics call (into q.items, or q.repeats for
-//	a pass-1 repeat). `skip_dup` false still records the key, so pass 1 - which
-//	never skips - seeds the set the later passes dedupe against without its own
-//	behaviour changing.
+//	Returns true when it queued a GetGraphics call (into q.items, or q.repeats for a pass-1 repeat). `skip_dup` false still
+//	records the key, so pass 1 - which never skips - seeds the set the later passes dedupe against.
 //
-//	`decl_skipped` non-null turns on the declaration guard: a key whose
-//	declaration contradicts the VS (VK_VertexLayout::DeclContradictsVS: wrong base type or
-//	unmapped type on an input the VS reads) is recorded in `seen`, counted there
-//	and NOT queued, so Build never logs its rejection for a pre-warm that no
-//	correct draw matches. A key that merely leaves a VS input unfed is queued as
-//	before: that pairing still builds and draws. Pass 1 leaves
-//	it null: its declarations are the visual's own and stay exactly as they were.
+//	`decl_skipped` non-null turns on the declaration guard: a key whose declaration contradicts the VS
+//	(VK_VertexLayout::DeclContradictsVS: wrong base type or unmapped type on an input the VS reads) is recorded in `seen`,
+//	counted there and NOT queued, so Build never logs its rejection for a pre-warm no correct draw matches. A key that merely
+//	leaves a VS input unfed is queued: that pairing still builds and draws. Pass 1 leaves it null.
 //
-//	Main thread only: P, decl and the formats are engine state. Nothing here
-//	calls the pipeline manager.
+//	Main thread only: P, decl and the formats are engine state. Nothing here calls the pipeline manager.
 static bool r5_warm_pass(SPass& P, const SDeclaration* decl,
                          u32 color_count, const VkFormat* color, VkFormat depth,
                          R5WarmSeen& seen, bool skip_dup, R5WarmQueue& q, u32 category,
@@ -567,7 +547,7 @@ static void r5_model_warm_arm(bool on)
 }
 
 //	Forgets every key the per-model warm has marked. Called where the pipeline
-//	cache is purged or the device is destroyed (r5.cpp reset_begin, r5_stubs.cpp
+//	cache is purged or the device is destroyed (r5.cpp reset_begin, r5_device_render.cpp
 //	OnDeviceDestroy).
 void r5_model_warm_reset_seen()
 {
@@ -577,8 +557,8 @@ void r5_model_warm_reset_seen()
 //	Builds, on the prewarm worker path, the pipelines a model created after the
 //	level load will draw with (a weapon's HUD model is first created at its first
 //	equip; its deffer_model_hud_* x deffer_base_hud_* pipelines otherwise compile
-//	inside the frame that first draws it - 10-62 ms on the main thread in the
-//	recorded runs). Same routing, input checks and counters as pass 4a: a
+//	inside the frame that first draws it, a main-thread stall of tens of ms). Same
+//	routing, input checks and counters as pass 4a: a
 //	declaration that contradicts the VS is skipped and counted, never built.
 //	Main thread only (reads engine state like the walk does); the main thread
 //	waits for the drain, which on a warm VkPipelineCache is a cache-hit build per
@@ -961,19 +941,12 @@ void CRender::PrewarmPipelines()
 				PipelineManagerVK.GetGraphics(it.key, it.info);
 	}
 
-	//	MainAndDedicated, NOT gated on RenderDebug::Enabled(): this walk runs once per level
-	//	load, already bounded by the budget above, so it is cheap enough to
-	//	stay visible in *-xray-*.log on a plain run instead of requiring
-	//	-dxdebug to see what a load actually covered - matching vkSH_Texture's
-	//	"VK vram skip:" and vkResidency's per-lane records, both promoted for
-	//	the same reason. "attempted combinations", not "keys": every accepted
-	//	pass adds one, so the same VK_PipelineKey can be counted here more
-	//	than once - misses/built/failed below are the actual GetGraphics
-	//	outcomes for those attempts, from the manager's own counters
-	//	(vkPipeline.h). No cumulative build-time counter is added here: no
-	//	clock exists on GetGraphics's build path today, and this walk's own
-	//	elapsed time already prices the whole warm (attempts, misses, builds
-	//	and failures together).
+	//	MainAndDedicated, NOT gated on RenderDebug::Enabled(): this walk runs once per level load, already bounded by the budget
+	//	above, so it is cheap enough to stay visible on a plain run instead of requiring -dxdebug (as vkSH_Texture's "VK vram
+	//	skip:" and vkResidency's per-lane records do). "attempted combinations", not "keys": every accepted pass adds one, so the
+	//	same VK_PipelineKey can be counted more than once; misses/built/failed below are the actual GetGraphics outcomes for those
+	//	attempts, from the manager's own counters (vkPipeline.h). No cumulative build-time counter is added: GetGraphics's build
+	//	path has no clock, and this walk's elapsed time already prices the whole warm.
 	VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::MainAndDedicated,
 	    "VK prewarm: %u visuals, %u attempted combinations, %u unique misses, %u built, %u failed in %.0f ms%s",
 	    visited, attempted, PipelineManagerVK.misses - misses_before,
@@ -1089,16 +1062,11 @@ void CRender::level_Load(IReader* fs)
 		chunk->close();
 	}
 
-	//	Per-level wallmarks engine rebuild, matching R4's own per-level
-	//	Components block - `Wallmarks = xr_new<CWallmarksEngine>();` runs right
-	//	here, unconditionally, ahead of the !g_dedicated_server branch below.
-	//	The engine must not outlive the level whose geometry its pools point
-	//	at: R4 discards and rebuilds it every level, dropping whatever
-	//	wallmarks the outgoing level accumulated, and without that, bullet
-	//	holes/blood/decals from an earlier level can still sit in
-	//	m_wallmarks_engine's pools referencing geometry this level's
-	//	Visuals[]/nVB/xVB no longer holds. Literal delete/recreate, matching
-	//	R4's shape rather than a clear()-style call this engine may not expose.
+	//	Per-level wallmarks engine rebuild, as R4's per-level Components block (`Wallmarks = xr_new<CWallmarksEngine>();` runs
+	//	here, unconditionally, ahead of the !g_dedicated_server branch below). The engine must not outlive the level whose geometry
+	//	its pools point at: without the rebuild, bullet holes/blood/decals from an earlier level would sit in m_wallmarks_engine's
+	//	pools referencing geometry this level's Visuals[]/nVB/xVB no longer holds. Literal delete/recreate, matching R4's shape
+	//	rather than a clear()-style call this engine may not expose.
 	xr_delete(m_wallmarks_engine);
 	m_wallmarks_engine = xr_new<CWallmarksEngine>();
 
@@ -1299,14 +1267,14 @@ void CRender::level_Unload()
 	r5_texture_tasks_stop_and_wait();
 	r5_vk_residency_stop_and_wait(); // same bracket, own task pool
 
-	//	3A-4 cull workers (sun cascades, local-light prefetch) read Visuals[],
+	//	Cull workers (sun cascades, local-light prefetch) read Visuals[],
 	//	the walk tables and the sector list. Join both groups before any of
 	//	that is torn down or cleared below; both are idempotent no-ops when
 	//	nothing is pending.
 	sun_cull_join();
 	smap_static_join();
 
-	//	4B-HWOCC-2: pending occlusion-query entries name lights this level owns;
+	//	Pending occlusion-query entries name lights this level owns;
 	//	drop them before the lights are released (the destructor sweep would also
 	//	catch each one, this makes the unload explicit).
 	occq_clear_pending();
@@ -1461,7 +1429,7 @@ void CRender::level_Unload()
 	xr_delete(m_wallmarks_engine);
 
 	Shaders.clear_and_free();
-	//	3fe34d561, as R1-R4: FBasicVisual PinShader()s shaders the level's
+	//	As R1-R4: FBasicVisual PinShader()s shaders the level's
 	//	visuals share; drop those references with the level or they live on.
 	DEV->ReleasePinnedShaders();
 

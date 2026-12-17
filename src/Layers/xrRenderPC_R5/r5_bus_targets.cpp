@@ -7,7 +7,7 @@
 //    dirty, i.e. a write to level 0 since the last generation (the registry tracks that);
 //  - the CRT's own texture is the `$user$bus_<id>` alias, so nothing else points a shader at it.
 // The `rgba8` target uses D3DFMT_A8B8G8R8 (R8G8B8A8): R5 maps D3DFMT_A8R8G8B8 to B8G8R8A8,
-// and RGBA is the layout a later storage-image (B4) bind can rely on.
+// and RGBA is the layout a later storage-image bind can rely on.
 
 #include "stdafx.h"
 #include "r5_bus_targets.h"

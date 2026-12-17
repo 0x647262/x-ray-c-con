@@ -10,8 +10,8 @@
 #include "r5_stubs.h"
 #include "r5_vk_demand.h"
 #include "../xrRender/FBasicVisual.h"
-#include "../xrRender/FVisual.h" // Fvisual::m_fast/rm_geom - W5-D4 MDI legal-key probe
-#include "../xrRender/FProgressive.h" // FProgressive::vk_resolve_draw - 5B R5MdiReplay
+#include "../xrRender/FVisual.h" // Fvisual::m_fast/rm_geom (MDI legal-key probe)
+#include "../xrRender/FProgressive.h" // FProgressive::vk_resolve_draw (R5MdiReplay)
 #include "../xrRender/DetailManager.h"
 #include "../xrRender/DetailModel.h"
 #include "r5_rendertarget.h"
@@ -50,7 +50,7 @@
 //	r5_report_once: the shared budget table the add_Dynamic diagnostic and
 //	the level-transition re-arm go through.
 #include "../xrRenderVK/vkDraw.h"
-#include "../xrRenderVK/vkState.h" // vkState::z_enable/z_write/z_func - 5B pass legality
+#include "../xrRenderVK/vkState.h" // vkState::z_enable/z_write/z_func (pass legality)
 #include "../xrRenderVK/vkLog.h"
 #include "../xrRender/dxRenderDeviceRender.h"
 #include "../xrRenderVK/vkSH_Texture.h" // r5_texture_prefetch_stage - models_Prefetch below
@@ -62,7 +62,7 @@
 #include "r5_internal.h"
 
 
-//	W5-D1 (-dxdebug only, read-only): sun-cascade breakdown, projected-texel
+//	Sun-cascade probe (-dxdebug only, read-only): per-cascade breakdown, projected-texel
 //	histogram, opaque/aref split + shadow prep churn of the static replay, and
 //	the C2 refit-stability metrics. Everything here is plain window counters
 //	accumulated behind RenderDebug::Enabled() and drained by r5_sun_probe_flush from the
@@ -191,7 +191,7 @@ static void r5_sun_probe_c2_stab(bool reset_chain, float center_delta, float tex
 	P.prev_dir_valid = true;
 }
 
-//	Prints the three W5-D1 lines when the window held at least one sun frame,
+//	Prints the three sun-cascade lines when the window held at least one sun frame,
 //	then zeroes the window. `k` is the census block's ticks -> ms/frame factor
 //	(1000 / (qpc_freq * frames)), so every ms figure is per census frame like
 //	its 'VK smap split: sun' neighbours; counts are per census frame too.
@@ -245,7 +245,7 @@ void r5_sun_probe_flush(double k, u32 census_frames)
 	s_sun_probe.aref_cache.clear();
 }
 
-//	5B: grouped (shadow static) replay. The sun-cascade static replay and the
+//	Grouped (shadow static) replay. The sun-cascade static replay and the
 //	frozen local-light replay run the same draws as before, but with
 //	r__vk_shadow_mdi != 0 an MT_NORMAL/MT_PROGRESSIVE draw whose pass is
 //	depth-only and order-independent is not issued: R5MdiReplay::queue sets the
@@ -506,7 +506,7 @@ static void r5_static_cache_resort(xr_vector<CachedStaticCasterDraw>& cache, boo
 	std::copy(permuted.begin(), permuted.end(), cache.begin());
 }
 
-//	5B: 'VK mdi:' once per window that queued a draw, then reset; the vk
+//	'VK mdi:' once per window that queued a draw, then reset; the vk
 //	layer's half comes from vk_mdi_window_take (which also zeroes it, so it is
 //	taken every window). Figures are per census frame except the ring peak.
 void r5_mdi_stats_flush(u32 census_frames)
@@ -531,37 +531,22 @@ void r5_mdi_stats_flush(u32 census_frames)
 	S = R5MdiStats{};
 }
 
-//	One cascade's world->shadow-clip transform, ported from R4's ACTUAL anchor
-//	chain - R_sun.cpp (render_sun_cascade's Prepass block) + R_sun_support.h
-//	(FixedConvexVolume::compute_caster_model_fixed) - not an independent R5
-//	heuristic. The previous version anchored the box at `camPos +
-//	0.6*radius*camDir`: forward-projected along the CAMERA'S FACING, so a pure
-//	yaw with the camera standing still swept that anchor through an arc of
-//	radius 0.6*radius (up to 48 m for cascade 2) every frame - the cascade-re-
-//	fit-crawl CascadeFitCheck's cold-log read confirmed (0.62/1.26/5.05 m per-
-//	cascade centre deltas under rotation). R4 never does this: its anchor is
-//	the adapted sun light's OWN position (GetSunPosition() below - camera-
-//	origin, pulled back along the FIXED light direction, never the volatile
-//	view direction), refined by a geometric alignment shift and a final 4-pixel
-//	viewport snap - both functions of the light direction and the actual view
-//	frustum shape, never of an arbitrary forward-lean fraction. Conventions
-//	ported 1 from R_sun.cpp/R_sun_support.h with R5's own state substituted for
-//	R4's `light*`/GMCascade fields: L_pos/L_dir ->
-//	GetSunPosition()/GetSunDirection() (r5.cpp already reproduce Light_DB.cpp's
-//	AP/AD exactly - camera POSITION only, never camera facing) o.smapsize ->
-//	Target->SmapSize() cascade.size -> `full` (ps_ssfx_shadow_cascades.{x,y,z},
-//	R4's own cvar - unchanged from before) cascade.rays -> m_sun_rays[cascade]
-//	(r5.h) cascade.reset_chain -> `cascade == 0` (see m_sun_rays' r5.h comment
-//	for the one sunshafts-driven case this omits) ex_full_inverse ->
-//	Device.mInvFullTransform (device.cpp already recomputes this every frame
-//	via its own D3DXMatrixInverse call - not duplicated here, the same
-//	substitution r5_fluid.cpp's fluid_prepare_render_config already uses)
-//	D3DXMatrixInverse -> Fmatrix::invert(a), the affine (4x3) inverse, for
-//	cull_xform_inv/m_viewport_inv: no R5/VK source links d3dx9.lib itself
-//	(r5_fluid.cpp), and both those matrices ARE affine (ortho*view, and a pure
-//	viewport scale+ translate, carry no true projective row) so the affine
-//	inverse is exact - matching R4's OWN choice for these same two matrices; it
-//	does not call D3DXMatrixInverse for them either.
+//	One cascade's world->shadow-clip transform, ported from R4's ACTUAL anchor chain - R_sun.cpp (render_sun_cascade's Prepass
+//	block) + R_sun_support.h (FixedConvexVolume::compute_caster_model_fixed) - not an independent R5 heuristic. Anchoring the box
+//	at `camPos + 0.6*radius*camDir` (forward-projected along the CAMERA'S FACING) would sweep the anchor through an arc of radius
+//	0.6*radius (up to 48 m for cascade 2) every frame on a pure yaw with the camera standing still - the cascade re-fit crawl. R4
+//	never does this: its anchor is the adapted sun light's OWN position (GetSunPosition() below - camera origin, pulled back along
+//	the FIXED light direction, never the volatile view direction), refined by a geometric alignment shift and a final 4-pixel
+//	viewport snap - both functions of the light direction and the actual view frustum shape.
+//	Conventions ported 1:1 from R_sun.cpp/R_sun_support.h with R5's own state substituted for R4's `light*`/GMCascade fields:
+//	L_pos/L_dir -> GetSunPosition()/GetSunDirection() (r5.cpp reproduces Light_DB.cpp's AP/AD exactly - camera POSITION only,
+//	never camera facing); o.smapsize -> Target->SmapSize(); cascade.size -> `full` (ps_ssfx_shadow_cascades.{x,y,z}, R4's own
+//	cvar); cascade.rays -> m_sun_rays[cascade] (r5.h); cascade.reset_chain -> `cascade == 0` (see m_sun_rays' r5.h comment for the
+//	one sunshafts-driven case this omits); ex_full_inverse -> Device.mInvFullTransform (device.cpp already recomputes it every
+//	frame via D3DXMatrixInverse - not duplicated here, the same substitution r5_fluid.cpp's fluid_prepare_render_config uses);
+//	D3DXMatrixInverse -> Fmatrix::invert(a), the affine (4x3) inverse, for cull_xform_inv/m_viewport_inv: no R5/VK source links
+//	d3dx9.lib (r5_fluid.cpp), and both matrices ARE affine (ortho*view, and a pure viewport scale+translate carry no true
+//	projective row), so the affine inverse is exact - R4 does not call D3DXMatrixInverse for them either.
 void CRender::build_sun_xform(u32 cascade)
 {
 	//	R_sun.cpp's corner/facetable tables, ported verbatim - which frustum
@@ -582,7 +567,7 @@ void CRender::build_sun_xform(u32 cascade)
 	};
 	//	R_sun.cpp's wform, verbatim - homogeneous transform + divide. Local
 	//	(not a free function): R_sun.cpp never exposes it via a header, and
-	//	this keeps it out of r5.cpp's global namespace.
+	//	this keeps it out of the file's global namespace.
 	auto wform = [](const Fmatrix& m, const Fvector3& v) -> Fvector3
 	{
 		Fvector4 r;
@@ -629,10 +614,9 @@ void CRender::build_sun_xform(u32 cascade)
 	const float dist = light_top_plane.classify(Device.vCameraPosition);
 
 	mdir_Project.build_projection_ortho(full, full, 0.1f, dist + full);
-	//	Stash the REAL ortho far (was a shared-pullback approximation
-	//	before D2; r5_rendertarget.cpp's c_shadow_bias derivation already
-	//	assumed this exact `dist + full` form and only approximated it -
-	//	see that function's own comment).
+	//	Stash the REAL ortho far: the c_shadow_bias derivation in
+	//	r5_rendertarget_accum.cpp assumes this exact `dist + full` form (see
+	//	that function's own comment).
 	m_smap_far[cascade] = dist + full;
 
 	//	R_sun.cpp: the viewport matrix the 4-pixel snap below projects into,
@@ -661,7 +645,7 @@ void CRender::build_sun_xform(u32 cascade)
 	light_cuboid.view_frustum_rays.clear();
 	//	R_sun.cpp render_sun_cascades(): forces reset_chain true on the FAR
 	//	cascade for exactly the frames where need_to_render_sunshafts()
-	//	(r4_rendertarget.cpp: advancedpp - always TRUE on R5, r5_stubs.cpp - &&
+	//	(r4_rendertarget.cpp: advancedpp - always TRUE on R5, r5_shader_options.cpp - &&
 	//	ps_sunshafts_mode != 0 && intensity > 0.0001) is true, then restores it
 	//	afterward - so the far cascade gets a fresh full-frustum fit instead of
 	//	cascade 1's chained remainder on exactly the frames a shaft march will
@@ -830,7 +814,7 @@ void CRender::build_sun_xform(u32 cascade)
 		//	xf_project.mul(m_TexelAdjust, combine) applies.
 		m_sun_compare_xform[cascade].mul(depth_remap, cull_xform);
 		//	Tsm-bias: R4's SE_SUN_FAR-only nudge, unconditional on o.HW_smap
-		//	here - R5's o.HW_smap is TRUE unconditionally (r5_stubs.cpp). R4
+		//	here - R5's o.HW_smap is TRUE unconditionally (r5_shader_options.cpp). R4
 		//	folds it in via m_shadow.mulB_44(bias_t) - mulB_44 PREPENDS its
 		//	argument (_matrix.h: mulB_44 sets this = B*this, i.e. B runs on the
 		//	INPUT before the existing chain), pushing the compare point along
@@ -860,7 +844,7 @@ void CRender::build_sun_xform(u32 cascade)
 	final_inv.transform(center, Fvector().set(0.f, 0.f, 0.f));
 	m_smap_center_delta[cascade] = m_smap_center_prev_valid[cascade]
 	    ? center.distance_to(m_smap_center_prev[cascade]) : 0.f;
-	//	W5-D1: far-cascade refit stability, once per frame (this function runs
+	//	Far-cascade refit stability, once per frame (this function runs
 	//	once per cascade per frame, see sun_prepare_xforms). The cascade's
 	//	own texel is its ortho width over its target width; a -1 delta tells
 	//	the probe there was no previous centre to diff against.
@@ -909,7 +893,7 @@ u32 g_smap_split_gathered[SMAP_SPLIT_COUNT] = {};
 u32 g_smap_split_drawn[SMAP_SPLIT_COUNT] = {};
 u32 g_smap_split_budget_breaks[SMAP_SPLIT_COUNT] = {};
 
-//	4C-0 frozen-light static-depth cache telemetry ('VK smap frozen:' and
+//	Frozen-light static-depth cache telemetry ('VK smap frozen:' and
 //	'VK smap static casters:' window lines). Pure measurement, `-dxdebug` only,
 //	nothing here feeds a rendering or admission decision. 'Frozen' is the
 //	predicate render_smap_static_cached itself branches on, per light per slot
@@ -954,30 +938,17 @@ u32 s_smap_forward_multipass[SMAP_SPLIT_COUNT] = {};
 u32 s_sun_strict_multipass = 0;
 u32 s_sun_forward_multipass = 0;
 
-//	SmapSplit, sun cascades: replaced the former per-visual ScopedStepTick cull
-//	bucket - constructed once PER VISUAL PER CASCADE (28,718 visuals x 3
-//	cascades ~ 86k RAII objects/frame, ~172k raw CPU::QPC() calls/frame at
-//	~20-25ns each, ~3.5-4ms of pure measurement overhead) - with ONE QPC pair
-//	per cascade around the WHOLE admission walk (g_sun_split_loop_ticks) plus
-//	plain POD counters for what the old per-visual guard used to separate. That
-//	overhead ran INSIDE smap_t's own span too (render_scene_smap's wall clock,
-//	which feeds R5P_smap - this split's own parent figure), which is why
-//	removing it moves the parent, not just the buckets - see 'VK smap split:
-//	sun' (this file's census block) for the reconciliation this fixed.
-//	gather/setup keep their pre- existing one-QPC-pair-per-cascade shape
-//	(O(cascades), never O(visuals)). resolve/draw also keep their own QPC
-//	pairs, but only from the point an item has already cleared sector + frustum
-//	- bounded by ADMITTED items per cascade (same order as
-//	`drawn`, low hundreds on this project), never by the 28,718-visual TESTED
-//	count, so their few-hundred QPC pairs/frame stay inside the "couple of
-//	pairs per DRAWN caster" ceiling this fix was told to respect. Consequence:
-//	g_sun_split_loop_ticks DOUBLE-COUNTS whatever resolve/draw already measured
-//	(it wraps the whole iteration, their spans included) - the census block
-//	derives the admission-testing cost by SUBTRACTING resolve+draw from
-//	loop_ticks instead of adding a fourth timer for it, so the printed SUM
-//	never adds the same span twice. "gathered" still has no sun equivalent (the
-//	sector walk builds a frustum MAP, not a bounded caster list - every
-//	Visuals[] entry is tested against it), unchanged from before.
+//	SmapSplit, sun cascades: ONE QPC pair per cascade around the WHOLE admission walk (g_sun_split_loop_ticks) plus plain POD
+//	counters, instead of a ScopedStepTick constructed once PER VISUAL PER CASCADE (tens of thousands of visuals x 3 cascades =
+//	~170k raw CPU::QPC() calls/frame at ~20-25 ns each, several ms of pure measurement overhead, which also inflated smap_t's
+//	own span - render_scene_smap's wall clock, which feeds R5P_smap, this split's parent figure). gather/setup keep their
+//	one-QPC-pair-per-cascade shape (O(cascades), never O(visuals)). resolve/draw keep their own QPC pairs, but only from the
+//	point an item has already cleared sector + frustum - bounded by ADMITTED items per cascade (low hundreds), never by the
+//	TESTED count, so they stay inside the "couple of pairs per DRAWN caster" ceiling. Consequence: g_sun_split_loop_ticks
+//	DOUBLE-COUNTS whatever resolve/draw already measured (it wraps the whole iteration, their spans included) - the census block
+//	derives the admission-testing cost by SUBTRACTING resolve+draw from loop_ticks instead of adding a fourth timer, so the
+//	printed SUM never adds the same span twice (see 'VK smap split: sun', this file's census block). "gathered" has no sun
+//	equivalent: the sector walk builds a frustum MAP, not a bounded caster list - every Visuals[] entry is tested against it.
 u64 g_sun_split_gather_ticks = 0;
 u64 g_sun_split_loop_ticks = 0;
 u64 g_sun_split_resolve_ticks = 0;
@@ -999,7 +970,7 @@ u32 g_sun_split_rejected_frustum = 0;
 u32 g_sun_split_rejected_ssa = 0;
 u32 g_sun_split_resolved = 0;
 u32 g_sun_split_drawn = 0;
-//	4A-0b: attribution of the sun pass's REMAINDER (smap - gather - setup - loop,
+//	Attribution of the sun pass's REMAINDER (smap - gather - setup - loop,
 //	the 'remainder' column of 'VK smap split: sun'). The loop bucket wraps only
 //	the static replay, so everything below sits in that remainder:
 //	  dyn_query   g_SpatialSpace->q_frustum in render_smap_dynamic, per cascade
@@ -1025,7 +996,7 @@ u32 s_sun_details_drawn = 0;
 u32 s_sun_dyn_mult[R5_SMAP_CASCADES + 1] = {};
 static xr_vector<IRenderable*> s_sun_dyn_seen;
 
-//	4A-0b: per-spot fixed-cost split for render_spot_smap, window counters.
+//	Per-spot fixed-cost split for render_spot_smap, window counters.
 //	  prep      build_spot_xform + ensure_spot_smap_size (before the scope opens)
 //	  static    render_smap_static_cached, whole call (its internal split is the
 //	            gather/cull/resolve/draw/setup columns of 'VK smap split: spot')
@@ -1045,9 +1016,8 @@ u64 s_spot_total_ticks = 0;
 u32 s_spot_lights = 0;
 u32 s_spot_zero_draw = 0;
 
-//	3A-4: the sun cascades' pure-CPU half (cull) split from their GPU half
-//	(replay), so the cull can run concurrently. Shared-state hazards and their
-//	handling (all seven from the Wave 3 spec):
+//	The sun cascades' pure-CPU half (cull) split from their GPU half
+//	(replay), so the cull can run concurrently. Shared-state hazards and their handling:
 //	 1. TraverseSectors debug globals (g_traverse_dbg_*): moved out of
 //	    TraverseSectors into R5_TraverseReport; callers invoke it serially after
 //	    the join (r5_sectors.cpp).
@@ -1142,7 +1112,7 @@ void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 	                xr_make_delegate(&visit_count, &VisitCount::on_sector), &W.trav, 0, nullptr, &W.frustums);
 
 	const u32 castable_total = u32(m_sun_castable.size());
-	//	5B: read once so the entries' geom and the comparator agree.
+	//	Read once so the entries' geom and the comparator agree.
 	const bool mdi = 0 != r__vk_shadow_mdi;
 
 	//	Hierarchical walk: reached sector roots, per-node frustum with mask
@@ -1172,7 +1142,7 @@ void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 
 	//	Admission resolve over the walk's output - the flat loop's post-frustum
 	//	half verbatim (r_dsgraph_insert_static's SSA gate, element select,
-	//	pass bound), with the shadow element taken directly (hazard 2).
+	//	pass bound), with the shadow element taken directly.
 	for (u32 vi : W.cand)
 	{
 		dxRender_Visual* V = Visuals[vi];
@@ -1288,7 +1258,7 @@ void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 //	changes is the camera and the target.
 void CRender::render_scene_smap()
 {
-	//	3A-4: the cascade culls may have been running since render_scene_static
+	//	The cascade culls may have been running since render_scene_static
 	//	(sun_cull_begin). Always joined first, ahead of every early return, so a
 	//	worker never outlives the frame that spawned it. The wait (normally
 	//	zero: the culls overlap the camera walk) is charged to this pass.
@@ -1312,7 +1282,7 @@ void CRender::render_scene_smap()
 	//	m_smap_active_mask at 0, so nothing downstream reads a stale cascade -
 	//	r5_set_scene_shadow_constants zero-matrices every cascade and short-
 	//	circuits c_shadow on an empty mask, and phase_volumetric_sun gates on
-	//	the same mask bit (both verified by reading, r5_rendertarget.cpp).
+	//	the same mask bit (both verified by reading, r5_rendertarget_accum.cpp).
 	if (!m_bSUN)
 		return;
 	for (u32 c = 0; c < R5_SMAP_CASCADES; ++c)
@@ -1331,7 +1301,7 @@ void CRender::render_scene_smap()
 	u32 smap_dyn_considered = 0;
 	u32 smap_detail_cascades = 0;
 	u32 smap_tsh_draws = 0;
-	//	StaticLodDivergence population census, this walk's half - see the
+	//	Static population census, this walk's half - see the
 	//	print site (this function's RenderDebug::Enabled() report block) for the full
 	//	rationale. Local, reset every call like the counters above.
 	u32 static_smap_ssa_hist[8] = {};
@@ -1353,33 +1323,21 @@ void CRender::render_scene_smap()
 
 	const u32 saved = phase;
 	phase = PHASE_SMAP;
-	//	4A-0b: this frame's per-renderable cascade multiplicity starts empty.
+	//	This frame's per-renderable cascade multiplicity starts empty.
 	if (RenderDebug::Enabled())
 		s_sun_dyn_seen.clear();
 
-	//	Fix (RevSectorPost re-triage): R4's per-cascade portal walk
-	//	(R_sun.cpp's `cascade.GMCascade.traverse(pOutdoorSector, cascade.
-	//	cull_frustum, cascade.cull_COP, cascade.cull_xform)`) seeds vBase with
-	//	`cull_COP` - R_sun.cpp's `cull_COP.mad(Device. vCameraPosition,
-	//	fuckingsun->direction, -tweak_COP_initial_offs)`,
-	//	`tweak_COP_initial_offs = 1200.f` - a quantity BUILT FOR this cull test
-	//	alone, computed fresh every render_forward call and never stored on the
-	//	light. This is NOT GetSunPosition()/L_pos: that is
-	//	`fuckingsun->position`, Light_DB.cpp's AP/OP, pulled back only 500m for
-	//	the light's own basis/xform math - a different R4 quantity the cascade
-	//	cull walk never reads. Reusing GetSunPosition() here (500m) made R5's
-	//	portal-derived cascade frustums measurably wider than R4's own 1200m
-	//	cone, admitting geometry behind portals R4's narrower cone rejects -
-	//	fail-open (can only over-admit, matches the mandate's allowance), but
-	//	an unforced divergence from evidence this file already cites correctly
-	//	elsewhere, so matched exactly rather than documented as a deviation.
-	//	GetSunDirection() already reproduces fuckingsun-> direction 1 (this
-	//	file's own GetSunDirection comment) - only the pullback distance
-	//	differs from GetSunPosition(), hence a second, separate mad rather than
-	//	a shared helper the light-position call sites would be wrong to reuse.
-	//	Computed by sun_prepare_xforms (hazard 7: build_sun_xform for ALL cascades,
-	//	serially, before any cull runs), either at render_scene_static's
-	//	sun_cull_begin or right here when nothing was spawned.
+	//	R4's per-cascade portal walk (R_sun.cpp's `cascade.GMCascade.traverse(pOutdoorSector, cascade.cull_frustum, cascade.cull_COP,
+	//	cascade.cull_xform)`) seeds vBase with `cull_COP` - R_sun.cpp's `cull_COP.mad(Device.vCameraPosition, fuckingsun->direction,
+	//	-tweak_COP_initial_offs)`, `tweak_COP_initial_offs = 1200.f` - a quantity BUILT FOR this cull test alone, computed fresh every
+	//	render_forward call and never stored on the light. This is NOT GetSunPosition()/L_pos: that is `fuckingsun->position`,
+	//	Light_DB.cpp's AP/OP, pulled back only 500 m for the light's own basis/xform math - a different R4 quantity the cascade cull
+	//	walk never reads. Using GetSunPosition() here (500 m) would make R5's portal-derived cascade frustums wider than R4's 1200 m
+	//	cone, admitting geometry behind portals R4's narrower cone rejects (fail-open, can only over-admit, but an unforced
+	//	divergence). GetSunDirection() already reproduces fuckingsun->direction (see its comment) - only the pullback distance
+	//	differs, hence a second, separate mad rather than a shared helper the light-position call sites would be wrong to reuse.
+	//	Computed by sun_prepare_xforms (build_sun_xform for ALL cascades, serially, before any cull runs), either at
+	//	render_scene_static's sun_cull_begin or right here when nothing was spawned.
 	if (!m_sun_xforms_ready)
 		sun_prepare_xforms();
 	m_sun_xforms_ready = false;
@@ -1464,7 +1422,7 @@ void CRender::render_scene_smap()
 		if (RenderDebug::Enabled())
 			g_sun_split_sectors_reached += sun_walk_stats.sectors_visited;
 
-		//	Serial reduction (hazard 6) of everything the cull counted.
+		//	Serial reduction of everything the cull counted.
 		smap_considered += W.n.considered;
 		smap_no_sector += W.n.no_sector;
 		smap_sector_unreached += W.n.unreached;
@@ -1492,13 +1450,10 @@ void CRender::render_scene_smap()
 		}
 		if (RenderDebug::Enabled())
 		{
-			//	Fix (RevSectorPost re-triage): was a single function-scope
-			//	static shared by all three cascade iterations of the SAME frame
-			//	- cascade 0 always ran first and consumed the 10s window on
-			//	every report, so cascades 1 and 2 never printed, defeating this
-			//	port's own stated operator verification ("confirm 'reached' >
-			//	1... per cascade"). Keyed per cascade, same shape
-			//	s_cascade_next below already uses for the identical reason.
+			//	Throttle keyed per cascade: a single function-scope static shared
+			//	by the three cascade iterations of one frame would let cascade 0
+			//	(always first) consume the 10s window, so cascades 1 and 2 would
+			//	never print. Same shape s_cascade_next below uses.
 			static u32 s_sun_sector_next[R5_SMAP_CASCADES] = {};
 			if (r5_throttled(s_sun_sector_next[c], 10000))
 				VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK sun sectors: cascade %u seed %p reached %u (visitor %u), "
@@ -1508,20 +1463,20 @@ void CRender::render_scene_smap()
 		}
 
 		//	Serial replay of the cascade's cull output: every RCache /
-		//	Vulkan call, the demand stamp (hazard 4) and each V->Render stay
+		//	Vulkan call, the demand stamp and each V->Render stay
 		//	on the render thread, in the cascade's open scope. ONE QPC pair for
 		//	the whole replay (g_sun_split_loop_ticks) plus one per drawn item
 		//	for the draw bucket - bounded by ADMITTED items per cascade (low
 		//	hundreds), never by the castable count. loop_ticks still wraps the
 		//	draw ticks, so the census derives its `cull~` remainder by
 		//	subtracting them (see g_sun_split_loop_ticks' declaration); resolve
-		//	is now part of the cull and reads 0 here.
+		//	is part of the cull and reads 0 here.
 		const u64 sun_loop_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
-		//	W5-D1: shadow-prep churn snapshot around this cascade's static
+		//	Shadow-prep churn snapshot around this cascade's static
 		//	replay, the projected-texel scale (target texels per world unit:
 		//	target width / the cascade's ortho width, 2*m_smap_radius, which
 		//	build_sun_xform fitted) and the element-run cache for the
-		//	aref/opaque split. C0 is not histogrammed (the spec's small-caster
+		//	aref/opaque split. C0 is not histogrammed (the small-caster
 		//	probe is C1/C2).
 		R5SunPrepSnap probe_prep0 = {};
 		float probe_inv_texel = 0.f;
@@ -1533,9 +1488,9 @@ void CRender::render_scene_smap()
 			if (c > 0)
 				probe_inv_texel = float(Target->rt_smap[c]->dwWidth) / (2.f * m_smap_radius[c]);
 		}
-		//	W5-D4: this cascade's static replay is one pass for the MDI probe.
+		//	This cascade's static replay is one pass for the MDI probe.
 		R5MdiRun probe_mdi(r5_mdi_probe().site[1], true);
-		//	5B: grouped submission when r__vk_shadow_mdi != 0 (see R5MdiReplay);
+		//	Grouped submission when r__vk_shadow_mdi != 0 (see R5MdiReplay);
 		//	with it 0 replay.on is false and every draw takes the per-draw body.
 		R5MdiReplay replay(0, &g_sun_split_draw_ticks);
 		//	W.draws holds one entry per (visual, pass), so every counter below
@@ -1574,7 +1529,7 @@ void CRender::render_scene_smap()
 					probe_aref_mask = r5_sun_probe_aref_mask(D.E);
 				}
 			}
-			//	StaticLodDivergence census: FTreeVisual_ST/PM::Render
+			//	Static population census: FTreeVisual_ST/PM::Render
 			//	(shared FTreeVisual.cpp) increments s_flora, not
 			//	s_static, so a flora caster must not count toward the
 			//	STATIC bucket census - see the print site's own comment.
@@ -1623,7 +1578,7 @@ void CRender::render_scene_smap()
 			if (RenderDebug::Enabled())
 				g_sun_split_draw_ticks += CPU::QPC() - sun_draw_t0;
 		}
-		//	5B: submit the open group before anything else touches RCache (the
+		//	Submit the open group before anything else touches RCache (the
 		//	dynamic walk below, the next cascade's xforms/scope).
 		replay.finish();
 		if (RenderDebug::Enabled())
@@ -1636,10 +1591,9 @@ void CRender::render_scene_smap()
 		}
 		if (RenderDebug::Enabled() && (smap_no_sector || smap_sector_unreached))
 		{
-			//	Fix (RevSectorPost re-triage): same shared-static collision as
-			//	sun_sector_next above, same fix - keyed per cascade so the
-			//	companion no-sector/sector-unreached line is observable for all
-			//	three, not just cascade 0.
+			//	Keyed per cascade like s_sun_sector_next above, so the companion
+			//	no-sector/sector-unreached line is observable for all three
+			//	cascades, not just cascade 0.
 			static u32 s_sun_admit_next[R5_SMAP_CASCADES] = {};
 			if (r5_throttled(s_sun_admit_next[c], 10000))
 				VkLog(ELogCategory::Gap, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK sun sectors: cascade %u - %u no-sector, %u sector-unreached "
@@ -1660,7 +1614,7 @@ void CRender::render_scene_smap()
 		//	Armed only for this call - see r5.h's m_smap_tsh_collect
 		//	declaration comment for why spot/point smap must not inherit it.
 		m_smap_tsh_collect = true;
-		//	W5-D1: render_smap_dynamic already times its query and its
+		//	render_smap_dynamic already times its query and its
 		//	renderable_Render loop into these two accumulators (RenderDebug::Enabled()
 		//	only); the cascade's dynamic cost is their delta across the call.
 		const u64 probe_dyn_ticks0 = RenderDebug::Enabled() ? s_sun_dyn_query_ticks + s_sun_dyn_render_ticks : 0;
@@ -1669,33 +1623,19 @@ void CRender::render_scene_smap()
 			s_sun_probe.w.dyn_t[c] += s_sun_dyn_query_ticks + s_sun_dyn_render_ticks - probe_dyn_ticks0;
 		m_smap_tsh_collect = false;
 
-		//	Translucent/strict-B2F dynamic sun casters, drained here - R4's
-		//	slot exactly: R_sun.cpp sets `transluent = TRUE`, calls
-		//	`phase_smap_direct_tsh`, then draws graph(1) (secondary-priority
-		//	opaque) followed by `r_dsgraph_render_sorted` (the strict-sorted
-		//	bucket) TOGETHER under the same translucent draw state. add_Dynamic
-		//	folds both R4 buckets into this single m_smap_tsh stand-in: a
-		//	non-strict forward-priority (water-class) element and a strict
-		//	one both land here when armed, sharing this one sorted drain
-		//	instead of two separate ones. Sorted back to front, matching R4's
-		//	r_dsgraph_render_sorted - same
-		//	bounding-sphere-centre distance measure render_scene_forward's own
-		//	strict-B2F tail uses, captured as distSQ at collect
-		//	time in add_Dynamic. apply_object/apply_lmaterial mirror
-		//	add_Dynamic's own immediate opaque-draw sequence exactly
-		//	 rather than skip them as provably-inert for
-		//	SE_R2_SHADOW's colour-write-disabled aref pass: cheap to keep, and
-		//	keeps this draw structurally identical to its sibling instead of
-		//	relying on a claim about what one specific shader variant happens
-		//	to sample. Drained BEFORE the grass/detail draw below, ahead of
-		//	R4's own order (R_sun.cpp draws grass before tsh):
-		//	the grass gate below needs this walk's ACTUAL smap_tsh_draws count,
-		//	not m_smap_tsh's pre-drain occupancy - an entry whose every pass is
-		//	null (E->passes[iPass] == nullptr, checked below) collects but
-		//	never draws, and gating on mere non-emptiness would false-positive
-		//	the grass draw for a cascade with nothing visible. The two draws
-		//	land in the same depth target and are order-independent for
-		//	correctness, so swapping them changes nothing downstream.
+		//	Translucent/strict-B2F dynamic sun casters, drained here - R4's slot exactly: R_sun.cpp sets `transluent = TRUE`, calls
+		//	`phase_smap_direct_tsh`, then draws graph(1) (secondary-priority opaque) followed by `r_dsgraph_render_sorted` (the
+		//	strict-sorted bucket) TOGETHER under the same translucent draw state. add_Dynamic folds both R4 buckets into this single
+		//	m_smap_tsh stand-in: a non-strict forward-priority (water-class) element and a strict one both land here when armed, sharing
+		//	one sorted drain. Sorted back to front, matching R4's r_dsgraph_render_sorted, with the same bounding-sphere-centre distance
+		//	measure render_scene_forward's strict-B2F tail uses, captured as distSQ at collect time in add_Dynamic.
+		//	apply_object/apply_lmaterial mirror add_Dynamic's immediate opaque-draw sequence exactly rather than being skipped as
+		//	provably inert for SE_R2_SHADOW's colour-write-disabled aref pass: cheap to keep, and it keeps this draw structurally
+		//	identical to its sibling instead of relying on a claim about what one shader variant samples.
+		//	Drained BEFORE the grass/detail draw below (R4's R_sun.cpp draws grass before tsh): the grass gate below needs this walk's
+		//	ACTUAL smap_tsh_draws count, not m_smap_tsh's pre-drain occupancy - an entry whose every pass is null (E->passes[iPass] ==
+		//	nullptr, checked below) collects but never draws, and gating on mere non-emptiness would false-positive the grass draw for a
+		//	cascade with nothing visible. The two draws land in the same depth target and are order-independent for correctness.
 		const u32 tsh_before = smap_tsh_draws;
 		const u64 sun_tsh_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 		if (!m_smap_tsh.empty())
@@ -1748,55 +1688,30 @@ void CRender::render_scene_smap()
 		}
 		m_smap_tsh.clear();
 
-		//	Grass/detail sun-cascade shadows. R4 reference: R_sun.cpp sets
-		//	fade_distance = dm_fade*dm_fade*ps_ssfx_grass_shadows.y (the SAME
-		//	formula for every cascade - it does not vary by cascade_ind), gates
-		//	on rsGrassShadow and `cascade_ind <= ps_ssfx_grass_shadows.x`, and
-		//	draws through Details->Render() - but ONLY inside `if
-		//	(bDeffered_Shadows || bForward_Shadows)` (R_sun.cpp): R4 never
-		//	draws grass shadows into a cascade with zero queued
-		//	static/dynamic/translucent casters.
-		//	`cascade_has_casters` below reproduces R4's outer condition from
-		//	this cascade's own ACTUAL draw counts, taken above: smap_draws vs
-		//	cascade_draws_before (static), m_smap_dyn_draws vs before (dynamic
-		//	opaque), smap_tsh_draws vs tsh_before (translucent, just drained
-		//	above). r2_sun_details is NOT this gate - whole-tree search
-		//	(Phase4PlanScout, re-verified here) found it SET but never READ
-		//	anywhere; the real gates are r__enable_grass_shadow (rsGrassShadow)
-		//	and rs_detail (rsDetails). This port calls Details->hw_Render(nullptr)
-		//	directly rather than R4's Details->Render() wrapper, mirroring the
-		//	low-level route r5_render_spot_smap_detail (this file) already
-		//	established for a PHASE_SMAP grass/detail draw: Render() folds in
-		//	the beauty-pass-only wind-swing blend flag toggle, and it is
-		//	already the only other in-tree PHASE_SMAP detail caller -
-		//	hw_Render(nullptr) keeps both call sites structurally identical.
-		//	Correction: bypassing Render() does NOT also skip a cull-mode
-		//	dance - Render()'s own set_CullMode(CULL_NONE)/CULL_CCW bracket
-		//	(DetailManager.cpp) is redundant with, not the only source of,
-		//	that cull state: vkDetailManager_VS.cpp's hw_Render sets CULL_NONE
-		//	at entry and CULL_CCW at exit itself, unconditionally, on this
-		//	backend - so the cull mode is identical whichever route is called;
-		//	only the wind-swing flag differs. Render()'s own internal
-		//	`psDeviceFlags.is(rsDetails)` gate is bypassed by calling hw_Render
-		//	directly, so it is re-opened explicitly below - the spot port
-		//	inherits that gate for free only because ITS non-shadow sibling
-		//	call (Details->Render() at this file's scene-phase site) is a
-		//	different call, not because hw_Render checks it itself. No
-		//	light_position/light_range: the sun is directional and R4 never
-		//	touches either field for its sun call, only fade_distance.
-		//	light_range therefore stays at CDetailManager's class default
-		//	(99999, DetailManager.h) for this call - verified, not assumed,
-		//	against vkDetailManager_VS.cpp's PHASE_SMAP reject:
-		//	`distance_to_sqr(light_position) >= _sqr(light_range)` is false for
-		//	every in-level instance once light_range is that large, regardless
-		//	of whatever stale light_position a prior spot-light shadow pass
-		//	left behind (r5_render_spot_smap_detail restores light_range but
-		//	not light_position after its own call), so this needs no
-		//	vkDetailManager_VS.cpp change - S2 contingency is not triggered.
-		//	fade_distance is saved/restored around the call, mirroring
-		//	r5_render_spot_smap_detail's protocol rather than R4's
-		//	dirty-and-leave-it: cheaper than re-deriving per call site whether
-		//	the next reader is safe against a stale value.
+		//	Grass/detail sun-cascade shadows. R4 reference: R_sun.cpp sets fade_distance = dm_fade*dm_fade*ps_ssfx_grass_shadows.y (the
+		//	SAME formula for every cascade), gates on rsGrassShadow and `cascade_ind <= ps_ssfx_grass_shadows.x`, and draws through
+		//	Details->Render() - but ONLY inside `if (bDeffered_Shadows || bForward_Shadows)` (R_sun.cpp): R4 never draws grass shadows into
+		//	a cascade with zero queued static/dynamic/translucent casters. `cascade_has_casters` below reproduces that outer condition from
+		//	this cascade's own ACTUAL draw counts: smap_draws vs cascade_draws_before (static), m_smap_dyn_draws vs before (dynamic
+		//	opaque), smap_tsh_draws vs tsh_before (translucent, drained just above). r2_sun_details is NOT this gate - a whole-tree search
+		//	finds it SET but never READ; the real gates are r__enable_grass_shadow (rsGrassShadow) and rs_detail (rsDetails).
+		//
+		//	This port calls Details->hw_Render(nullptr) directly rather than R4's Details->Render() wrapper, mirroring the low-level route
+		//	r5_render_spot_smap_detail (this file) uses for a PHASE_SMAP grass/detail draw: Render() folds in the beauty-pass-only
+		//	wind-swing blend flag toggle, and hw_Render(nullptr) keeps both PHASE_SMAP call sites structurally identical. Bypassing
+		//	Render() does not change cull state: Render()'s set_CullMode(CULL_NONE)/CULL_CCW bracket (DetailManager.cpp) is redundant with
+		//	r5_detail_manager_vs.cpp's hw_Render, which sets CULL_NONE at entry and CULL_CCW at exit itself on this backend; only the
+		//	wind-swing flag differs. Render()'s internal `psDeviceFlags.is(rsDetails)` gate is bypassed too, so it is re-opened
+		//	explicitly below (the spot path inherits it only because its non-shadow sibling call, Details->Render() at this file's
+		//	scene-phase site, is a different call).
+		//
+		//	No light_position/light_range: the sun is directional and R4 touches neither field for its sun call, only fade_distance.
+		//	light_range therefore stays at CDetailManager's class default (99999, DetailManager.h) for this call:
+		//	r5_detail_manager_vs.cpp's PHASE_SMAP reject `distance_to_sqr(light_position) >= _sqr(light_range)` is false for every
+		//	in-level instance at that range, regardless of the stale light_position a prior spot-light shadow pass left behind
+		//	(r5_render_spot_smap_detail restores light_range but not light_position after its own call). fade_distance is saved/restored
+		//	around the call, mirroring r5_render_spot_smap_detail's protocol rather than R4's dirty-and-leave-it: cheaper than
+		//	re-deriving per call site whether the next reader is safe against a stale value.
 		const bool cascade_has_casters = (smap_draws != cascade_draws_before) ||
 		    (m_smap_dyn_draws != before) || (smap_tsh_draws != tsh_before);
 		const u32 detail_before = smap_detail_cascades;
@@ -1827,7 +1742,7 @@ void CRender::render_scene_smap()
 			                          c));
 		if (cascade_has_casters)
 			m_smap_active_mask |= (1 << c);
-		//	W5-D1: this cascade's draw counts, the same deltas the throttled
+		//	This cascade's draw counts, the same deltas the throttled
 		//	'VK smap cascade' line below prints.
 		if (RenderDebug::Enabled())
 		{
@@ -1836,8 +1751,8 @@ void CRender::render_scene_smap()
 			s_sun_probe.w.tsh_n[c] += smap_tsh_draws - tsh_before;
 			s_sun_probe.w.det_ran[c] += (smap_detail_cascades != detail_before) ? 1u : 0u;
 		}
-		//	(S1): the per-cascade line itself - -dxdebug only, throttled like
-		//	every other diagnostic here, no behavioural change. Doubles as the
+		//	The per-cascade line itself - -dxdebug only, throttled like every other
+		//	diagnostic here, no behavioural change. Doubles as the
 		//	operator's shadow-lag instrument: `centre delta` is
 		//	build_sun_xform's frame-to-frame movement of THIS cascade's texel-
 		//	snapped box centre (world-space units), captured there because that
@@ -1866,7 +1781,7 @@ void CRender::render_scene_smap()
 		}
 	}
 
-	//	4A-0b: fold this frame's per-renderable cascade multiplicity into the
+	//	Fold this frame's per-renderable cascade multiplicity into the
 	//	window histogram. s_sun_dyn_seen holds one pointer per renderable_Render
 	//	call across all cascades; after the sort, a run of N equal pointers is one
 	//	renderable rendered into N cascades.
@@ -1933,20 +1848,12 @@ void CRender::render_scene_smap()
 		    flora_smap_considered, flora_smap_admitted, flora_smap_rej_no_sector,
 		    flora_smap_rej_unreached, flora_smap_rej_frustum, flora_smap_rej_ssa,
 		    flora_smap_rej_no_element, (u32)R5_SMAP_CASCADES);
-		//	Same StaticLodDivergence census as render_scene_static's 'VK static
-		//	census:' line (r5_ssa_bucket, same bucket edges, same lod
-		//	quartiles), for the OTHER of the two independently-reimplemented
-		//	static-admission paths that feed rs_stats' STATIC counter
-		//	(RCache.stat.r.s_static, FVisual.cpp/FProgressive.cpp) - this one
-		//	is the sun-cascade shadow-caster loop above, gated by its own
-		//	per-cascade frustum+SSA-fade test (r_dsgraph_insert_static
-		//	verbatim, see that loop's own header comment), never the G-buffer
-		//	walk's HOM/portal machinery. The two paths sharing one counter but
-		//	running two separately-ported admission tests is the leading
-		//	remaining candidate for a VK-only population-mix shift (see this
-		//	investigation's file:line verdict); comparing this line's bucket
-		//	shape against the G-buffer line's, frame to frame, is what would
-		//	confirm or rule it out.
+		//	Same static population census as render_scene_static's 'VK static census:' line (r5_ssa_bucket, same bucket edges, same lod
+		//	quartiles), for the OTHER of the two independently-reimplemented static-admission paths that feed rs_stats' STATIC counter
+		//	(RCache.stat.r.s_static, FVisual.cpp/FProgressive.cpp): the sun-cascade shadow-caster loop above, gated by its own per-cascade
+		//	frustum+SSA-fade test (r_dsgraph_insert_static verbatim, see that loop's header comment), never the G-buffer walk's HOM/portal
+		//	machinery. Two separately-ported admission tests feeding one counter is the leading candidate for a VK-only population-mix
+		//	shift; comparing this line's bucket shape against the G-buffer line's, frame to frame, would confirm or rule it out.
 		VkLog(ELogCategory::Stats, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK static census (sun smap): ssa-buckets(doubling from "
 		    "r_ssaDISCARD) %u %u %u %u %u %u %u %u | lod-quartiles [0-.25) %u "
 		    "[.25-.5) %u [.5-.75) %u [.75-1] %u",
@@ -1959,31 +1866,22 @@ void CRender::render_scene_smap()
 	phase = saved;
 }
 
-//	The dynamic half of the sun walk: actor, NPCs, mutants, physics props. R4's
-//	shape, verbatim where R5 has the same part: - the caster set is a spatial
-//	frustum query with the SAME type mask R4's cascade graph carries -
-//	r_sun_cascades.h builds GMCascade with doptions `STYPE_RENDERABLE +
-//	STYPE_RENDERABLESHADOW`, and r_dsgraph_capture_dynamic feeds exactly that
-//	as `i_doptions` into `g_SpatialSpace->q_frustum`; - the class gate is R4's,
-//	quoted: r_dsgraph_capture_dynamic wraps the whole query in `if
-//	(psDeviceFlags.test(rsDrawDynamic))`; - the per-object test is the cascade
-//	frustum against the spatial sphere, R4's
-//	`frustum.testSphere_dirty(spatial->spatial.sphere.P,...R)`; - the draw goes
-//	through renderable_Render, not a private walk, because that call is where
-//	the game decides WHAT a dynamic object contributes to a shadow pass.
-//	CActor::renderable_Render branches on `::Render->active_phase() == 0` and
-//	takes the AllowActorShadow arm otherwise, which is what puts the first-
-//	person player's body, active item and attachments in the map at all. Its
-//	own gate is `ps_actor_shadow_flags.test(1)` (the `r__actor_shadow` cvar)
-//	plus `get_generation() == GENERATION_R2` - R5 reports R2 and a non-9.0 dx
-//	level, so the arm fires here with no renderer-side flag of its own. Nothing
-//	about the player is special-cased below; it comes free. HOM is deliberately
-//	not consulted: R4 gates its HOM test on `i_mask[fl_normal]`, and the
-//	cascade graph's mask has fl_normal FALSE
-//	({true,false,false,false,true,false,false} in r_sun_cascades.h) - an
-//	occluder between the CAMERA and a caster says nothing about the SUN. see
-//	the header declaration comment. Behaviour-identical extraction of the
-//	3x-duplicated render-scope-leak rebind.
+//	The dynamic half of the sun walk: actor, NPCs, mutants, physics props. R4's shape, verbatim where R5 has the same part: the
+//	caster set is a spatial frustum query with the SAME type mask R4's cascade graph carries (r_sun_cascades.h builds GMCascade with
+//	doptions `STYPE_RENDERABLE + STYPE_RENDERABLESHADOW`, and r_dsgraph_capture_dynamic feeds exactly that as `i_doptions` into
+//	`g_SpatialSpace->q_frustum`); the class gate is R4's (r_dsgraph_capture_dynamic wraps the whole query in
+//	`if (psDeviceFlags.test(rsDrawDynamic))`); the per-object test is the cascade frustum against the spatial sphere, R4's
+//	`frustum.testSphere_dirty(spatial->spatial.sphere.P,...R)`; the draw goes through renderable_Render, not a private walk,
+//	because that call is where the game decides WHAT a dynamic object contributes to a shadow pass. CActor::renderable_Render
+//	branches on `::Render->active_phase() == 0` and takes the AllowActorShadow arm otherwise, which puts the first-person player's
+//	body, active item and attachments in the map at all; its own gate is `ps_actor_shadow_flags.test(1)` (the `r__actor_shadow`
+//	cvar) plus `get_generation() == GENERATION_R2` - R5 reports R2 and a non-9.0 dx level, so the arm fires here with no
+//	renderer-side flag. Nothing about the player is special-cased below. HOM is deliberately not consulted: R4 gates its HOM test
+//	on `i_mask[fl_normal]`, and the cascade graph's mask has fl_normal FALSE ({true,false,false,false,true,false,false} in
+//	r_sun_cascades.h) - an occluder between the CAMERA and a caster says nothing about the SUN.
+//
+//	smap_leak_rebind: see the header declaration comment. Behaviour-identical extraction of the 3x-duplicated render-scope-leak
+//	rebind.
 void CRender::smap_leak_rebind(ID3DDepthStencilView* zb, const Fmatrix& xform)
 {
 	RCache.set_RT(nullptr, 0);
@@ -2012,7 +1910,7 @@ void CRender::render_smap_dynamic(u32 cascade, u32& considered)
 	g_SpatialSpace->q_frustum(m_smap_dyn_casters, ISpatial_DB::O_ORDERED,
 	                          STYPE_RENDERABLE | STYPE_RENDERABLESHADOW,
 	                          m_sun_frustum[cascade]);
-	//	4A-0b: query cost vs the renderable_Render loop below.
+	//	Query cost vs the renderable_Render loop below.
 	const u64 dyn_render_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 	if (RenderDebug::Enabled())
 	{
@@ -2138,21 +2036,14 @@ void CRender::render_rain_smap()
 	//	Relative budget: this runs mid-frame with the ring already loaded, so
 	//	an absolute threshold like the sun walk's would never admit a draw.
 	const VkDeviceSize budget = ConstantRingVK.cursor + ConstantRingVK.slice_size / 8;
-	//	Sector-scoped admission, R4 parity (r4_R_rain.cpp's `GMRainWet.
-	//	traverse(pOutdoorSector, rainwet_cull_frustum, rainwet_cull_COP,
-	//	rainwet_cull_xform)`) and the same retrofit spot/point shadows already
-	//	got in (gather_sector_casters below) - this walk was never ported, so
-	//	it kept sphere-testing and real- drawing every one of the level's
-	//	~28,718 flat statics every rainy frame regardless of sector
-	//	reachability. Seeded at pOutdoorSector (R4 seeds the same way, never
-	//	the visible camera sector - rain shelter is an outdoor-only concept);
-	//	`eye` as vBase, this pass's own shadow-view anchor, exactly what
-	//	render_spot_smap/render_point_smap pass as vBase for their own L->
-	//	get_position() and what build_sun_xform's caller passes GetSun
-	//	Position() for; F/m_rain_xform the identical ortho box/combine already
-	//	built above - no projection/fit/bias constant touched. Falls back to
-	//	the flat Visuals[] walk when pOutdoorSector is null (no level loaded),
-	//	gather_sector_casters' own documented contract.
+	//	Sector-scoped admission, R4 parity (r4_R_rain.cpp's `GMRainWet.traverse(pOutdoorSector, rainwet_cull_frustum,
+	//	rainwet_cull_COP, rainwet_cull_xform)`) and the same treatment spot/point shadows get (gather_sector_casters below): without it
+	//	this walk would sphere-test and draw every one of the level's static visuals each rainy frame regardless of sector
+	//	reachability. Seeded at pOutdoorSector (R4 seeds the same way, never the visible camera sector - rain shelter is an
+	//	outdoor-only concept); `eye` as vBase, this pass's shadow-view anchor, exactly what render_spot_smap/render_point_smap pass as
+	//	vBase for their L->get_position() and what build_sun_xform's caller passes GetSunPosition() for; F/m_rain_xform the identical
+	//	ortho box/combine built above - no projection/fit/bias constant touched. Falls back to the Visuals[] walk when pOutdoorSector
+	//	is null (no level loaded), gather_sector_casters' own documented contract.
 	static xr_vector<dxRender_Visual*> rain_casters;
 	//	SmapSplit gather bucket - see gather_sector_casters' own declaration
 	//	comment (r5.h) for the sector-scoped candidate set this builds.
@@ -2168,27 +2059,16 @@ void CRender::render_rain_smap()
 		g_smap_split_sectors_reached[SMAP_SPLIT_RAIN] += rain_gather_stats.sectors_visited;
 	}
 
-	//	Render_smap_static is the exact cull/resolve/draw body the old inline
-	//	loop duplicated (type/shader/noshadow skip, frustum test, budget break,
-	//	then resolve+draw) - reusing it rather than forking a second copy of
-	//	that logic for one caller. out_cache is required non-null but unused
-	//	past this call: rain has no per-slot settle/ freeze cache like
-	//	CLight_R5 (it re-walks every rainy frame either way), so a scratch sink
-	//	is correct here, not a second cache. apply_ssa_discard=true here only.
-	//	Re-derivation confirmed the sector-scoped candidate set (~28k on an
-	//	open-exterior map) is essentially the full pre-flat Visuals[] walk
-	//	again (pOutdoorSector's own root subtree already covers virtually the
-	//	whole level outdoors), so this pass's only remaining admission filter
-	//	was the plain ortho-frustum sphere test - unlike R4, whose
-	//	r4_R_rain.cpp shelter capture goes through the SAME
-	//	r_dsgraph_capture_static->add_Static-> r_dsgraph_insert_static path
-	//	every other R4 static-shadow walk uses, which additionally rejects sub-
-	//	pixel-on-screen casters via r_ssaDISCARD + its gradient fade. Rain's
-	//	ortho box is wide enough (forward-biased square of side 2*range) for
-	//	that gap to matter far more here than for a spot/ point light's narrow
-	//	cone - see render_smap_static's own declaration comment (r5.h) for why
-	//	spot/point are intentionally left at the default (false) this round: a
-	//	documented, still-open R4 parity gap, not silently accepted.
+	//	render_smap_static is the exact cull/resolve/draw body (type/shader/noshadow skip, frustum test, budget break, then
+	//	resolve+draw), reused here rather than forking a second copy for one caller. out_cache is required non-null but unused past
+	//	this call: rain has no per-slot settle/freeze cache like CLight_R5 (it re-walks every rainy frame either way), so a scratch
+	//	sink is correct. apply_ssa_discard=true is passed here and by render_smap_static_cached for spot/point (see
+	//	render_smap_static's declaration comment, r5.h). The sector-scoped candidate set (~28k on an open-exterior map) is essentially
+	//	the full Visuals[] walk again (pOutdoorSector's root subtree covers virtually the whole level outdoors), so without it this
+	//	pass's only admission filter would be the plain ortho-frustum sphere test - unlike R4, whose r4_R_rain.cpp shelter capture goes
+	//	through the SAME r_dsgraph_capture_static->add_Static->r_dsgraph_insert_static path every other R4 static-shadow walk uses,
+	//	which additionally rejects sub-pixel-on-screen casters via r_ssaDISCARD + its gradient fade. Rain's ortho box (forward-biased
+	//	square of side 2*range) is wide enough for that gap to matter far more than for a spot/point light's narrow cone.
 	u32 considered = 0, draws = 0, ssa_rejected = 0;
 	static xr_vector<CachedStaticCasterDraw> rain_draw_scratch;
 	render_smap_static(gathered ? rain_casters : Visuals, F, budget, considered, draws, "rain", &rain_draw_scratch,
@@ -2241,20 +2121,13 @@ void CRender::build_spot_xform(CLight_R5* L, Fmatrix& xform, CFrustum& frustum)
 
 	Fmatrix V, P;
 	V.build_camera_dir(pos, dir, up);
-	//	R4's line, verbatim in shape (light.cpp:light::export_):
-	//	build_projection(cone + tan_shift, 1.f, virtual_size, range + EPS_S)
-	//	The near plane is the light's OWN virtual_size (default 0.1), not a
-	//	hardcoded 0.05. That constant is what broke shadowed spot lights: a 500
-	//	far/near ratio pushes almost all depth precision into the first few
-	//	centimetres, and the probe measured a point 0.3 m out at NDC depth
-	//	0.836 with the far probe at 0.998 - the entire rest of the light's
-	//	range squeezed into 0.16 of the buffer. Surfaces metres apart then
-	//	differ by thousandths, the flat 0.0015 bias swamps them, and the light
-	//	shadows itself. Halving the ratio is not a tuning nicety here; it is
-	//	the difference between a usable depth map and noise.
-	//	tan_shift widens the shadow frustum past the lit cone so casters at the
-	//	cone edge are captured. R4 uses 11.5 deg for POINT and 3.5 deg
-	//	otherwise; R5 has no OMNIPART type, so the SPOT value applies here.
+	//	R4's line, verbatim in shape (light.cpp:light::export_): build_projection(cone + tan_shift, 1.f, virtual_size, range + EPS_S)
+	//	The near plane is the light's OWN virtual_size (default 0.1), not a hardcoded 0.05: a 500 far/near ratio pushes almost all depth
+	//	precision into the first few centimetres (a point 0.3 m out lands at NDC depth 0.836 with the far probe at 0.998 - the whole
+	//	rest of the range squeezed into 0.16 of the buffer), so surfaces metres apart differ by thousandths, the flat 0.0015 bias
+	//	swamps them, and the light shadows itself. Halving the ratio is the difference between a usable depth map and noise.
+	//	tan_shift widens the shadow frustum past the lit cone so casters at the cone edge are captured. R4 uses 11.5 deg for POINT and
+	//	3.5 deg otherwise; R5 has no OMNIPART type, so the SPOT value applies here.
 	const float tan_shift = 0.0610865f; // deg2rad(3.5f), R4's non-point value
 	const float far_plane = _max(L->get_range(), 1.f) + EPS_S;
 	const float near_plane = _max(L->get_virtual_size(), 0.01f);
@@ -2289,37 +2162,23 @@ static const Fvector r5_point_face_up[6] = {
 	{0.f, 1.f, 0.f}, {0.f, 1.f, 0.f},
 };
 
-//	One face of a point light's six-face shadow decomposition - see the r5.h
-//	declaration for what this ports and why. Same shape as build_spot_xform
-//	immediately above (view + perspective projection + frustum), with two
-//	substitutions: a fixed face axis instead of the light's own direction, and
-//	cone = PI_DIV_2 (R4's omnipart[f]->set_cone, light.cpp - a face covers a
-//	90 degree wedge, not the light's own cone).
+//	One face of a point light's six-face shadow decomposition - see the r5.h declaration for what this ports and why. Same
+//	shape as build_spot_xform immediately above (view + perspective projection + frustum), with two substitutions: a fixed face
+//	axis instead of the light's own direction, and cone = PI_DIV_2 (R4's omnipart[f]->set_cone, light.cpp - a face covers a 90
+//	degree wedge, not the light's own cone).
 //
-//	Margin: R4's OMNIPART tan_shift of 0.3f (light.cpp xform_calc, "enlarge
-//	the shadow map frustum to include also displaced pixels and the pixels
-//	neighbor to the examining one"), applied verbatim. An earlier revision
-//	replaced it with a 1 degree float-precision allowance, reasoning that
-//	the wedge partition here is exact geometry (du_sphere_part hulls tile
-//	the sphere with no overlap - true) and so the map only needs to contain
-//	the wedge (false). The consumer is the mounted accum_base.ps: it pushes
-//	the receiver along its normal (SSFX_SHADOWS bias, 0.025 + ssfx_shadow_bias
-//	scaled) BEFORE projecting through m_shadow, then shadow.h's shadow_pcss
-//	searches a PCSS_PIXEL-texel neighbourhood around that point. Both move
-//	the tap past the wedge plane for receivers near it; with a 1 degree
-//	margin those taps leave THIS face's map (each face is its own
-//	rt_point_smap[f]) and smp_smap's CLAMP returns its edge texel - the
-//	depth at the wedge plane, not the occluder on the receiver's own ray -
-//	along every wedge boundary. Symptom:
-//	straight dark/bright rays converging on every shadowed point light,
-//	worst while the light moves (the clamped edge texel changes per frame).
-//	The mechanism above is the shadow SAMPLING, derived from the consumer
-//	rather than from an A/B: forcing point_shadow_active FALSE cannot separate
-//	sampling from hull topology, because that also swaps this light's six
-//	R5_LV_SPHERE_PART wedge draws for one R5_LV_SPHERE.
-//	The margin is the mechanism R4's 0.3f was calibrated for; both
-//	renderers mount the same corpus. The camera-cull frustum below is built
-//	from the same widened matrix, so the caster set widens with the map.
+//	Margin: R4's OMNIPART tan_shift of 0.3f (light.cpp xform_calc, "enlarge the shadow map frustum to include also displaced
+//	pixels and the pixels neighbor to the examining one"), applied verbatim. A 1 degree float-precision allowance is NOT enough,
+//	even though the wedge partition is exact geometry (du_sphere_part hulls tile the sphere with no overlap) and the map only
+//	needs to contain the wedge: the consumer is the mounted accum_base.ps, which pushes the receiver along its normal
+//	(SSFX_SHADOWS bias, 0.025 + ssfx_shadow_bias scaled) BEFORE projecting through m_shadow, then shadow.h's shadow_pcss searches a
+//	PCSS_PIXEL-texel neighbourhood around that point. Both move the tap past the wedge plane for receivers near it; with a 1
+//	degree margin those taps leave THIS face's map (each face is its own rt_point_smap[f]) and smp_smap's CLAMP returns its edge
+//	texel - the depth at the wedge plane, not the occluder on the receiver's own ray - along every wedge boundary: straight
+//	dark/bright rays converging on every shadowed point light, worst while the light moves. (Forcing point_shadow_active FALSE
+//	cannot separate this sampling mechanism from hull topology, since it also swaps the light's six R5_LV_SPHERE_PART wedge draws
+//	for one R5_LV_SPHERE.) The margin is the mechanism R4's 0.3f was calibrated for; both renderers mount the same corpus. The
+//	camera-cull frustum below is built from the same widened matrix, so the caster set widens with the map.
 void CRender::build_point_xform(CLight_R5* L, u32 face, Fmatrix& xform, CFrustum& frustum,
                                 Fvector& out_center, float& out_radius)
 {
@@ -2360,38 +2219,28 @@ void CRender::build_point_xform(CLight_R5* L, u32 face, Fmatrix& xform, CFrustum
 	out_center = pos;
 }
 
-//	4A-3: is this face's whole lit wedge outside the camera frustum `cam`?
+//	Is this face's whole lit wedge outside the camera frustum `cam`?
 //
-//	`cam` MUST be built by the caller from the CURRENT frame's Device.
-//	mFullTransform with FRUSTUM_P_LRTB | FRUSTUM_P_FAR and NO near plane - the
-//	matrix phase_accumulate's accumulate draws project the wedge hull with
-//	(r5_accum_set_volume_xform: wvp = Device.mFullTransform * hull world), not
-//	the once-per-frame ViewBase the retired Tier-1 cull used (15affe51).
+//	`cam` MUST be built by the caller from the CURRENT frame's Device.mFullTransform with FRUSTUM_P_LRTB | FRUSTUM_P_FAR and NO
+//	near plane - the matrix phase_accumulate's accumulate draws project the wedge hull with (r5_accum_set_volume_xform: wvp =
+//	Device.mFullTransform * hull world), not the once-per-frame ViewBase a whole-light cull would use.
 //
-//	What it culls: the face's accumulate draw. That draw rasterises the
-//	R5_LV_SPHERE_PART hull and nothing else (the shadow map of face f is
-//	sampled only by face f's own hull draw; each draw reads one map), so if the
-//	hull has no fragment inside the camera clip volume, face f's depth map and
-//	draw cannot change the image.
+//	What it culls: the face's accumulate draw. That draw rasterises the R5_LV_SPHERE_PART hull and nothing else (the shadow map of
+//	face f is sampled only by face f's own hull draw; each draw reads one map), so if the hull has no fragment inside the camera
+//	clip volume, face f's depth map and draw cannot change the image.
 //
-//	Bound: a box that contains the hull for ANY orientation of its lateral
-//	frame. Every hull vertex (du_sphere_part_vertices, scaled by 2*range)
-//	satisfies (a) its offset from the light has length <= range*(1 + 1.6e-6)
-//	and (b) its coordinate along the face axis is >= 0. A ball of radius R
-//	around the light is inside the cube of half-width R on every world axis, so
-//	the hull lies in [pos-m, pos+m] on the two lateral axes, [pos, pos+m] on the
-//	face axis (+ face; mirrored for - faces), where R = max(range,1)+EPS_S >=
-//	range (build_point_xform's own far/radius value) and m = 1.05*R is the 5%
-//	margin. The face axis gets kApexSlack behind the light so a camera sitting
-//	exactly on the light cannot be rejected by float noise in the plane test.
-//	Deliberately NOT the shadow frustum: the map's widened (tan_shift 0.3)
-//	pyramid reaches 1.36*R laterally, but pixels outside the hull are never
-//	shaded from this face, so widening the bound to it would only cull less.
+//	Bound: a box that contains the hull for ANY orientation of its lateral frame. Every hull vertex (du_sphere_part_vertices,
+//	scaled by 2*range) satisfies (a) its offset from the light has length <= range*(1 + 1.6e-6) and (b) its coordinate along the
+//	face axis is >= 0. A ball of radius R around the light is inside the cube of half-width R on every world axis, so the hull
+//	lies in [pos-m, pos+m] on the two lateral axes, [pos, pos+m] on the face axis (+ face; mirrored for - faces), where R =
+//	max(range,1)+EPS_S >= range (build_point_xform's own far/radius value) and m = 1.05*R is the 5% margin. The face axis gets
+//	kApexSlack behind the light so a camera sitting exactly on the light cannot be rejected by float noise in the plane test.
+//	Deliberately NOT the shadow frustum: the map's widened (tan_shift 0.3) pyramid reaches 1.36*R laterally, but pixels outside
+//	the hull are never shaded from this face, so widening the bound to it would only cull less.
 //
-//	Mask: testAABB reads/clears test_mask bit i for planes[i]; the mask starts
-//	as cam.getMask() = (1<<p_count)-1, the same convention every other frustum
-//	caller in this file uses (e.g. the walk's `u32 mask = fr.getMask()`). Only
-//	fcvNone rejects; fcvPartial and fcvFully both keep the face.
+//	Mask: testAABB reads/clears test_mask bit i for planes[i]; the mask starts as cam.getMask() = (1<<p_count)-1, the same
+//	convention every other frustum caller in this file uses (e.g. the walk's `u32 mask = fr.getMask()`). Only fcvNone rejects;
+//	fcvPartial and fcvFully both keep the face.
 bool CRender::point_face_camera_culled(const CLight_R5* L, u32 face, const CFrustum& cam) const
 {
 	VERIFY(face < 6);
@@ -2417,33 +2266,24 @@ bool CRender::point_face_camera_culled(const CLight_R5* L, u32 face, const CFrus
 	return fcvNone == cam.testAABB(bb, mask);
 }
 
-//	R4's light::optimize_smap_size, ported. `sphere_P`/`sphere_R` are the
-//	REGISTRATION sphere R4 reads out of SpatialComponent->spatial.sphere, and it
-//	is not the same sphere for the two callers: a spot registers on its own
-//	position/range, while one face of a shadowed point light registers as an
-//	OMNIPART child - radius range*M_SQRT1_2, centred that far along the face
-//	axis (CLight_R5::face_sphere). Passing it in rather than deriving it here is
-//	what lets each caller supply its own without this helper knowing which kind
-//	of light it is serving. The ssa NUMERATOR stays _sqr(range) - the light's
-//	own range - for both, exactly as R4 writes it: only the distance and the
-//	radius come from the sphere. `direction`/`cone` are the light's own aim/FOV
-//	for a spot (get_direction()/get_cone()), or this face's fixed axis/PI_DIV_2
-//	for a point face (light.cpp's omnipart set_cone(PI_DIV_2) - NOT this file's
-//	own wedge_margin-padded projection FOV a few lines above, a different
-//	R5-only construction for a different purpose). `slot` indexes
-//	L->m_smap_size[] for R4's own hysteresis - spot uses slot 0 only, point one
-//	independent slot per face. SMAP_adapt_min/optimal/max below are R4's own
-//	literals, not re-derived constants - R5 has no equivalent header this
-//	checkout shares with R4, so they are ported verbatim rather than computed.
-//	Non-static: external linkage required to match the CLight_R5 friend
-//	declaration (r5.h) that grants this helper m_smap_size access.
+//	R4's light::optimize_smap_size, ported. `sphere_P`/`sphere_R` are the REGISTRATION sphere R4 reads out of
+//	SpatialComponent->spatial.sphere, which differs per caller: a spot registers on its own position/range, while one face of a
+//	shadowed point light registers as an OMNIPART child - radius range*M_SQRT1_2, centred that far along the face axis
+//	(CLight_R5::face_sphere). Passing it in lets each caller supply its own without this helper knowing which kind of light it
+//	serves. The ssa NUMERATOR stays _sqr(range) - the light's own range - for both, as R4 writes it: only the distance and the
+//	radius come from the sphere. `direction`/`cone` are the light's own aim/FOV for a spot (get_direction()/get_cone()), or this
+//	face's fixed axis/PI_DIV_2 for a point face (light.cpp's omnipart set_cone(PI_DIV_2) - NOT this file's wedge_margin-padded
+//	projection FOV above, a different R5-only construction). `slot` indexes L->m_smap_size[] for R4's hysteresis - spot uses slot
+//	0 only, point one independent slot per face. SMAP_adapt_min/optimal/max below are R4's own literals (R5 shares no equivalent
+//	header with R4), ported verbatim. Non-static: external linkage is required to match the CLight_R5 friend declaration (r5.h)
+//	that grants this helper m_smap_size access.
 u32 r5_compute_smap_size(CLight_R5* L, const Fvector& sphere_P, float sphere_R,
                          const Fvector& direction, float cone, u32 slot)
 {
 	constexpr u32 SMAP_adapt_min = 768;
 	constexpr u32 SMAP_adapt_optimal = 768;
 	//	Shared with phase_accumulate's FULLSIZE-vs-NORMAL pick
-	//	(r5_rendertarget.cpp) - see R5_SMAP_ADAPT_MAX's own comment (r5.h).
+	//	(r5_rendertarget_accum.cpp) - see R5_SMAP_ADAPT_MAX's own comment (r5.h).
 	constexpr u32 SMAP_adapt_max = R5_SMAP_ADAPT_MAX;
 
 	//	R4's optimize_smap_size returns before touching anything for a HUD-mode
@@ -2514,16 +2354,11 @@ static void r5_render_smap_dynamic(CLight_R5* L, const CFrustum& F,
 static void r5_render_spot_smap_detail(CLight_R5* L);
 static void r5_render_point_smap_detail(CLight_R5* L, u32 face);
 
-//	Per-light caster-count split (static/dynamic/detail), read by
-//	r5_rendertarget.cpp's phase_accumulate light loop to build the per-slot
-//	smap census. render_spot_smap's own considered/draws out-params are already
-//	a per-light total (reset at the top of every call) but fold static+dynamic
-//	together; splitting them without changing that out-param signature
-//	(declared in r5.h, not owned by this port) means capturing the static
-//	subtotal here, before the dynamic walk below adds to the same counters.
-//	Plain externs rather than a new struct/header, same reasoning as
-//	r5_render_smap_dynamic's own file-local scoping above: this stays inside
-//	r5.cpp.
+//	Per-light caster-count split (static/dynamic/detail), read by phase_accumulate's light loop (r5_rendertarget_accum.cpp) to
+//	build the per-slot smap census. render_spot_smap's considered/draws out-params are already a per-light total (reset at the top
+//	of every call) but fold static+dynamic together; splitting them without changing that out-param signature (declared in r5.h)
+//	means capturing the static subtotal here, before the dynamic walk below adds to the same counters. Plain externs rather than a
+//	new struct/header.
 u32 g_spot_smap_static_considered = 0;
 u32 g_spot_smap_static_draws = 0;
 u32 g_spot_smap_dynamic_considered = 0;
@@ -2538,17 +2373,12 @@ bool g_spot_smap_detail_ran = false;
 //	matching R4's static-insert leaf gate for spot shadows.
 u32 g_spot_smap_static_ssa_rejected = 0;
 
-//	Same shape as the spot globals above, one call (render_point_smap) later -
-//	a PER-FACE static subtotal, not a per-round one: render_point_smap runs
-//	once per face, resets these at its own top (before its early-out guards,
-//	matching g_spot_smap_static_considered's reset position), and the caller
-//	(r5_rendertarget.cpp's phase_accumulate, which already sums
-//	considered/draws across all six faces into
-//	point_faces_considered/point_faces_drawn) accumulates these two into its
-//	own point_faces_static_considered/_draws right after each of its six calls
-//	- the acceptance bar the contract names ("considered = gathered- set size")
-//	needs a value that is NOT also carrying the dynamic walk's delta the way
-//	the combined per-face considered/draws out-params already do.
+//	Same shape as the spot globals above, for render_point_smap: a PER-FACE static subtotal, not a per-round one.
+//	render_point_smap runs once per face and resets these at its own top (before its early-out guards, matching
+//	g_spot_smap_static_considered's reset position); the caller (phase_accumulate, r5_rendertarget_accum.cpp, which already sums
+//	considered/draws across all six faces into point_faces_considered/point_faces_drawn) accumulates these two into its own
+//	point_faces_static_considered/_draws right after each of its six calls. They carry a value that is NOT also carrying the
+//	dynamic walk's delta, as the combined per-face considered/draws out-params do.
 u32 g_point_smap_static_considered = 0;
 u32 g_point_smap_static_draws = 0;
 //	Per-face SSA-discard reject counter, same shape as
@@ -2623,7 +2453,7 @@ u64 g_smap_face_dynamic_ticks = 0;
 u64 g_smap_face_detail_ticks = 0;
 u32 g_smap_face_passes = 0;
 
-//	4A-3 per-face camera-cull census. Written by CRenderTarget::phase_accumulate's
+//	Per-face camera-cull census. Written by CRenderTarget::phase_accumulate's
 //	six-face loop (extern there), printed and zeroed by CRender::Render's census
 //	block as 'VK point smap: X/Y faces camera-culled'. `tested` = faces of a
 //	cull-eligible light (shadowed point light, not volumetric, not HUD) whose wedge
@@ -2639,8 +2469,8 @@ u32 g_point_light_cull_tested = 0;
 u32 g_point_light_cull_all = 0;
 u32 g_point_face_failed = 0;
 u32 g_point_light_cull_exempt = 0;
-//	4B-HWOCC-2 occlusion census, -dxdebug only (every increment is gated on
-//	RenderDebug::Enabled() at the site), printed and zeroed once per window next to the 4A-3
+//	Occlusion census, -dxdebug only (every increment is gated on
+//	RenderDebug::Enabled() at the site), printed and zeroed once per window next to the per-face camera-cull
 //	line above as 'VK light occq:'. Written by CRenderTarget::phase_occq (eligible,
 //	queried, exempt, pop-in resets), CRender::occq_apply_harvest (res_*) and
 //	CRenderTarget::phase_accumulate (shadowed_rendered, would_hide).
@@ -2648,7 +2478,7 @@ u32 g_point_light_cull_exempt = 0;
 //	                   camera-inside rule intervened: an active shadowed
 //	                   point/spot light that survived EVERY cheap reject
 //	                   phase_accumulate applies (LOD, sector, fog, behind-Z,
-//	                   off-screen scissor, 4A-3 camera cull) and is not exempt.
+//	                   off-screen scissor, camera cull) and is not exempt.
 //	  faces_queried    of those, faces that got a hull draw + query this frame.
 //	  faces_exempt     faces of otherwise-eligible lights skipped as exempt
 //	                   (volumetric, player torch, HUD, !get_occq_mode()). Reported
@@ -2670,7 +2500,7 @@ u32 g_point_light_cull_exempt = 0;
 //	                   mode 2; in mode 1 the gated faces are no longer rendered, so
 //	                   R and W shrink to the exempt lights' faces.
 //	  pop_resets       stale-hidden faces reset to visible (R5_OCCQ_STALE_FRAMES).
-//	  gated_faces      4B-HWOCC-3, mode 1 only (0 in mode 2): faces phase_accumulate
+//	  gated_faces      mode 1 only (0 in mode 2): faces phase_accumulate
 //	                   skipped on the gate (a spot counts as one face).
 //	                   smap_static_prefetch is not counted: it only declines
 //	                   worker jobs. Window total, printed per frame.
@@ -2690,7 +2520,7 @@ u32 g_occq_shadowed_rendered = 0;
 u32 g_occq_would_hide = 0;
 u32 g_occq_pop_resets = 0;
 
-//	4B-HWOCC-2 pending table and harvest. Contract: r5.h (CRender::m_occq_pending),
+//	Pending table and harvest. Contract: r5.h (CRender::m_occq_pending),
 //	primitives: vkHW.h (VK_HW::Occq*). Render thread only.
 void CRender::occq_record(u32 idx, CLight_R5* L, u32 face, const OccqIssueDiag* diag)
 {
@@ -2826,7 +2656,7 @@ void CRender::occq_apply_harvest()
 	//	Flip probe (see m_occq_probe, r5.h): a harvest of at least 4 results that
 	//	all agree is a decisive one; a decisive harvest that disagrees with the
 	//	previous decisive one is the moment the whole population changed verdict.
-	//	S2.7a: that harvest gets the full report (occq_log_harvest), and any other
+	//	That harvest gets the full report (occq_log_harvest), and any other
 	//	harvest with results gets its summary once per 10 s as 'VK occq probe:'.
 	if (RenderDebug::Enabled())
 	{
@@ -2854,7 +2684,7 @@ void CRender::occq_apply_harvest()
 	m_occq_pending_used[slot] = 0;
 }
 
-//	S2.7a (occq false-visible root cause). Report of one harvest, -vkdebug only.
+//	(occq false-visible root cause). Report of one harvest, -vkdebug only.
 //	Lines (grep tokens), one flip = the first four kinds back to back:
 //	  VK light occq flip: ...   unchanged legacy line (regime, counts, camera, raw min/p50/max).
 //	  VK occq probe: ...        same summary for a non-flip harvest, at most once per 10 s.
@@ -2864,17 +2694,17 @@ void CRender::occq_apply_harvest()
 //	Reading `stats` (each is a count of this harvest's non-Invalid results):
 //	  distinct lights/raw/wvp/ring_off   how many different values the harvest holds. Identical raw
 //	      counts across different lights with different wvp = the GPU measured the same pixels.
-//	  same ring_off but different wvp (H2-GPU)   a hull whose constant-ring offset equals an earlier
+//	  same ring_off but different wvp   a hull whose constant-ring offset equals an earlier
 //	      hull's though its matrix differs: the draw bound the earlier hull's constants.
-//	  same wvp across different lights (H2-CPU)   the CPU built the same matrix for two lights.
-//	  one light's faces with the same raw (H5)   faces of one light, with different matrices, that
+//	  same wvp across different lights   the CPU built the same matrix for two lights.
+//	  one light's faces with the same raw   faces of one light, with different matrices, that
 //	      returned an identical count: a counter that repeated rather than measured.
 //	  shadow!=wvp / ring!=shadow   the VS shadow, or the bytes read back from the ring slice, do not
 //	      hold the matrix phase_occq set (ring reads cover the first R5_OCCQ_DIAG_RING_READS hulls
 //	      of the frame only: write-combined memory).
 //	Reading `scope`: `depth image == scene depth image` must read match; a depth cleared in the
 //	issue frame with `opens earlier` small is normal (the G-buffer clear), one cleared AFTER the scene
-//	pass or on another view is H1. `viewport override` must be 0x0 and `scissor` off for a hull.
+//	pass or on another view means the hulls tested the wrong depth. `viewport override` must be 0x0 and `scissor` off for a hull.
 void CRender::occq_log_harvest(u32 slot, const EOccqResult* res, const u64* raw, u32 n, u32 applied_visible,
                                u32 applied_hidden, bool flip, bool to_visible)
 {
@@ -3055,7 +2885,7 @@ bool CRender::light_occq_state_visible(const CLight_R5* L, u32 face) const
 	return f.visible || (Device.dwFrame - f.last_result_frame) > R5_OCCQ_STALE_FRAMES;
 }
 
-//	THE gate predicate (4B-HWOCC-3). TRUE = render this face/light. Only mode 1
+//	THE gate predicate. TRUE = render this face/light. Only mode 1
 //	ever answers FALSE, and only for a shadowed face whose stored verdict is
 //	not visible. Always TRUE for: cvar 0 and 2; SVP/scope frames (phase_occq never
 //	queries them); lights phase_occq exempts (volumetric, HUD, player torch,
@@ -3077,79 +2907,41 @@ bool CRender::light_occq_visible(const CLight_R5* L, u32 face) const
 
 
 
-//	One shadowed spot light's depth pass. Called from CRenderTarget::
-//	phase_accumulate, once per light that wins the frame's
-//	R5_SPOT_SMAP_MAX_LIGHTS cap - see r5.h's comment on that cap for why R5 has
-//	one and R4 does not. Statics, THEN dynamics (r5_render_smap_dynamic below).
-//	A spot's own light volume is small enough that this can afford a caster
-//	walk R4 itself pays for every shadowed spot, unlike the sun's per-cascade
-//	walk which is already the frame's expensive one (see render_smap_dynamic).
-//	the static-caster walk (per-caster frustum cull, budget check,
-//	ShaderElement select, pass loop) that render_spot_smap and
-//	render_point_smap both run identically over Visuals[], differing only in
-//	the NoteBudgetDrop pass name. raw threshold + break cursor rather than a
-//	normalised fraction - see render_scene_smap's own budget-shape note for the
-//	relative-vs-absolute reasoning.: the hierarchy-flattening half of the
-//	sector-scoped caster gather. Recurses through IRenderVisual::
-//	get_children() (Include/xrRender/RenderVisual.h - the default answers
-//	nullptr; FHierrarhyVisual overrides it to return its own `children`, and
-//	FLOD inherits that override unchanged) rather than switching on V->Type the
-//	way shared CDSGraphManager::add_Static does (r__dsgraph_build.cpp): "has
-//	children" and "is a container, not a caster" are the SAME question asked
-//	once through polymorphism, not a MT_HIERRARHY/MT_LOD type check duplicated
-//	here AND in render_smap_static's own filter below. Deliberately does NOT
-//	filter or cull - no shader check, no F.testSphere_dirty, no
-//	MT_HIERRARHY/MT_LOD reject. It only flattens: every node reachable from
-//	`V`, containers included, lands in `out`, verbatim the same shape Visuals[]
-//	itself has (a flat mix of container and leaf entries - LoadVisuals loads
-//	both alike, r5_loader.cpp). render_smap_static's existing per-entry loop
-//	already does every one of those checks correctly for a flat array;
-//	duplicating any of them here would be a second copy of that logic to keep
-//	in sync, not a simplification, and would also silently change what
-//	`considered` counts (the task's own census expectation is "considered =
-//	gathered-set size", not "gathered-and-already-culled-set size"). MT_LOD is
-//	walked exactly like MT_HIERRARHY - never stopped at, never gated on
-//	distance/SSA - because get_children() answers non-null for it too (FLOD:
-//	FHierrarhyVisual, no override). This matches R4's own shadow-map-phase
-//	behaviour, not just convenience: add_Static's MT_LOD case unconditionally
-//	calls add_leafs_Static(pV->children) whenever i_mask[fl_shmap] is set,
-//	regardless of the ssa < r_ssaLOD_A impostor branch above it - a shadow
-//	caster walk always wants an LOD's full-detail children, never its billboard
-//	geometry, and never skips them the way a flat array's "MT_LOD == Type"
-//	reject would if this recursion stopped there instead of descending.
+//	Sector-scoped caster gather: the hierarchy-flattening half. (The static-caster walk, render_smap_static, uses a raw
+//	threshold + break cursor rather than a normalised fraction - see render_scene_smap's budget-shape note.) Recurses through
+//	IRenderVisual::get_children() (Include/xrRender/RenderVisual.h - the default answers nullptr; FHierrarhyVisual overrides it to
+//	return its own `children`, and FLOD inherits that override unchanged) rather than switching on V->Type the way shared
+//	CDSGraphManager::add_Static does (r__dsgraph_build.cpp): "has children" and "is a container, not a caster" are the SAME
+//	question asked once through polymorphism, not a MT_HIERRARHY/MT_LOD type check duplicated here AND in render_smap_static's own
+//	filter. Deliberately does NOT filter or cull - no shader check, no F.testSphere_dirty, no MT_HIERRARHY/MT_LOD reject. It only
+//	flattens: every node reachable from `V`, containers included, lands in `out`, the same shape Visuals[] itself has (a flat mix
+//	of container and leaf entries - LoadVisuals loads both alike, r5_loader.cpp). render_smap_static's per-entry loop already does
+//	every one of those checks for a flat array; duplicating any here would be a second copy to keep in sync and would silently
+//	change what `considered` counts ("considered = gathered-set size", not "gathered-and-already-culled-set size").
+//	MT_LOD is walked exactly like MT_HIERRARHY - never stopped at, never gated on distance/SSA - because get_children() answers
+//	non-null for it too (FLOD: FHierrarhyVisual, no override). This matches R4's shadow-map-phase behaviour: add_Static's MT_LOD
+//	case unconditionally calls add_leafs_Static(pV->children) whenever i_mask[fl_shmap] is set, regardless of the ssa <
+//	r_ssaLOD_A impostor branch above it - a shadow caster walk always wants an LOD's full-detail children, never its billboard
+//	geometry.
 namespace
 {
-	//	Prune with the caller's frustum AT EVERY NODE, exactly as R4 does. R4's
-	//	static shadow capture is a single add_Static(sector->root(), frustum,
-	//	mask) call whose every level tests frustum.testSAABB(vis.sphere.P,
-	//	vis.sphere.R, vis.box.data(), planes) and returns on fcvNone, recursing
-	//	only into partially-visible containers and switching to the untested
-	//	add_leafs_Static once a node is fcvFully inside. This enumeration
-	//	previously had NO test: it flattened the whole reachable tree, one
-	//	xr_set insert per visual, and left every check to render_smap_static's
-	//	per-entry loop. Why that mattered, measured: an 8 m muzzle-flash point
-	//	light moves every frame, so set_position zeroes m_static_caster_frames
-	//	(r5.h) and the FRESH branch re-gathers all six faces every frame. On an
-	//	open map the seed is pOutdoorSector, whose subtree is effectively the
-	//	level's whole static set, so each face enumerated ~28,422 visuals -
-	//	about 341,000 red-black inserts per frame across six faces and two
-	//	lights. '* VK smap face' attributed 32.84 ms of a 33.15 ms smapP to
-	//	this step while the caster draw loop inside it measured 0.72 ms (vk-
-	//	cold-dxdebug.log 07, firing at the pond). Output- identical, which is
-	//	why it is safe: vis.box encloses every descendant, so a node the
-	//	frustum rejects cannot contain a leaf the frustum would accept - the
-	//	same enclosure property R4's own recursion depends on.
-	//	render_smap_static still applies its per-leaf testSphere_dirty, SSA
-	//	gate and element resolve to everything that survives, so the admitted
-	//	caster set does not change; only the number of candidates walked to
-	//	find it does. NOTE for census readers: the 'considered' column
-	//	therefore now counts the PRUNED candidate set (R4's own semantic - it
-	//	never counted unreachable subtrees either), not the flat reachable-tree
-	//	size it reported before this landed.
-	//	3A-3: runs over the dense walk tables (CRender::m_walk_*) with a
-	//	per-walk stamp for dedup instead of a per-call xr_set. Thread-safe: it
-	//	reads the shared visuals strictly read-only, so independent calls with
-	//	their own R5_WalkScratch run concurrently (3A-4 local-light jobs).
+	//	Prune with the caller's frustum AT EVERY NODE, exactly as R4 does. R4's static shadow capture is a single
+	//	add_Static(sector->root(), frustum, mask) call whose every level tests frustum.testSAABB(vis.sphere.P, vis.sphere.R,
+	//	vis.box.data(), planes) and returns on fcvNone, recursing only into partially-visible containers and switching to the untested
+	//	add_leafs_Static once a node is fcvFully inside. Without the test the enumeration flattens the whole reachable tree, one xr_set
+	//	insert per visual, and leaves every check to render_smap_static's per-entry loop - which matters: an 8 m muzzle-flash point
+	//	light moves every frame, so set_position zeroes m_static_caster_frames (r5.h) and the FRESH branch re-gathers all six faces
+	//	every frame; on an open map the seed is pOutdoorSector, whose subtree is effectively the level's whole static set, so each
+	//	face would enumerate ~28k visuals (~341k red-black inserts per frame across six faces and two lights) while the caster draw
+	//	loop inside measures under a millisecond. Output-identical, hence safe: vis.box encloses every descendant, so a node the
+	//	frustum rejects cannot contain a leaf the frustum would accept - the same enclosure property R4's recursion depends on.
+	//	render_smap_static still applies its per-leaf testSphere_dirty, SSA gate and element resolve to everything that survives, so
+	//	the admitted caster set does not change; only the number of candidates walked does. NOTE for census readers: the
+	//	'considered' column counts the PRUNED candidate set (R4's own semantic - it never counted unreachable subtrees either), not
+	//	the flat reachable-tree size.
+	//	Runs over the dense walk tables (CRender::m_walk_*) with a per-walk stamp for dedup instead of a per-call xr_set. Thread-safe:
+	//	it reads the shared visuals strictly read-only, so independent calls with their own R5_WalkScratch run concurrently
+	//	(local-light jobs).
 	struct R5GatherCtx
 	{
 		const xr_vector<dxRender_Visual*>& visuals;
@@ -3179,7 +2971,7 @@ namespace
 		dxRender_Visual* V = G.visuals[vi];
 		//	Non-const because CFrustum::testSAABB takes its centre by non-const
 		//	reference and reduces test_mask in place; a stack copy keeps the
-		//	shared visual untouched (hazard 3).
+		//	shared visual untouched.
 		Fvector c = V->vis.sphere.P;
 		const EFC_Visible vis = F.testSAABB(c, V->vis.sphere.R, V->vis.box.data(), planes);
 		if (fcvNone == vis)
@@ -3210,7 +3002,7 @@ namespace
 		//	the way R4's add_Static does - see enumerate_visual_tree's comment
 		//	above.
 		const CFrustum* frustum = nullptr;
-		//	Fix: piggybacked is_sector_visible(reach_target) answer - see
+		//	Piggybacked is_sector_visible(reach_target) answer - see
 		//	gather_sector_casters' own declaration comment (r5.h).
 		CSector_R5* reach_target = nullptr;
 		bool* out_reached = nullptr;
@@ -3280,7 +3072,7 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
                                   u32* out_ssa_rejected, ESmapSplitKind kind, bool* out_forward_seen)
 {
 	out_cache->clear();
-	//	Flora-specific local tally, fed into r5_flora_smap_census_add (r5.cpp,
+	//	Flora-specific local tally, fed into r5_flora_smap_census_add (r5_scene.cpp,
 	//	ahead of render_scene_static) at every return below - this function has
 	//	no per-call report of its own (see that aggregator's own comment for
 	//	why: too many calls/frame for a per-call print).
@@ -3301,7 +3093,7 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
 	u32* drawn_count = (kind < SMAP_SPLIT_COUNT) ? &g_smap_split_drawn[kind] : &split_dummy_count;
 	if (RenderDebug::Enabled() && kind < SMAP_SPLIT_COUNT)
 		g_smap_split_gathered[kind] += u32(casters.size());
-	//	W5-D4 rain site (-dxdebug only, measures, never changes submission):
+	//	Rain site (-dxdebug only, measures, never changes submission):
 	//	one pass per call, finished by the destructor on every return below.
 	const bool probe_rain = RenderDebug::Enabled() && SMAP_SPLIT_RAIN == kind;
 	R5MdiRun probe_mdi(r5_mdi_probe().site[3], true, probe_rain);
@@ -3343,7 +3135,7 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
 		//	R4 parity gate, r_dsgraph_insert_static verbatim - opt-in per
 		//	caller (see the declaration comment in r5.h for which callers pass
 		//	true). Same exemption, same hard-cutoff-then-gradient- fade shape
-		//	render_scene_static's own static walk already applies (r5.cpp) - a
+		//	render_scene_static's own static walk already applies (r5_scene.cpp) - a
 		//	caster this rejects is one R4's own r_dsgraph_capture_static would
 		//	never have drawn into ITS shadow/shelter map either, so this only
 		//	removes casters R4 itself already excludes.
@@ -3410,61 +3202,33 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
 		if (out_forward_seen && (E->flags.iPriority / 2 != 0 || E->flags.bStrictB2F))
 			*out_forward_seen = true;
 		step.Switch(draw_accum);
-		//	Pass contract for a static leaf, and it is not the same for this
-		//	walk's three call paths - render_spot_smap and render_point_smap
-		//	through render_smap_static_cached, and render_rain_smap directly.
-		//	r_dsgraph_insert_static (r__dsgraph_build.cpp) resolves the leaf's
-		//	element and then routes on two properties of it: shader_priority
-		//	(iPriority / 2) both gates admission, through
-		//	i_mask[shader_priority], and selects the
-		//	mapStaticPasses[shader_priority][iPass] bucket, while bStrictB2F
-		//	diverts to mapStaticSorted.Sorted before any per-pass enqueue
-		//	happens.
-		//	Spot and point draw a strict leaf ONCE - their phases call
-		//	r_dsgraph_render_graph_sorted (r__dsgraph_render.cpp), which
-		//	reaches it through set_Element's default pass argument, and the
-		//	sun's own inline cascade walk applies the same one-pass bound.
-		//	RAIN draws NEITHER a strict nor a secondary-priority leaf, and for
-		//	ONE reason rather than two special cases: R4's rain capture and
-		//	its drain both cover the priority-0 per-pass graph and nothing
-		//	else. Its graph is constructed with i_mask {deffered, shmap} only
-		//	(GMRainWet, r4.h), so i_mask[fl_forward] is FALSE and a leaf whose
-		//	shader_priority is non-zero is rejected at insert - it never
-		//	enters the rain graph at all; and its draw is the single
-		//	r_dsgraph_render_graph(0) call (r4_R_rain.cpp), so a strict leaf,
-		//	which the insert filed into mapStaticSorted.Sorted, is never
-		//	drained either. Both flags therefore mean the same thing here:
-		//	nothing in R4's rain map, hence the skip below. Those two
-		//	containers are still READ by that phase - they feed the
-		//	bForward_Shadows test that decides whether to OPEN it - but
-		//	nothing ever renders them.
-		//	Nothing else is excluded, on any path: a non-strict, priority-0
-		//	leaf is enqueued per pass and keeps every pass, rain included.
-		//	The empty-pass guard is an invariant guard, not the strict-model
-		//	case: it keeps the bound from indexing passes[0] on a NON-NULL
-		//	element that declares no passes. CResourceManager::_CreateElement
-		//	(ResourceManager.cpp) returns null for an empty pass list, so no
-		//	such element exists today and the guard is defensive. The
-		//	reachable case is a null ENTRY inside a non-empty list, handled
-		//	per pass below.
-		//	Why the one-pass bound is inert for the CURRENT corpus needs BOTH
-		//	mechanisms named; either one alone has already misread as proof.
-		//	(1) A C++ strict-sorting MODEL never reaches the bound:
-		//	CBlender_deffer_model routes an oStrictSorting material to its
-		//	FORWARD arm, whose element switch carries no SE_R2_SHADOW case, so
-		//	the shadow element declares zero passes,
-		//	CResourceManager::_CreateElement returns null, and the !E check
-		//	above drops the leaf. (2) bStrictB2F is not a C++ constant that
-		//	could be reasoned away corpus-wide: Shader.cpp initialises it
-		//	FALSE and CBlender_Compile::SetParams (Blender_Recorder.cpp)
-		//	overwrites it from the blender's serialised oStrictSorting, which
-		//	CBlender::Compile passes for EVERY blender - so the flag is
-		//	per-material data, not code, and any material may carry it.
-		//	Together: the bound is inert only because the strict materials
-		//	that exist resolve to a null shadow element, not because strictness
-		//	is rare or compiled out. A MOUNTED (Lua) strict shadow element
-		//	declaring several passes would reach it; whether the mounted
-		//	corpus contains one is unaudited.
+		//	Pass contract for a static leaf, which differs between this walk's call paths - render_spot_smap and render_point_smap
+		//	through render_smap_static_cached, and render_rain_smap directly. r_dsgraph_insert_static (r__dsgraph_build.cpp) resolves the
+		//	leaf's element and routes on two properties: shader_priority (iPriority / 2) both gates admission, through
+		//	i_mask[shader_priority], and selects the mapStaticPasses[shader_priority][iPass] bucket, while bStrictB2F diverts to
+		//	mapStaticSorted.Sorted before any per-pass enqueue.
+		//	Spot and point draw a strict leaf ONCE: their phases call r_dsgraph_render_graph_sorted (r__dsgraph_render.cpp), which reaches
+		//	it through set_Element's default pass argument, and the sun's inline cascade walk applies the same one-pass bound. RAIN draws
+		//	NEITHER a strict nor a secondary-priority leaf, for ONE reason: R4's rain capture and drain both cover the priority-0 per-pass
+		//	graph and nothing else. Its graph is constructed with i_mask {deffered, shmap} only (GMRainWet, r4.h), so i_mask[fl_forward]
+		//	is FALSE and a leaf whose shader_priority is non-zero is rejected at insert; its draw is the single r_dsgraph_render_graph(0)
+		//	call (r4_R_rain.cpp), so a strict leaf, filed into mapStaticSorted.Sorted, is never drained either. Both flags therefore mean
+		//	the same thing here - nothing in R4's rain map - hence the skip below. (Those two containers are still READ by that phase -
+		//	they feed the bForward_Shadows test that decides whether to OPEN it - but nothing renders them.) Nothing else is excluded on
+		//	any path: a non-strict, priority-0 leaf is enqueued per pass and keeps every pass, rain included.
+		//	The empty-pass guard is an invariant guard, not the strict-model case: it keeps the bound from indexing passes[0] on a
+		//	NON-NULL element that declares no passes. CResourceManager::_CreateElement (ResourceManager.cpp) returns null for an empty
+		//	pass list, so no such element exists and the guard is defensive. The reachable case is a null ENTRY inside a non-empty list,
+		//	handled per pass below.
+		//	Why the one-pass bound is inert for the CURRENT corpus needs BOTH mechanisms named; either alone is easy to misread as proof.
+		//	(1) A C++ strict-sorting MODEL never reaches the bound: CBlender_deffer_model routes an oStrictSorting material to its FORWARD
+		//	arm, whose element switch carries no SE_R2_SHADOW case, so the shadow element declares zero passes,
+		//	CResourceManager::_CreateElement returns null, and the !E check above drops the leaf. (2) bStrictB2F is not a C++ constant
+		//	that could be reasoned away corpus-wide: Shader.cpp initialises it FALSE and CBlender_Compile::SetParams
+		//	(Blender_Recorder.cpp) overwrites it from the blender's serialised oStrictSorting, which CBlender::Compile passes for EVERY
+		//	blender - so the flag is per-material data and any material may carry it. Together: the bound is inert only because the
+		//	strict materials that exist resolve to a null shadow element, not because strictness is rare or compiled out. A MOUNTED (Lua)
+		//	strict shadow element declaring several passes would reach it; whether the mounted corpus contains one is unaudited.
 		if (E->passes.empty())
 			continue;
 		//	Multi-pass census before the rain skip on purpose: for rain the
@@ -3508,16 +3272,16 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
 	return true;
 }
 
-//	3A-4: the pure-CPU cull half of render_smap_static for the local lights'
+//	The pure-CPU cull half of render_smap_static for the local lights'
 //	unbounded-budget fresh walk (no ConstantRingVK budget check - the cached
 //	wrapper passes VkDeviceSize(-1), which can never trip), producing in `J`
 //	exactly what that loop would have drawn, plus the counters it would have
 //	accumulated. No RCache / Vulkan call, no globals written, `phase` never
-//	read (the shadow element is taken directly: hazard 2), frustum tests on a
-//	stack copy of the sphere centre (hazard 3) - so it runs on a worker or
+//	read (the shadow element is taken directly), frustum tests on a
+//	stack copy of the sphere centre - so it runs on a worker or
 //	inline unchanged. KEEP IN STEP with render_smap_static's per-visual
 //	admission (type filter, testSphere_dirty, SSA gate, element, pass bound):
-//	rain and the null-seed flat fallback still use that function.
+//	rain and the null-seed Visuals[] fallback still use that function.
 void CRender::smap_static_collect(const xr_vector<dxRender_Visual*>& casters, const CFrustum& F,
                                   bool apply_ssa_discard, R5LightWalkJob& J) const
 {
@@ -3663,7 +3427,7 @@ R5LightWalkJob* CRender::smap_static_claim(CLight_R5* L, u32 slot, CSector_R5* s
 //	candidate set is a cheap superset of what phase_accumulate actually walks
 //	(it also applies the sector-visibility and screen-rect gates, which this
 //	does not replicate); a job nothing claims costs worker time only. Serial
-//	part (hazard 7 analogue): per-light xform/frustum build and seed
+//	part: per-light xform/frustum build and seed
 //	resolution, both of which touch shared light state or the CDB ray query.
 void CRender::smap_static_prefetch()
 {
@@ -3676,7 +3440,7 @@ void CRender::smap_static_prefetch()
 	    ? g_pGamePersistent->Environment().CurrentEnv : nullptr;
 	if (!fog_env)
 		return;
-	//	4A-3: the camera frustum phase_accumulate culls point faces against,
+	//	The camera frustum phase_accumulate culls point faces against,
 	//	built the same way (current Device.mFullTransform, LRTB + far, no near).
 	CFrustum point_cull_cam;
 	const bool point_cull_cam_ready = 0 != r__vk_point_face_cull;
@@ -3717,7 +3481,7 @@ void CRender::smap_static_prefetch()
 		CSector_R5* seed = nullptr;
 		for (u32 slot = first; slot < last; ++slot)
 		{
-			//	4A-3: a face phase_accumulate will camera-cull (same eligibility,
+			//	A face phase_accumulate will camera-cull (same eligibility,
 			//	same current-frame matrix) never claims its job, so do not spend
 			//	worker time on it. A mismatch with the accumulate-side decision
 			//	is harmless: an unclaimed job costs worker time, a missing one
@@ -3725,7 +3489,7 @@ void CRender::smap_static_prefetch()
 			if (point_cull_cam_ready && IRender_Light::POINT == type && !L->get_volumetric() &&
 			    !L->get_hud_mode() && point_face_camera_culled(L, slot, point_cull_cam))
 				continue;
-			//	4B-HWOCC-3: a face (or spot) the occlusion gate will skip never
+			//	A face (or spot) the occlusion gate will skip never
 			//	claims its job either. The verdict read here is the one
 			//	phase_accumulate reads: it is only written by Begin()'s harvest and
 			//	by CRenderTarget::phase_occq (Render, before this call), and neither
@@ -3781,22 +3545,14 @@ void CRender::smap_static_prefetch()
 	m_lightpf_pending = true;
 }
 
-//	R4's light:: m_moving_frames static-caster cache, ported faithfully - see
-//	CLight_R5::m_static_caster_cache's own comment (r5.h) for the full
-//	mechanism this implements. Two branches: FRESH
-//	(m_static_caster_frames[slot]<32u, R4's own threshold): the exact walk
-//	render_spot_smap/render_point_smap always ran before this port -
-//	gather_sector_casters' sector-scoped candidate set (or the flat Visuals[]
-//	fallback when the light has no resolved seed sector, same fallback contract
-//	gather_sector_casters' own comment documents) fed into render_smap_static,
-//	which now ALSO records what it resolved into this light's cache slot.
-//	Counter increments once per completed fresh walk, matching R4's
-//	m_moving_frames progression. FROZEN (>=32) skips sector traversal and
-//	replays the resolved (ShaderElement*, pass, LOD) list directly; the
-//	replay has no budget branch in this local-light wrapper. The generic
-//	render_smap_static implementation remains independently budgeted for
-//	rain, while this wrapper supplies its local-light fresh walk an
-//	unbounded value and preserves the completion result for cache progress.
+//	R4's light::m_moving_frames static-caster cache, ported - see CLight_R5::m_static_caster_cache's comment (r5.h) for the full
+//	mechanism this implements. Two branches: FRESH (m_static_caster_frames[slot]<32u, R4's own threshold): gather_sector_casters'
+//	sector-scoped candidate set (or the Visuals[] fallback when the light has no resolved seed sector, per gather_sector_casters'
+//	contract) fed into render_smap_static, which also records what it resolved into this light's cache slot; the counter
+//	increments once per completed fresh walk, as R4's m_moving_frames does. FROZEN (>=32) skips sector traversal and replays the
+//	resolved (ShaderElement*, pass, LOD) list directly; the replay has no budget branch in this local-light wrapper. The generic
+//	render_smap_static stays independently budgeted for rain, while this wrapper supplies its local-light fresh walk an unbounded
+//	value and preserves the completion result for cache progress.
 void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed, const CFrustum& F,
                                          const Fvector& vBase, const Fmatrix& mFullXFORM,
                                          u32& considered, u32& draws,
@@ -3815,7 +3571,7 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 	//	completes, and frozen replay reuses the settled cache.
 	if (L->m_static_caster_frames[slot] < 32u)
 	{
-		//	5B: the single clear site of m_static_caster_mdi_order - every
+		//	The single clear site of m_static_caster_mdi_order - every
 		//	rewrite of this slot's cache (the gathered replay and
 		//	render_smap_static below) happens in this branch, in the legacy
 		//	order.
@@ -3833,7 +3589,7 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 			if (!L->m_static_caster_frames[slot] && !L->m_static_caster_cache[slot].empty())
 				++s_static_cache_reset[lk];
 		}
-		//	3A-4: a gathered fresh walk goes through smap_static_collect (the
+		//	A gathered fresh walk goes through smap_static_collect (the
 		//	pure-CPU cull half of render_smap_static) and a serial replay, whether
 		//	a prefetch job already ran it on a worker or it runs inline here
 		//	(r__vk_mt_smap_cull 0, or nothing claimable) - one cull, two
@@ -3853,7 +3609,7 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 				if (RenderDebug::Enabled() && kind < SMAP_SPLIT_COUNT)
 					g_smap_split_gather_ticks[kind] += CPU::QPC() - inline_t0;
 			}
-			//	Serial reduction of everything the cull counted (hazard 6) -
+			//	Serial reduction of everything the cull counted -
 			//	exactly what render_smap_static would have accumulated itself.
 			if (RenderDebug::Enabled() && kind < SMAP_SPLIT_COUNT)
 			{
@@ -3873,7 +3629,7 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 			r5_flora_smap_census_add(job->flora_considered, job->flora_admitted, job->flora_rej_type_filter,
 			                          job->flora_rej_frustum, job->flora_rej_ssa, job->flora_rej_no_element, 0);
 
-			//	Serial replay (hazard 4: the demand stamp and every RCache call stay
+			//	Serial replay (the demand stamp and every RCache call stay
 			//	on the render thread); records the cache slot as it draws.
 			const u64 replay_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 			L->m_static_caster_cache[slot].clear();
@@ -3896,7 +3652,7 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 		}
 
 		static xr_vector<dxRender_Visual*> scratch;
-		//	Fix (RevSectorPost re-triage): real portal reachability of
+		//	Real portal reachability of
 		//	pOutdoorSector from THIS walk's own seed+frustum, piggybacked onto
 		//	the SAME TraverseSectors call the caster gather already pays for -
 		//	see gather_sector_casters' declaration comment (r5.h) and
@@ -3934,21 +3690,15 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 		++s_static_cache_frozen[L->get_hud_mode() ? 1u : 0u];
 	}
 
-	//	Split the frozen replay's CPU cost into its three candidate consumers,
-	//	because two attribution guesses have already been refuted by
-	//	measurement and a third must not be shipped unproven. Refuted so far:
-	//	(1) SSA admission - `ssa-rej 0` on every point census line, the gate
-	//	has nothing to reject for a small-radius light near the camera; (2)
-	//	per-caster state setup - grouping the replay by (element, pass) and
-	//	skipping redundant set_Element left smapP at 34.79 ms against
-	//	34.01-37.66 ms before (reverted in). What this measures: distinct
-	//	element switches (is the list actually element-diverse?), set_Element
-	//	wall time, and V->Render wall time. `-dxdebug` only; the QPC pair costs
-	//	nothing when the census is off.
+	//	Split the frozen replay's CPU cost into its three candidate consumers. Two attributions were refuted by measurement: (1)
+	//	SSA admission - `ssa-rej 0` on every point census line, the gate has nothing to reject for a small-radius light near the
+	//	camera; (2) per-caster state setup - grouping the replay by (element, pass) and skipping redundant set_Element did not reduce
+	//	smapP. What this measures: distinct element switches (is the list actually element-diverse?), set_Element wall time, and
+	//	V->Render wall time. `-dxdebug` only; the QPC pair costs nothing when the census is off.
 	const bool probe = !!RenderDebug::Enabled();
 	ShaderElement* probe_last_E = nullptr;
 	u32 probe_last_pass = 0xffffffffu;
-	//	5B: bring this slot's cache to the order r__vk_shadow_mdi wants. Not
+	//	Bring this slot's cache to the order r__vk_shadow_mdi wants. Not
 	//	inside `if (mode)`: flipping the cvar 1 -> 0 must restore the legacy
 	//	order too. Steady state is one byte compare; a re-sort happens once per
 	//	freeze and once per cvar flip.
@@ -3958,9 +3708,9 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 		r5_static_cache_resort(L->m_static_caster_cache[slot], want_mdi != 0);
 		L->m_static_caster_mdi_order[slot] = want_mdi;
 	}
-	//	W5-D4: one frozen replay = one pass for the MDI probe (site 2).
+	//	One frozen replay = one pass for the MDI probe (site 2).
 	R5MdiRun probe_mdi(r5_mdi_probe().site[2], true);
-	//	5B: grouped submission when r__vk_shadow_mdi != 0 (see R5MdiReplay). The
+	//	Grouped submission when r__vk_shadow_mdi != 0 (see R5MdiReplay). The
 	//	flush time joins the same draw bucket the per-draw span feeds.
 	u64 replay_dummy_ticks = 0;
 	R5MdiReplay replay(1, kind < SMAP_SPLIT_COUNT ? &g_smap_split_draw_ticks[kind] : &replay_dummy_ticks);
@@ -4054,64 +3804,42 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 		}
 		++draws;
 	}
-	//	5B: submit the open group before the caller touches RCache again (the
+	//	Submit the open group before the caller touches RCache again (the
 	//	face's dynamic casters, the next face's xform/scope).
 	replay.finish();
 }
 
-//	R4's translucent-shadow draw for a local light: lights_render.cpp sets
-//	X.S.transluent=TRUE, calls phase_smap_spot_tsh, then draws the forward-
-//	priority bucket and the strict-sorted bucket TOGETHER under one state, each
-//	in a static and a dynamic half. add_Dynamic folds the DYNAMIC half of both
-//	buckets into m_smap_tsh, so one back-to-front drain covers them - the same
-//	stand-in render_scene_smap's own cascade drain already uses for the sun's
-//	identical R4 pair, and it applies to those DYNAMIC halves only. The
-//	static halves carry the same split, bounded at their own draw site:
-//	r_dsgraph_insert_static (r__dsgraph_build.cpp) files a strict-B2F static
-//	leaf into mapStaticSorted.Sorted and returns, and the only drain of that
-//	list, r_dsgraph_render_graph_sorted (r__dsgraph_render.cpp), calls
-//	set_Element with its default pass argument - so one pass is R4's own
-//	count for such a leaf under a LOCAL light, and render_smap_static matches
-//	it for its spot and point callers (its rain caller has a different R4
-//	count - see that walk's own comment). The frozen
-//	replay inherits the bound: render_smap_static is the only writer of
-//	m_static_caster_cache, so a replay can only draw what that loop
-//	recorded. The bound changes nothing for a C++ blender, but not because
-//	every SE_R2_SHADOW arm emits one r_Pass: a strict-sorting MODEL has no
-//	shadow element at all. CBlender_deffer_model routes any oStrictSorting
-//	material to its FORWARD arm, whose element switch carries no
-//	SE_R2_SHADOW case, so that element declares zero passes and
-//	CResourceManager::_CreateElement returns null - so render_smap_static's
-//	own !E check drops such a leaf before the bound is reached. Its
-//	empty-pass guard is a separate invariant guard against a NON-NULL
-//	passless element, which _CreateElement cannot produce; it does not
-//	handle this case. bStrictB2F itself is not a C++
-//	constant: Shader.cpp initialises it FALSE, and CBlender_Compile::SetParams
-//	(Blender_Recorder.cpp) overwrites it from the blender's serialised
-//	oStrictSorting, which CBlender::Compile passes for every blender - so any
-//	material may carry it, and the bound is here for a MOUNTED (Lua) strict
-//	shadow element that declares several passes. Whether the mounted corpus
-//	contains such an element is unaudited.
+//	R4's translucent-shadow draw for a local light: lights_render.cpp sets X.S.transluent=TRUE, calls phase_smap_spot_tsh, then
+//	draws the forward-priority bucket and the strict-sorted bucket TOGETHER under one state, each in a static and a dynamic half.
+//	add_Dynamic folds the DYNAMIC half of both buckets into m_smap_tsh, so one back-to-front drain covers them - the same
+//	stand-in render_scene_smap's cascade drain uses for the sun's identical R4 pair, and it applies to those DYNAMIC halves only.
+//	The static halves carry the same split, bounded at their own draw site: r_dsgraph_insert_static (r__dsgraph_build.cpp) files a
+//	strict-B2F static leaf into mapStaticSorted.Sorted and returns, and the only drain of that list,
+//	r_dsgraph_render_graph_sorted (r__dsgraph_render.cpp), calls set_Element with its default pass argument - so one pass is R4's
+//	own count for such a leaf under a LOCAL light, and render_smap_static matches it for its spot and point callers (rain has a
+//	different R4 count - see that walk's comment). The frozen replay inherits the bound: render_smap_static is the only writer of
+//	m_static_caster_cache, so a replay can only draw what that loop recorded.
+//	The bound changes nothing for a C++ blender, but not because every SE_R2_SHADOW arm emits one r_Pass: a strict-sorting MODEL
+//	has no shadow element at all (CBlender_deffer_model routes any oStrictSorting material to its FORWARD arm, whose element
+//	switch carries no SE_R2_SHADOW case, so the element declares zero passes and CResourceManager::_CreateElement returns null) -
+//	render_smap_static's !E check drops such a leaf before the bound is reached. Its empty-pass guard is a separate invariant
+//	guard against a NON-NULL passless element, which _CreateElement cannot produce. bStrictB2F itself is not a C++ constant:
+//	Shader.cpp initialises it FALSE, and CBlender_Compile::SetParams (Blender_Recorder.cpp) overwrites it from the blender's
+//	serialised oStrictSorting, which CBlender::Compile passes for every blender - so any material may carry it, and the bound is
+//	here for a MOUNTED (Lua) strict shadow element that declares several passes. Whether the mounted corpus contains one is
+//	unaudited.
 //
-//	No phase call precedes it, deliberately. R4's tsh phase is not a one-state
-//	change: it re-enables colour writes, then for a real spot binds the light's
-//	own SE_L_FILL element, fills a four-vertex quad covering the whole smap and
-//	draws it, and for an OMNIPART clears the bound render target instead. Every
-//	one of those touches the COLOUR half only. R5's local-light smap scope
-//	binds NO colour attachment (phase_spot_smap_begin/phase_point_smap_begin),
-//	so there is no surface for that quad or that clear to land in, and the
-//	transluent accumulation element R5 selects samples depth alone - the whole
-//	colour half has nothing to write into here. set_ColorWriteEnable would be
-//	worse than inert: CBackend latches colorwrite_override until the next
-//	set_States, so the call would leak an override into the accumulation draws
-//	that follow. Depth, blend and cull come from each element's own state block
-//	through set_Element, as they do in R4: its tsh pass binds the light's
-//	SE_L_FILL element (r4_rendertarget_phase_smap_S.cpp), which installs that
-//	element's whole state block for the quad it then draws, and the per-caster
-//	set_Element in the drain below reprograms all three from the caster's own
-//	block regardless. Casters reaching the depth map is the whole of the parity
-//	this drain can deliver; coloured translucent shadows need that surface
-//	first.
+//	No phase call precedes it, deliberately. R4's tsh phase is not a one-state change: it re-enables colour writes, then for a real
+//	spot binds the light's own SE_L_FILL element, fills a four-vertex quad covering the whole smap and draws it, and for an
+//	OMNIPART clears the bound render target instead. Every one of those touches the COLOUR half only. R5's local-light smap scope
+//	binds NO colour attachment (phase_spot_smap_begin/phase_point_smap_begin), so there is no surface for that quad or that
+//	clear to land in, and the transluent accumulation element R5 selects samples depth alone. set_ColorWriteEnable would be worse
+//	than inert: CBackend latches colorwrite_override until the next set_States, so the call would leak an override into the
+//	accumulation draws that follow. Depth, blend and cull come from each element's own state block through set_Element, as in R4:
+//	its tsh pass binds the light's SE_L_FILL element (r4_rendertarget_phase_smap_S.cpp), which installs that element's whole state
+//	block for the quad it then draws, and the per-caster set_Element in the drain below reprograms all three from the caster's own
+//	block regardless. Casters reaching the depth map is the whole of the parity this drain can deliver; coloured translucent
+//	shadows need that surface first.
 void CRender::drain_smap_tsh(u32& draws)
 {
 	if (m_smap_tsh.empty())
@@ -4171,20 +3899,14 @@ void CRender::drain_smap_tsh(u32& draws)
 	m_smap_tsh.clear();
 }
 
-//	Admission, re-derived from xrRender/lights_render.cpp: R4 only pushes a
-//	shadowed light into L_spot_s (the batch that later gets accum_spot() +
-//	render_indirect(), lights_render.cpp) when its RGraph capture found at least
-//	one static OR dynamic caster (bDeffered_Shadows || bForward_Shadows); a
-//	shadowed light whose capture came back EMPTY and is not volumetric hits
-//	neither branch at / and is simply never accumulated that frame - not drawn
-//	unshadowed either, its whole contribution drops. The else-if is the one
-//	exception: a volumetric light with zero casters still joins L_spot_s so its
-//	cone still marches (R4 draws it through the SAME shadowed accum_spot() path,
-//	against a target that just never received a caster - depth stays at the
-//	far-plane clear, so the shadow compare reads "nothing occludes").
-//	out_any_casters lets the caller (phase_accumulate) apply this admission.
-//	The local-light stages do not impose a separate ring-window cutoff.
-//	A genuine allocation failure remains handled at this function's end;
+//	Admission, re-derived from xrRender/lights_render.cpp: R4 only pushes a shadowed light into L_spot_s (the batch that later
+//	gets accum_spot() + render_indirect()) when its RGraph capture found at least one static OR dynamic caster
+//	(bDeffered_Shadows || bForward_Shadows); a shadowed light whose capture came back EMPTY and is not volumetric hits neither
+//	branch and is simply never accumulated that frame - not drawn unshadowed either, its whole contribution drops. The else-if is
+//	the one exception: a volumetric light with zero casters still joins L_spot_s so its cone still marches (R4 draws it through
+//	the SAME shadowed accum_spot() path, against a target that never received a caster - depth stays at the far-plane clear, so
+//	the shadow compare reads "nothing occludes"). out_any_casters lets the caller (phase_accumulate) apply this admission. The
+//	local-light stages impose no separate ring-window cutoff; a genuine allocation failure is handled at this function's end, so
 //	the required map is never silently published as partial.
 void CRender::render_spot_smap(CLight_R5* L, Fmatrix& out_xform, u32& considered, u32& draws,
                                 BOOL& out_any_casters, BOOL& out_transluent)
@@ -4201,20 +3923,14 @@ void CRender::render_spot_smap(CLight_R5* L, Fmatrix& out_xform, u32& considered
 	out_transluent = FALSE;
 	if (!L)
 		return;
-	//	Reached only when m_spot_smap_ok gated us in (phase_accumulate) and
-	//	L->is_shadowing() - this light needs its map NOW. m_spot_smap_ok only
-	//	verifies the ACCUMULATE pipeline's own s_smap reflection slot
-	//	(r5_rendertarget.cpp's accum_init), never that rt_spot_smap itself
-	//	still holds a real target - the two are independently derived, so a
-	//	target that failed at CRenderTarget::create() (or was never
-	//	recreated after a lost device) can reach here with m_spot_smap_ok
-	//	still TRUE. Silently returning here used to leave `shadowed` TRUE
-	//	(set by the caller right after this call) with no map to back it -
-	//	a volumetric light would then march its cone against whatever
-	//	rt_spot_smap last held, or a null texture. No lower-resolution
-	//	fallback and no spill mechanism exists for a target image the way
-	//	VK_ConstantRing has for constants, so this is the same "no recovery
-	//	path" class vkHW.cpp's WSI failure already terminates on.
+	//	Reached only when m_spot_smap_ok gated us in (phase_accumulate) and L->is_shadowing() - this light needs its map NOW.
+	//	m_spot_smap_ok only verifies the ACCUMULATE pipeline's s_smap reflection slot (accum_init, r5_rendertarget_accum.cpp), never
+	//	that rt_spot_smap itself still holds a real target - the two are independently derived, so a target that failed at
+	//	CRenderTarget::create() (or was never recreated after a lost device) can reach here with m_spot_smap_ok still TRUE.
+	//	Returning silently would leave `shadowed` TRUE (set by the caller right after this call) with no map to back it - a
+	//	volumetric light would march its cone against whatever rt_spot_smap last held, or a null texture. No lower-resolution
+	//	fallback and no spill mechanism exists for a target image as VK_ConstantRing has for constants, so this is the same "no
+	//	recovery path" class vkHW.cpp's WSI failure already terminates on.
 	if (!Target->rt_spot_smap)
 		Debug.do_exit(make_string("VK spot shadow: light %p is shadowing but rt_spot_smap has no "
 		                          "target - required map unavailable, no recovery path.",
@@ -4226,7 +3942,7 @@ void CRender::render_spot_smap(CLight_R5* L, Fmatrix& out_xform, u32& considered
 	//	function's own end for what a nonzero delta means.
 	const u32 overflow_before = ConstantRingVK.overflows_total;
 
-	//	4A-0b: whole-call and prep timers (s_spot_* declaration comment).
+	//	Whole-call and prep timers (s_spot_* declaration comment).
 	const u64 spot_all_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 	CFrustum F;
 	build_spot_xform(L, out_xform, F);
@@ -4252,18 +3968,12 @@ void CRender::render_spot_smap(CLight_R5* L, Fmatrix& out_xform, u32& considered
 	//	bucket (g_smap_face_scope_ticks).
 	const u64 spot_setup_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 	Target->phase_spot_smap_begin();
-	//	Open the scope NOW, exactly as render_scene_smap does after
-	//	phase_smap_begin (see this file's rule 1 in r5_rendertarget.cpp's
-	//	header comment): set_RT/set_ZB only STAGE the target, the scope opens
-	//	first draw, and the caster walk below is routinely empty - frustum
-	//	culling can leave a shadowed spot with zero draws this frame.
-	//	Without this call, a light that draws nothing never opens
-	//	rt_spot_smap's scope, so the depth
-	//	clear phase_spot_smap_begin just armed is never consumed and
-	//	rt_spot_smap keeps holding whatever depth was in it before - the
-	//	previous light's, or the previous frame's - while THIS light's
-	//	'shadowed' flag is still TRUE and the accumulate shader compares
-	//	against it, shadowing this light with another light's geometry.
+	//	Open the scope NOW, exactly as render_scene_smap does after phase_smap_begin (see rule 1 in r5_rendertarget.cpp's header
+	//	comment): set_RT/set_ZB only STAGE the target, the scope opens at the first draw, and the caster walk below is routinely empty
+	//	- frustum culling can leave a shadowed spot with zero draws this frame. Without this call, a light that draws nothing never
+	//	opens rt_spot_smap's scope, so the depth clear phase_spot_smap_begin just armed is never consumed and rt_spot_smap keeps
+	//	holding whatever depth was in it before - the previous light's, or the previous frame's - while THIS light's 'shadowed' flag
+	//	is still TRUE and the accumulate shader compares against it, shadowing this light with another light's geometry.
 	RCache.set_RT_apply();
 	RCache.set_xform_world(Fidentity);
 	RCache.set_xform_view(Fidentity);
@@ -4275,16 +3985,12 @@ void CRender::render_spot_smap(CLight_R5* L, Fmatrix& out_xform, u32& considered
 //	primary/spill allocation path. Genuine allocation failure remains
 //	handled by the overflow check at this function's end.
 
-	//	R4's m_moving_frames static-caster cache, ported faithfully - see
-	//	render_smap_static_cached's own comment (above) and
-	//	CLight_R5::m_static_caster_cache's (r5.h) for the full mechanism. Slot
-	//	0: a spot light has one walk, unlike render_point_smap's six per-face
-	//	slots below. apply_ssa_discard=true - R4's r_dsgraph_insert_static SSA-
-	//	discard/gradient-fade gate applies to every R4 static-shadow capture
-	//	identically, spot included, so this was always the R4- faithful
-	//	setting; census/measurement is g_spot_smap_static_ssa_rejected below,
-	//	read by the '* VK smap slot N' line's new "(ssa-rej N)" column
-	//	(r5_rendertarget.cpp).
+	//	R4's m_moving_frames static-caster cache, ported - see render_smap_static_cached's comment (above) and
+	//	CLight_R5::m_static_caster_cache's (r5.h) for the full mechanism. Slot 0: a spot light has one walk, unlike
+	//	render_point_smap's six per-face slots below. apply_ssa_discard=true - R4's r_dsgraph_insert_static SSA-discard/gradient-fade
+	//	gate applies to every R4 static-shadow capture identically, spot included; the census is
+	//	g_spot_smap_static_ssa_rejected below, read by the '* VK smap slot N' line's "(ssa-rej N)" column
+	//	(r5_rendertarget_accum.cpp).
 	bool static_forward_seen = false;
 	bool dbg_frozen = false;
 	const u64 spot_static_t0 = RenderDebug::Enabled() ? CPU::QPC() : 0;
@@ -4342,7 +4048,7 @@ void CRender::render_spot_smap(CLight_R5* L, Fmatrix& out_xform, u32& considered
 	out_any_casters = draws > 0;
 	//	R4 bForward_Shadows (lights_render.cpp), OR of the static and dynamic
 	//	halves observed above - selects SE_L_TRANSLUENT at accumulation
-	//	(phase_accumulate, r5_rendertarget.cpp) instead of SE_L_FULLSIZE.
+	//	(phase_accumulate, r5_rendertarget_accum.cpp) instead of SE_L_FULLSIZE.
 	out_transluent = static_forward_seen || m_smap_dyn_forward_seen;
 
 	//	Grass/detail casters, its OWN gate - independent of dynamic walk above,
@@ -4403,51 +4109,29 @@ void CRender::render_spot_smap(CLight_R5* L, Fmatrix& out_xform, u32& considered
 	}
 }
 
-//	The dynamic half of a shadowed spot's caster walk: actors, NPCs, mutants,
-//	physics props. Structurally cloned from render_smap_dynamic (the sun
-//	cascade's own dynamic walk, above) - same rsDrawDynamic gate, same
-//	STYPE_RENDERABLE|STYPE_RENDERABLESHADOW query mask, same draw path through
-//	set_Object/renderable_Render/set_Object rather than a private walk (that
-//	call is where the game decides what a dynamic renderable contributes to a
-//	shadow pass), and the same scope-integrity fence rebinding WITHOUT the
-//	staged clear if a renderable switches scope mid-walk. Substituted: the
-//	light's own frustum/xform for the cascade's, and rt_spot_smap's ZB for
-//	rt_smap[cascade]'s in the fence's rebind. HOM omission carries over for the
-//	same reason render_smap_dynamic gives. ignore_object: R4 passes
-//	L->ignore_object into r_dsgraph_capture_dynamic so a light attached to an
-//	object - the player's torch - does not shadow the hand carrying it. Read at
-//	r5.h: CLight_R5:: set_ignore_object STORES the value in m_ignore, unlike
-//	set_volumetric and its neighbours which deliberately discard theirs for R4
-//	parity - so get_ignore_object() already holds the real object and is
-//	honoured below with NO r5.h change. The gap flagged does not exist.
-//	Decorative override: R4 renders ONLY L->decor_object[0..5] when any is
-//	alive, skipping the spatial capture entirely. Read at r5.h:
-//	CLight_R5::set_decor_object also STORES into m_decor[6] rather than
-//	discarding, so the override is mirrored the same way below, through the
-//	same set_Object/renderable_Render path (CObject IS-A IRenderable,
-//	xr_object.h) - not R4's direct decor_object->renderable_Render(&GMLight)
-//	This local-light walk uses the ring's real primary/spill capacity rather
-//	than a second per-pass allowance. The caller's draw counters remain the
-//	admission signal; the diagnostic census still folds dynamic work into
-//	the same considered/draws totals.
-//	considered/draws render_spot_smap already threads through, so the caller's
-//	existing "VK lights:... %u statics, %u draws" fields (r5_rendertarget.cpp,
-//	phase_accumulate) now read static+dynamic combined rather than a true
-//	separate dynamic pair. That VkLog call, and the r5.h declaration a real
-//	pair would need on render_spot_smap's own signature, both sit in the this
-//	port's owned files - out of this port's file scope. A future edit there is
-//	how the pair gets split out for real. R4's m_moving_frames-cached statics
-//	do NOT apply to this function: it is the DYNAMIC walk
-//	(r_dsgraph_capture_dynamic, lights_render.cpp) - actors, NPCs, physics
-//	props - which R4 re-walks fresh every frame regardless of m_moving_frames,
-//	unconditionally, every shadowed light, every frame (lights_render.cpp sits
-//	OUTSIDE the `if (m_moving_frames<32u)` branch at that gates the STATIC walk
-//	only). This function is unaffected by 's port for that reason, not because
-//	the port was skipped: the static half of the SAME considered/draws pair
-//	this function folds into is now cached, in render_smap_static_cached
-//	`zb_target` lets this shared walk serve spot and point maps; `who` is
-//	used only by the scope-leak diagnostic. Local-light callers are
-//	uncapped, so admission is derived from the caller's draw count.
+//	The dynamic half of a shadowed spot's caster walk: actors, NPCs, mutants, physics props. Structurally cloned from
+//	render_smap_dynamic (the sun cascade's dynamic walk, above) - same rsDrawDynamic gate, same
+//	STYPE_RENDERABLE|STYPE_RENDERABLESHADOW query mask, same draw path through set_Object/renderable_Render/set_Object rather
+//	than a private walk (that call is where the game decides what a dynamic renderable contributes to a shadow pass), and the
+//	same scope-integrity fence rebinding WITHOUT the staged clear if a renderable switches scope mid-walk. Substituted: the
+//	light's own frustum/xform for the cascade's, and rt_spot_smap's ZB for rt_smap[cascade]'s in the fence's rebind. HOM omission
+//	carries over for the reason render_smap_dynamic gives.
+//	ignore_object: R4 passes L->ignore_object into r_dsgraph_capture_dynamic so a light attached to an object - the player's
+//	torch - does not shadow the hand carrying it. CLight_R5::set_ignore_object STORES the value in m_ignore (unlike
+//	set_volumetric and its neighbours, which deliberately discard theirs for R4 parity), so get_ignore_object() holds the real
+//	object and is honoured below. Decorative override: R4 renders ONLY L->decor_object[0..5] when any is alive, skipping the
+//	spatial capture entirely. CLight_R5::set_decor_object also STORES into m_decor[6], so the override is mirrored below through
+//	the same set_Object/renderable_Render path (CObject IS-A IRenderable, xr_object.h), not R4's direct
+//	decor_object->renderable_Render(&GMLight).
+//	This local-light walk uses the ring's real primary/spill capacity rather than a second per-pass allowance. The caller's draw
+//	counters remain the admission signal; the considered/draws render_spot_smap threads through fold dynamic work into the same
+//	totals, so the caller's 'VK lights:... %u statics, %u draws' fields (phase_accumulate, r5_rendertarget_accum.cpp) read
+//	static+dynamic combined, not a true separate dynamic pair. R4's m_moving_frames-cached statics do NOT apply to this function:
+//	it is the DYNAMIC walk (r_dsgraph_capture_dynamic, lights_render.cpp) - actors, NPCs, physics props - which R4 re-walks
+//	fresh for every shadowed light every frame (it sits OUTSIDE the `if (m_moving_frames<32u)` branch that gates the STATIC walk
+//	only). The static half of the SAME considered/draws pair is cached in render_smap_static_cached. `zb_target` lets this shared
+//	walk serve spot and point maps; `who` is used only by the scope-leak diagnostic. Local-light callers are uncapped, so
+//	admission is derived from the caller's draw count.
 static void r5_render_smap_dynamic(CLight_R5* L, const CFrustum& F,
                                     const Fmatrix& out_xform, u32& considered,
                                     u32& draws, ref_rt& zb_target, LPCSTR who)
@@ -4537,59 +4221,37 @@ static void r5_render_smap_dynamic(CLight_R5* L, const CFrustum& F,
 	s_dyn_casters.clear();
 	return;
 }
-//	Grass/detail casters into a shadowed spot's depth map. R4 reference:
-//	check_grass_shadow(light*, CFrustum) gates on ps_ssfx_grass_shadows.x < 3,
-//	rsGrassShadow, L->vis.distance vs ps_ssfx_grass_shadows.z, and
-//	ViewBase.testSphere(L->position, L->range*0.6f) - the VIEW frustum, not
-//	the light's own shadow frustum, because a light can be lighting grass
-//	that is itself off-camera and R4 does not want to pay for that.
-//	vis.distance is the camera's distance to the light's registration-sphere
-//	centre (light.cpp spatial_move's POINT/SPOT construction), not the raw
-//	light position, and R4 leaves it stale-by-design and uninitialised for
-//	!bOccq || bHudMode lights - metered from that same sphere centre below,
-//	which is architectural parity with R4's basis, not a frame-exact match.
-//	The draw site adds has_details(),
-//	L->flags.bShadow, and !decorative_light, then sets fade_distance = -1 (the
-//	sentinel hw_Render_dump reads as "use light_position for fade" -
-//	vkDetailManager_VS.cpp) and light_position, and calls
-//	Details->hw_Render(L). Rule 13, the clean route: fade_distance and
-//	light_position are plain CDetailManager members, so this drives them
-//	directly and passes nullptr for the light - no light instance, no light.h
-//	include, no CLight_R5-to-light cast. hw_Render's declared parameter is
-//	`light* L = nullptr` even under USE_VK: DetailManager.h's own USE_VK arm
-//	forward-declares `class light;` instead of including light.h precisely so
-//	this pointer can be passed through unresolved and never dereferenced.
-//	fade_distance is restored after the draw rather than left dirty the way R4
-//	does. R4 can leave it at -1 because its next consumer (the following
-//	frame's grass draw) always sets it again first. R5's own equivalent,
-//	CDetailManager::details_clear() (r5.cpp, called once at frame end after
-//	composite/HUD), resets it to 99999 unconditionally - so leaving -1 here
-//	would only be wrong for the sliver of the SAME frame between this call and
-//	that reset, but multiple shadowed spots can each run this function in that
-//	window, and an unrestored -1 would make the second light reuse the first
-//	light's light_position through its OWN fade branch by accident.
-//	Save/restore is one line and removes the ordering dependency entirely. The
-//	per-instance reject, investigated rather than guessed (own instruction):
-//	the obvious candidate, DetailManager_VS.cpp's
-//	`L->position.distance_to_sqr(Instance.position) >= _sqr(L->range)`
-//	continue, is `#if RENDER==R_R2`-only in THAT file - but that whole
-//	hw_Render/hw_Render_dump block in DetailManager_VS.cpp is itself gated to
-//	"not USE_DX10/DX11/VK", so it never compiles for R4 either. R4's actual
-//	DX11 build takes hw_Render_dump from xrRenderDX10/dx10DetailManager_VS.cpp,
-//	whose matching reject is NOT R2-gated - it is live DX11 behaviour, it is
-//	just written against a dereferenced `light*` this codebase's rule 13
-//	forbids porting as-is. The existing fade_distance/light_position branch in
-//	vkDetailManager_VS.cpp is NOT that reject and must not be read as one - it
-//	fades by a hardcoded coefficient against XZ distance only, regardless of
-//	the light's actual range, and `break`s rather than `continue`s; it serves
-//	the normal (non-shadow) scene pass, not this one. The real range cutoff
-//	needs the light's range without dereferencing `light*`, so CDetailManager
-//	now also carries light_range (DetailManager.h) alongside light_position,
-//	set here from L->get_range() and read back in vkDetailManager_VS.cpp as a
-//	This local-light detail arm has no per-instance budget: the caller's
-//	required map uses the ring's real primary/spill allocation path, while
-//	the independent grass/detail gates above remain live. It is not used by
-//	the sun cascade path.
+//	Grass/detail casters into a shadowed spot's depth map. R4 reference: check_grass_shadow(light*, CFrustum) gates on
+//	ps_ssfx_grass_shadows.x < 3, rsGrassShadow, L->vis.distance vs ps_ssfx_grass_shadows.z, and ViewBase.testSphere(L->position,
+//	L->range*0.6f) - the VIEW frustum, not the light's own shadow frustum, because a light can be lighting grass that is itself
+//	off-camera and R4 does not want to pay for that. vis.distance is the camera's distance to the light's registration-sphere
+//	centre (light.cpp spatial_move's POINT/SPOT construction), not the raw light position, and R4 leaves it stale-by-design and
+//	uninitialised for !bOccq || bHudMode lights - metered from that same sphere centre below, which is parity with R4's basis,
+//	not a frame-exact match. The draw site adds has_details(), L->flags.bShadow, and !decorative_light, then sets fade_distance
+//	= -1 (the sentinel hw_Render_dump reads as "use light_position for fade" - r5_detail_manager_vs.cpp) and light_position, and
+//	calls Details->hw_Render(L).
+//	The clean route: fade_distance and light_position are plain CDetailManager members, so this drives them directly and passes
+//	nullptr for the light - no light instance, no light.h include, no CLight_R5-to-light cast. hw_Render's declared parameter is
+//	`light* L = nullptr` even under USE_VK: DetailManager.h's USE_VK arm forward-declares `class light;` instead of including
+//	light.h precisely so this pointer can be passed through unresolved and never dereferenced.
+//	fade_distance is restored after the draw rather than left dirty as in R4. R4 can leave it at -1 because its next consumer
+//	(the following frame's grass draw) always sets it again first. R5's CDetailManager::details_clear() (xrRender/DetailManager.cpp, called by CRender::Render once at
+//	frame end after composite/HUD) resets it to 99999 unconditionally, so leaving -1 would only be wrong for the sliver of the
+//	SAME frame between this call and that reset - but multiple shadowed spots can each run this function in that window, and an
+//	unrestored -1 would make the second light reuse the first light's light_position through its OWN fade branch by accident.
+//	Save/restore is one line and removes the ordering dependency.
+//	The per-instance reject: the obvious candidate, DetailManager_VS.cpp's `L->position.distance_to_sqr(Instance.position) >=
+//	_sqr(L->range)` continue, is `#if RENDER==R_R2`-only in THAT file - but that whole hw_Render/hw_Render_dump block is itself
+//	gated to "not USE_DX10/DX11/VK", so it never compiles for R4 either. R4's DX11 build takes hw_Render_dump from
+//	xrRenderDX10/dx10DetailManager_VS.cpp, whose matching reject is NOT R2-gated - it is live DX11 behaviour, written against a
+//	dereferenced `light*` that the no-light-instance rule forbids porting as-is. The fade_distance/light_position branch in
+//	r5_detail_manager_vs.cpp is NOT that reject and must not be read as one: it fades by a hardcoded coefficient against XZ
+//	distance only, regardless of the light's actual range, and `break`s rather than `continue`s; it serves the normal
+//	(non-shadow) scene pass. The real range cutoff needs the light's range without dereferencing `light*`, so CDetailManager also
+//	carries light_range (DetailManager.h) alongside light_position, set here from L->get_range() and read back in
+//	r5_detail_manager_vs.cpp as the range of its PHASE_SMAP-gated per-instance reject.
+//	This local-light detail arm has no per-instance budget: the caller's required map uses the ring's real primary/spill
+//	allocation path, while the independent grass/detail gates above remain live. It is not used by the sun cascade path.
 static void r5_render_spot_smap_detail(CLight_R5* L)
 {
 	CDetailManager* Details = RImplementation.Details;
@@ -4633,19 +4295,12 @@ static void r5_render_spot_smap_detail(CLight_R5* L)
 	Details->fade_distance = -1.f;
 	Details->light_position = lpos;
 	Details->light_range = L->get_range();
-	//	Fix (RevSectorPost re-triage, was the seed-identity fast path only):
-	//	real R4-faithful is_sector_visible(pOutdoorSector) - true if
-	//	pOutdoorSector is portal-reachable from THIS light's own seed sector,
-	//	not merely equal to it. render_smap_static_cached (above in this file)
-	//	already runs a TraverseSectors walk from this exact seed+frustum to
-	//	gather static casters (slot 0 for a spot); it now also records whether
-	//	that walk's own recursion reached pOutdoorSector, into
-	//	m_static_caster_sector_visible[0] (r5.h) - no second walk, and stale-
-	//	on-freeze the same way R4's own GMLight. traverse only runs on a fresh
-	//	(m_moving_frames<32u) frame, so is_sector_visible answers from whatever
-	//	the LAST real traverse found on a frozen one too. A lamp seeded one
-	//	portal inside a doorway now KEEPS its grass shadow here, matching R4,
-	//	instead of losing it to the old identity-only reduction.
+	//	Real R4-faithful is_sector_visible(pOutdoorSector): true if pOutdoorSector is portal-reachable from THIS light's own seed
+	//	sector, not merely equal to it. render_smap_static_cached (above in this file) already runs a TraverseSectors walk from this
+	//	exact seed+frustum to gather static casters (slot 0 for a spot) and records whether that walk's recursion reached
+	//	pOutdoorSector into m_static_caster_sector_visible[0] (r5.h) - no second walk, and stale-on-freeze the same way R4's
+	//	GMLight.traverse only runs on a fresh (m_moving_frames<32u) frame, so is_sector_visible answers from whatever the LAST real
+	//	traverse found on a frozen one too. A lamp seeded one portal inside a doorway keeps its grass shadow here, as in R4.
 	Details->light_sector_visible = L->static_caster_sector_visible(0);
 	//	Reached only past every early-out above, so "ran" here means this light
 	//	actually issued a grass/detail draw, not just that the gate was open.
@@ -4703,37 +4358,24 @@ static void r5_render_point_smap_detail(CLight_R5* L, u32 face)
 	if (distance > ps_ssfx_grass_shadows.z)
 		return;
 
-	//	check_grass_shadow's own visibility test reads the light's RAW
-	//	shared position/range against the camera frustum, deliberately
-	//	NOT the per-face offset sphere the distance gate above uses. R4
-	//	draws every omnipart child off that same shared position, so
-	//	reproducing this as face_center would be a divergence, not a
-	//	port.
+	//	check_grass_shadow's own visibility test reads the light's RAW shared position/range against the camera frustum,
+	//	deliberately NOT the per-face offset sphere the distance gate above uses. R4 draws every omnipart child off that same shared
+	//	position, so reproducing this as face_center would be a divergence, not a port.
 	//
-	//	There is no cvar branch at this R5 call site - both gates above
-	//	run unconditionally every frame. On R4's side,
-	//	r2_shadow_omnipart_vischeck selects which upstream occlusion-
-	//	query state feeds a given omnipart entry before it can reach
-	//	check_grass_shadow at all: at 1 (the default) each omnipart
-	//	child runs its own query, independently updating both its own
-	//	visibility AND its own tracked distance; at 0 only the parent's
-	//	query runs, and only its visibility - never its distance - is
+	//	There is no cvar branch at this R5 call site - both gates above run unconditionally every frame. On R4's side,
+	//	r2_shadow_omnipart_vischeck selects which upstream occlusion-query state feeds a given omnipart entry before it can reach
+	//	check_grass_shadow at all: at 1 (the default) each omnipart child runs its own query, independently updating both its own
+	//	visibility AND its own tracked distance; at 0 only the parent's query runs, and only its visibility - never its distance - is
 	//	copied onto all six children.
 	//
-	//	Neither mode's rendered-image equivalence is claimed here. This
-	//	port's distance gate is source-proven to match R4's per-face
-	//	metering only under vischeck=1, where R4 itself keeps a
-	//	meaningful per-face distance; under vischeck=0 R4's own per-child
-	//	distance is never refreshed, so what its distance compare
-	//	actually sees in that mode was not traced, and this port's
-	//	behaviour there is left unverified, not claimed equivalent.
+	//	Neither mode's rendered-image equivalence is claimed here. This port's distance gate is source-proven to match R4's per-face
+	//	metering only under vischeck=1, where R4 keeps a meaningful per-face distance; under vischeck=0 R4's per-child distance is
+	//	never refreshed, so what its distance compare sees in that mode was not traced, and this port's behaviour there is
+	//	unverified, not claimed equivalent.
 	//
-	//	Matching R4's actual gate SHAPE exactly (0.6 of the raw range
-	//	about the raw position, replacing the previous ad-hoc
-	//	offset/radius sphere) can still ADMIT faces the wider offset
-	//	sphere previously rejected, raising grass-shadow draw cost on
-	//	point lights whose camera-visible face now passes; no visual
-	//	magnitude is claimed without a paired capture.
+	//	Matching R4's gate SHAPE exactly (0.6 of the raw range about the raw position, not an offset/radius sphere) can ADMIT faces a
+	//	wider offset sphere would reject, raising grass-shadow draw cost on point lights whose camera-visible face now passes; no
+	//	visual magnitude is claimed without a paired capture.
 	u32 mask = 0xff;
 	if (!RImplementation.ViewBase.testSphere(lpos, range * 0.6f, mask))
 		return;
@@ -4754,7 +4396,7 @@ static void r5_render_point_smap_detail(CLight_R5* L, u32 face)
 	Details->fade_distance = -1.f;
 	Details->light_position = lpos;
 	Details->light_range = range;
-	//	Fix (RevSectorPost re-triage): real R4-faithful
+	//	Real R4-faithful
 	//	is_sector_visible(pOutdoorSector), per this face's own slot - see
 	//	r5_render_spot_smap_detail's own comment for the full mechanism
 	//	(piggybacked onto render_smap_static_cached's TraverseSectors walk,
@@ -4769,17 +4411,12 @@ static void r5_render_point_smap_detail(CLight_R5* L, u32 face)
 	Details->light_sector_visible = saved_sector_visible;
 }
 
-//	One face of the frame's single shadowed point light's caster walk - see
-//	r5.h's declaration comment for the two-tier cull (camera-visibility
-//	precheck, then per-caster frustum cull) and the per-face grass/detail arm -
-//	see r5_render_point_smap_detail's own comment for that mechanism.
-//	Structurally this combines the spot path's static, dynamic, and
-//	grass/detail stages for one point face. Each omnipart face carries its
-//	own admission signal; no local budget window is introduced.
-//	omnipart[f] children into that queue as separate entries, never as one
-//	unit. out_any_casters carries this face's own admission signal back to
-//	the caller - see render_spot_smap's own comment for the full R4 re-
-//	derivation shared by both callers.
+//	One face of the frame's single shadowed point light's caster walk - see r5.h's declaration comment for the two-tier cull
+//	(camera-visibility precheck, then per-caster frustum cull) and r5_render_point_smap_detail's comment for the per-face
+//	grass/detail arm. Structurally this combines the spot path's static, dynamic, and grass/detail stages for one point face. R4
+//	queues the omnipart[f] children as separate entries, never as one unit, so each face carries its own admission signal; no
+//	local budget window is introduced. out_any_casters carries this face's own admission signal back to the caller - see
+//	render_spot_smap's comment for the full R4 re-derivation shared by both callers.
 void CRender::render_point_smap(CLight_R5* L, u32 face, Fmatrix& out_xform, u32& considered, u32& draws,
                                  BOOL& rendered, BOOL& out_any_casters, BOOL& out_transluent)
 {
@@ -4818,43 +4455,24 @@ void CRender::render_point_smap(CLight_R5* L, u32 face, Fmatrix& out_xform, u32&
 	float out_radius;
 	build_point_xform(L, face, out_xform, F, out_center, out_radius);
 
-	//	No whole-face camera cull here. The retired Tier-1 gate ("bound the
-	//	point-shadow face cull to the lit wedge") tested ONE sphere - light
-	//	position + full range, identical for all six faces - against ViewBase,
-	//	which is built once per frame from Device. mFullTransform and is one
-	//	frame stale during camera motion. All six faces therefore culled
-	//	TOGETHER on pan frames, and phase_accumulate drew zero of the light's
-	//	six wedges: the operator-visible whole-light dropout (black at night,
-	//	gray by day). R4 has no such gate: its OMNIPART parts are individually
-	//	captured with the CURRENT-frame frustum, HOM, and a fail-OPEN pending
-	//	occlusion query (light_vis.cpp - an in-flight query retains the old
-	//	verdict, never blanket-invisible). R5 has none of that machinery, so
-	//	the R4-faithful behaviour is to render every requested face - receivers
-	//	index a cube face by light-to-pixel direction, not by camera
-	//	visibility, so any face can be sampled by on-screen pixels.
+	//	No whole-face camera cull here. A whole-light gate tests ONE sphere - light position + full range, identical for all six
+	//	faces - against ViewBase, which is built once per frame from Device.mFullTransform and is one frame stale during camera
+	//	motion: all six faces would cull TOGETHER on pan frames, and phase_accumulate would draw zero of the light's six wedges
+	//	(whole-light dropout, black at night, gray by day). R4 has no such gate: its OMNIPART parts are individually captured with
+	//	the CURRENT-frame frustum, HOM, and a fail-OPEN pending occlusion query (light_vis.cpp - an in-flight query retains the old
+	//	verdict, never blanket-invisible). So the R4-faithful behaviour is to render every requested face: receivers index a cube face
+	//	by light-to-pixel direction, not by camera visibility, so any face can be sampled by on-screen pixels.
 	rendered = TRUE;
 
-	//	R4's point-light shadow visibility gate (r2_shadow_omnipart_vischeck,
-	//	light.cpp + lights_render.cpp): R4's real consumer is
-	//	light::vis_prepare()/vis_update() (xrRender/light_vis.cpp), a D3D occlusion
-	//	QUERY (`ID3DQuery* Q`, light.h) with no Vulkan analogue anywhere in
-	//	this tree - see CLight_R5::m_hom/m_occq's own comment (r5.h) for the
-	//	full citation: building one would be inventing R4's missing Vulkan
-	//	port, not porting R4's mechanism, and R4's own query is PROVABLY image-
-	//	invariant regardless - it only ever gates a draw CALL, never a pixel,
-	//	because every fragment it could reject is already rejected inline by
-	//	the accumulate shader's own att<=0 discard (own derivation, r5.h). The
-	//	cvar's ON/OFF split (independent per-face query vs. one shared query
-	//	copied to all six omnipart children) is therefore a pure draw-count
-	//	optimisation either way; per "superset, image-identical" rule, this
-	//	function keeping `rendered` unconditionally TRUE already matches BOTH
-	//	of R4's modes bit-for-bit, and adding a real admission branch here -
-	//	with no occlusion query to drive it - would mean inventing a DIFFERENT
-	//	test (an ad hoc HOM/frustum stand-in) that risks the exact whole-light
-	//	dropout class the retired Tier-1 gate above already caused, in exchange
-	//	for zero R4-observable behaviour. Consumed here as a census only, gated
-	//	RenderDebug::Enabled()-first per the diagnostic-instrumentation rule, so the
-	//	control is genuinely read rather than silently dead code.
+	//	R4's point-light shadow visibility gate (r2_shadow_omnipart_vischeck, light.cpp + lights_render.cpp): R4's real consumer is
+	//	light::vis_prepare()/vis_update() (xrRender/light_vis.cpp), a D3D occlusion QUERY (`ID3DQuery* Q`, light.h). R5's own
+	//	query-based gate is the separate r__vk_light_occq path (light_occq_visible, applied in phase_accumulate, not here); see
+	//	CLight_R5::m_hom/m_occq's comment (r5.h). R4's query only ever gates a draw CALL, never a pixel, because every fragment it
+	//	could reject is already rejected inline by the accumulate shader's att<=0 discard. The cvar's ON/OFF split (independent
+	//	per-face query vs. one shared query copied to all six omnipart children) is therefore a pure draw-count optimisation; keeping
+	//	`rendered` unconditionally TRUE matches BOTH of R4's modes image-for-image, and an ad hoc HOM/frustum stand-in here would
+	//	risk the whole-light dropout class described above in exchange for zero R4-observable behaviour. The cvar is consumed here as
+	//	a census only, gated RenderDebug::Enabled()-first, so the control is genuinely read rather than silently dead code.
 	if (RenderDebug::Enabled())
 	{
 		static u32 s_vischeck_next = 0;
@@ -4911,42 +4529,22 @@ void CRender::render_point_smap(CLight_R5* L, u32 face, Fmatrix& out_xform, u32&
 		++g_smap_face_passes;
 	}
 
-	//	Tier 2: per-caster cull against the face's OWN shadow frustum -
-	//	F.testSphere_dirty, exactly render_spot_smap's static walk below it.
-//	No local cap: this face's required map uses the ring's real
-//	primary/spill allocation path. Genuine allocation failure remains
-//	handled by the overflow check at the point-face caller's end.
-	//	R4's m_moving_frames static-caster cache, ported faithfully - see
-	//	render_smap_static_cached's own comment and
-	//	CLight_R5::m_static_caster_cache's (r5.h) for the full mechanism.
-	//	`face` doubles as the slot index: one independent settle counter per
-	//	face, mirroring R4's six independent omnipart[f] sublights each
-	//	carrying their own m_moving_frames - not a single counter shared across
-	//	all six. apply_ssa_discard=true - the measured dominant term behind
-	//	smapP's 34.5ms->49.5-70.3ms regression. R4's own point-light static-
-	//	shadow capture (light::export_'s six omnipart[f] children,
-	//	xrRender/light.cpp, each independently walked through
-	//	CDSGraphManager::r_dsgraph_capture_static -> add_Static ->
-	//	r_dsgraph_insert_static, lights_render.cpp) applies R4's
-	//	SSA<r_ssaDISCARD hard reject + hash-weighted gradient fade to every
-	//	leaf it captures - the SAME gate render_smap_static already ports (see
-	//	its own r5.h declaration comment) but this call site never enabled. The
-	//	measurement confirmed why this dominates over the per-face detail arm
-	//	(never fired on this profile - grass shadows off) and over bucket
-	//	sizing (formula-verified parity, quantization-only): a single settled
-	//	point light replayed 816-884 static draws/frame across six faces with
-	//	NO distance/SSA reduction at all, six faces multiplying whatever R4
-	//	would already have discarded before it ever reached a face's
-	//	m_static_caster_cache slot. `face` doubles as the settle slot the same
-	//	way it already does two paragraphs up, so this closes the gap
-	//	independently per face, matching R4's independent per-omnipart capture.
-	//	Census: g_point_smap_static_ssa_rejected, read by phase_accumulate's
-	//	point-face loop into point_faces_static_ssa_rejected, printed as '* VK
-	//	point smap:... (ssa-rej N)...' (r5_rendertarget.cpp) - operator
-	//	verification is comparing that line's "static N/M" M (draws) and smapP
-	//	before/after this port on the same scene. the static caster walk/replay
-	//	as a whole (the replay probe inside it already splits set_Element vs
-	//	Render, so a gap between this total and that pair localises to the
+	//	Per-caster cull against the face's OWN shadow frustum - F.testSphere_dirty, exactly render_spot_smap's static walk below
+	//	it. No local cap: this face's required map uses the ring's real primary/spill allocation path; a genuine allocation failure
+	//	is handled by the overflow check at the point-face caller's end.
+	//	R4's m_moving_frames static-caster cache, ported - see render_smap_static_cached's comment and
+	//	CLight_R5::m_static_caster_cache's (r5.h) for the full mechanism. `face` doubles as the slot index: one independent settle
+	//	counter per face, mirroring R4's six independent omnipart[f] sublights each carrying their own m_moving_frames.
+	//	apply_ssa_discard=true: R4's point-light static-shadow capture (light::export_'s six omnipart[f] children,
+	//	xrRender/light.cpp, each walked through CDSGraphManager::r_dsgraph_capture_static -> add_Static -> r_dsgraph_insert_static,
+	//	lights_render.cpp) applies the SSA<r_ssaDISCARD hard reject + hash-weighted gradient fade to every leaf it captures - the
+	//	SAME gate render_smap_static ports (see its r5.h declaration comment). Without it a single settled point light replays
+	//	hundreds of static draws per frame across six faces with no distance/SSA reduction, multiplying whatever R4 would already have
+	//	discarded before a face's m_static_caster_cache slot; this was the dominant term in the smapP cost regression (ahead of the
+	//	per-face detail arm and bucket sizing). Independent per face, matching R4's independent per-omnipart capture. Census:
+	//	g_point_smap_static_ssa_rejected, read by phase_accumulate's point-face loop into point_faces_static_ssa_rejected and printed
+	//	as '* VK point smap:... (ssa-rej N)' (r5_rendertarget_accum.cpp). The static caster walk/replay as a whole is timed below (the
+	//	replay probe inside it already splits set_Element vs Render, so a gap between this total and that pair localises to the
 	//	gather).
 	const u64 probe_t3 = RenderDebug::Enabled() ? CPU::QPC() : 0;
 	bool static_forward_seen = false;

@@ -10,9 +10,9 @@
 //     passed, never a wait, so a readback costs the render thread no stall.
 //
 // What the lane reads, as in the DX11 renderers:
-//   light       rt_Accumulator before the 'lighting' pass slot (r5.cpp, next to r5_bus_phase)
+//   light       rt_Accumulator before the 'lighting' pass slot (r5_scene.cpp, next to r5_bus_phase)
 //   scene       rt_scene after the 'scene' pass slot
-//   backbuffer  the frame's colour image after the UI, before the output grade (r5_stubs.cpp End)
+//   backbuffer  the frame's colour image after the UI, before the output grade (r5_device_render.cpp End)
 //   target      the script target's current image, history the previous frame's copy, and
 //   buffer      rows of a buffer lane, all three with the back buffer at the end of the frame
 // A block is centred on the texel under (x, y), clamped inside the image, and decoded to Fvector4
