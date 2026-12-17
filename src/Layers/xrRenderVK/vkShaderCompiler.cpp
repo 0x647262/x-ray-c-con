@@ -956,8 +956,14 @@ HRESULT CShaderCompilerVK::Compile(
         return FAILED(hr) ? hr : E_FAIL;
     }
 
-    HRESULT compileStatus = S_OK;
-    pResult->GetStatus(&compileStatus);
+    // GetStatus's own HRESULT and the Compile() call's HRESULT are both
+    // asked, as in Prepare()/CompilePrepared(): a result object whose status
+    // query failed must not read as success from an optimistic default.
+    HRESULT compileStatus = E_FAIL;
+    const HRESULT statusHr = pResult->GetStatus(&compileStatus);
+    if (FAILED(statusHr) || (FAILED(hr) && SUCCEEDED(compileStatus)))
+        compileStatus = FAILED(hr) ? hr : E_FAIL;
+
     IDxcBlobUtf8* pErrors = nullptr;
     pResult->GetOutput(DXC_OUT_ERRORS, __uuidof(IDxcBlobUtf8), (LPVOID*)&pErrors, nullptr);
     if (pErrors && pErrors->GetStringLength() > 0 && pOutErrors)

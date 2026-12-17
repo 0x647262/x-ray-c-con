@@ -85,7 +85,9 @@ inline bool r5_vk_stage_from_dest(u32 stageFlag, R5_VK_StageOrdinal& outStage)
 
 inline bool r5_vk_stage_from_profile(const char* targetProfile, R5_VK_StageOrdinal& outStage)
 {
-    if (!targetProfile || targetProfile[1] != 's' || targetProfile[2] != '_')
+    // Each index is only read once the byte before it is known non-NUL, so an
+    // empty or one-character profile never reads past its terminator.
+    if (!targetProfile || !targetProfile[0] || !targetProfile[1] || targetProfile[1] != 's' || targetProfile[2] != '_')
         return false;
 
     switch (targetProfile[0])
