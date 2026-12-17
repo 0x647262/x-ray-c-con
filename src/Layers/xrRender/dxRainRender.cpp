@@ -4,7 +4,7 @@
 
 #include "../../xrEngine/Rain.h"
 
-#if RENDER == R_R4 || RENDER == R_R5
+#if RENDER == R_R4 || defined(USE_VK)
 #include "RenderDebug.h"
 #endif
 
@@ -14,7 +14,7 @@ namespace
 //	-dxdebug flag directly.
 inline bool rain_debug_enabled()
 {
-#if RENDER == R_R4 || RENDER == R_R5
+#if RENDER == R_R4 || defined(USE_VK)
 	return RenderDebug::Enabled();
 #else
 	return Core.ParamsData.test(ECoreParams::dxdebug);
@@ -29,9 +29,9 @@ inline bool rain_debug_enabled()
 //	that image afterwards, and that boundary is this section's whole subject.
 //	Every record here carries the same fields in the same order and units on
 //	both renderers, so one grep puts an R4 log next to an R5 log line for line.
-#if RENDER == R_R4 || RENDER == R_R5
+#if RENDER == R_R4 || defined(USE_VK)
 
-#if RENDER == R_R5
+#if defined(USE_VK)
 #include "../xrRenderVK/vkState.h"
 #include "../xrRenderVK/vkSamplerCache.h"
 #include "../xrRenderVK/vkDraw.h"
@@ -363,7 +363,7 @@ void rain_report_pass_state(Shader* shader)
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "%s", body);
 }
 
-#if RENDER == R_R5
+#if defined(USE_VK)
 //	---------------------------------------------------------------------
 //	Shadow-vs-upload probe for the falling-streak draw. R5 only: it is the only
 //	renderer here whose constants take a second hop after the CPU write.
@@ -454,10 +454,10 @@ void rain_report_constants(u32 draws_before, const Fvector4& configured)
 	    //	pre-draw reading above is still the shadow's content afterwards.
 	    post.found ? rain_lanes_verdict(pre.shadow_value, post.shadow_value, lanes) : "unread");
 }
-#endif // RENDER == R_R5
+#endif // defined(USE_VK)
 } // namespace
 
-#endif // RENDER == R_R4 || RENDER == R_R5
+#endif // RENDER == R_R4 || defined(USE_VK)
 
 //	Warning: duplicated in rain.cpp
 static const int max_desired_items = 2500;
@@ -706,7 +706,7 @@ void dxRainRender::Render(CEffect_Rain& owner)
 		RCache.set_Shader(SH_Rain);
 		RCache.set_Geometry(hGeom_Rain);
 
-#if RENDER == R_R5
+#if defined(USE_VK)
 		//	Bracket the streak draw with the shadow-vs-upload probe: at most one
 		//	record a second, everything about it - both halves, the comparison
 		//	and the wording - in rain_report_constants above. A normal launch
@@ -726,7 +726,7 @@ void dxRainRender::Render(CEffect_Rain& owner)
 
 		RCache.Render(D3DPT_TRIANGLELIST, vOffset, 0, vCount, 0, vCount / 2);
 
-#if RENDER == R_R5
+#if defined(USE_VK)
 		//	First statement after the draw: RingOffset/RingBuffer/RingSize still
 		//	name the slice this draw's descriptor bound, and nothing has had the
 		//	chance to re-upload the block over it.
@@ -737,7 +737,7 @@ void dxRainRender::Render(CEffect_Rain& owner)
 		}
 #endif
 
-#if RENDER == R_R4 || RENDER == R_R5
+#if RENDER == R_R4 || defined(USE_VK)
 		//	The route record: everything the CPU projection probe above cannot
 		//	see, sampled with the streak draw's own bindings still in place.
 		//	This is the boundary where the two renderers stop agreeing - the
@@ -759,7 +759,7 @@ void dxRainRender::Render(CEffect_Rain& owner)
 				    " | into taa %s | taa ready %s failed %s gate %s"
 				    " | taa cur %s | taa hist %s"
 				    " | rain_setup cfg (%.3f %.3f %.3f %.3f) bound (%.3f %.3f %.3f %.3f) src %s age %u"
-#if RENDER == R_R5
+#if defined(USE_VK)
 				    " | vk history_valid %s"
 #endif
 				    ,
@@ -780,7 +780,7 @@ void dxRainRender::Render(CEffect_Rain& owner)
 				    g_rain_setup.value.x, g_rain_setup.value.y, g_rain_setup.value.z,
 				    g_rain_setup.value.w, g_rain_setup.source,
 				    Device.dwFrame - g_rain_setup.frame
-#if RENDER == R_R5
+#if defined(USE_VK)
 				    , RImplementation.m_history_valid ? "yes" : "no"
 #endif
 				);
@@ -792,7 +792,7 @@ void dxRainRender::Render(CEffect_Rain& owner)
 		//HW.pDevice->SetRenderState	(D3DRS_CULLMODE,D3DCULL_CCW);
 		RCache.set_CullMode(CULL_CCW);
 		// Alpha, Brigthness, Refraction, Reflection
-#if RENDER == R_R4 || RENDER == R_R5
+#if RENDER == R_R4 || defined(USE_VK)
 		rain_setup_write(s_shader_setup, ps_ssfx_rain_2, "rain_2");
 #else
 		RCache.set_c(s_shader_setup, ps_ssfx_rain_2);
@@ -813,7 +813,7 @@ void dxRainRender::Render(CEffect_Rain& owner)
 		xrLogger::EnqueueRenderer(ELogCategory::Debug, ELogSeverity::Info,
 		    ERendererLogVisibility::DedicatedOnly,
 		    FormatString(
-#if RENDER == R_R4 || RENDER == R_R5
+#if RENDER == R_R4 || defined(USE_VK)
 		    RAIN_TOPIC
 #endif
 		    "rain projection: camFwd (%.4f %.4f %.4f) camDir (%.4f %.4f %.4f) lineD (%.4f %.4f %.4f) |lineTop| %.4f | in width %.4f length %.4f | px width top %.3f bottom %.3f | px length %.3f | viewport %ux%u",
@@ -834,7 +834,7 @@ void dxRainRender::Render(CEffect_Rain& owner)
 		_IndexStream& _IS = RCache.Index;
 		RCache.set_Shader(_splash_SH);
 		// Alpha, Refraction
-#if RENDER == R_R4 || RENDER == R_R5
+#if RENDER == R_R4 || defined(USE_VK)
 		rain_setup_write(s_shader_setup, ps_ssfx_rain_3, "rain_3");
 #else
 		RCache.set_c(s_shader_setup, ps_ssfx_rain_3);

@@ -75,15 +75,6 @@ void RendererLog(ELogCategory category, ELogSeverity severity,
 	va_end(args);
 }
 
-void DxLog(ELogCategory category, ELogSeverity severity,
-	ERendererLogVisibility visibility, LPCSTR format, ...)
-{
-	va_list args;
-	va_start(args, format);
-	RendererLogV(category, severity, visibility, format, args);
-	va_end(args);
-}
-
 void Log(const char* msg, const char* dop)
 {
 	if (!msg)

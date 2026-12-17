@@ -24,11 +24,6 @@
 #define		R_R2	2
 #define		R_R3	3
 #define		R_R4	4
-//	Keep every generation's token defined in every renderer TU: the shared
-//	layer carries `#if RENDER==R_R5` arms (LightTrack.cpp), and an undefined
-//	identifier silently evaluating to 0 is C4668 fuel and a trap for any TU
-//	where RENDER itself is missing.
-#define		R_R5	5
 #define		RENDER	R_R1
 
 #include "../xrRender/resourcemanager.h"

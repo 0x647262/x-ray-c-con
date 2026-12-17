@@ -88,37 +88,11 @@ public:
 	//	callers must neither release it nor retain it past their own use.
 	ID3DBaseTexture* surface_get_raw() const { return pSurface; }
 
-	//	The rest of the created surface's own description, for the paired
-	//	texture mip/LOD diagnostic (r__tex_lod, xrRender_console.cpp) - the
-	//	SAME cached D3D_TEXTURE2D_DESC get_Width()/get_Height() above already
-	//	answer from, filled by desc_update() out of ID3DTexture2D::GetDesc
-	//	(dx10SH_Texture.cpp). DX-only on purpose: USE_VK's desc_update
-	//	(vkSH_Texture.cpp) fills Width/Height/MipLevels/ArraySize and never
-	//	Format, so the VK arm of that command reads both mip count and format
-	//	from VK_TextureRegistry::Shape instead of a half-filled desc here.
-	u32									get_MipLevels()	{desc_enshure(); return desc.MipLevels;}
+	//	The created surface's DXGI format, from the cached D3D_TEXTURE2D_DESC
+	//	get_Width()/get_Height() above answer from (FTreeVisual.cpp). DX-only:
+	//	USE_VK's desc_update never fills Format; VK reads it from
+	//	VK_TextureRegistry::Shape.
 	u32									get_Format()	{desc_enshure(); return u32(desc.Format);}
-
-	//	Paired texture mip/LOD diagnostic support for R_Backend_Runtime.cpp's
-	//	automatic per-second "worst bound textures" census: the ON-DISK
-	//	SOURCE facts, resolved ONCE at load time (dx10SH_Texture.cpp's
-	//	Load(), the normal-texture success path) via the SAME
-	//	renderer_texture_source_info the manual r__tex_lod command reads
-	//	(xrRender_console.cpp). The per-second flush reads these plain
-	//	fields only - it never opens a file - which is what lets it rank
-	//	every texture it observed by a REAL source-vs-image mip deficit
-	//	instead of resolving that per candidate. Mirrors VK's
-	//	r5_vk_residency_note_normal_load / SVkResidency.original_mips
-	//	(vkResidency.h, above) doing the same job on that backend.
-	//	src_lod_known == FALSE means "not yet loaded, or no source file
-	//	found" - the flush reports "n/a" either way, exactly what a direct
-	//	renderer_texture_source_info call would have answered.
-	u32									src_lod_width = 0;
-	u32									src_lod_height = 0;
-	u32									src_lod_mips = 0;
-	u32									src_lod_format = 0;
-	BOOL								src_lod_format_known = FALSE;
-	BOOL								src_lod_known = FALSE;
 #elif defined(USE_VK)
 	// Raw handle, no reference and no load wait. Diagnostics/residency use this
 	// accessor deliberately; it never materializes a staged payload.

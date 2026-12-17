@@ -400,33 +400,6 @@ void CRender::Render()
 		render_lights(LP_pending);
 	}
 
-	// Matched per-frame light log for R5 comparison. -dxdebug only;
-	// wall-clock throttled because per-frame logging distorts the run.
-	if (Core.ParamsData.test(ECoreParams::dxdebug))
-	{
-		static u32 logged = 0;
-		if (logged + 1000 < Device.dwTimeGlobal)
-		{
-			logged = Device.dwTimeGlobal;
-			//	Total added so this line and R5's close the same accounting: VK
-			//	reports point+spot+behind+offscreen, and without a total here the
-			//	two censuses cannot answer "did DX even consider that light?" -
-			//	the question the campfire A/B turns on.
-			const u32 ls_total = stats.ls_unshadowed_point_rendered +
-			                     stats.ls_unshadowed_spot_rendered +
-			                     stats.ls_shadowed_rendered +
-			                     stats.ls_shadowed_invisible_skipped;
-			DxLog(ELogCategory::Stats, ELogSeverity::Info,
-			    ERendererLogVisibility::MainAndDedicated,
-			    "R4 lights: %u point, %u spot | %u shadowing | %u culled | %u total | ros CROS_impl",
-			    stats.ls_unshadowed_point_rendered,
-			    stats.ls_unshadowed_spot_rendered,
-			    stats.ls_shadowed_rendered,
-			    stats.ls_shadowed_invisible_skipped,
-			    ls_total);
-		}
-	}
-
 	{
 		if (RImplementation.o.ssfx_volumetric && RImplementation.o.advancedpp)
 		{
@@ -564,28 +537,6 @@ void CRender::render_forward()
 		}
 
 		GMBase.r_dsgraph_render_sorted_hud();
-
-		// Per-frame water constants matched to R5, emitted only for -dxdebug.
-		if (Core.ParamsData.test(ECoreParams::dxdebug))
-		{
-			static u32 s_next = 0;
-			if (Device.dwTimeGlobal >= s_next)
-			{
-				s_next = Device.dwTimeGlobal + 1000;
-				CEnvDescriptor& env = *g_pGamePersistent->Environment().CurrentEnv;
-				CEnvDescriptorMixer* mixer = static_cast<CEnvDescriptorMixer*>(&env);
-				DxLog(ELogCategory::Stats, ELogSeverity::Info,
-				    ERendererLogVisibility::MainAndDedicated,
-				    "R4 water-env: wi %.4f | L_amb (%.3f %.3f %.3f) | L_sun (%.3f %.3f %.3f) | sundir (%.3f %.3f %.3f) | fog_c (%.3f %.3f %.3f) | fog_p (%.3f %.3f %.3f %.3f) | L_hemi (%.3f %.3f %.3f) | fog_plane n/a",
-				    env.m_fWaterIntensity,
-				    env.ambient.x, env.ambient.y, env.ambient.z,
-				    env.sun_color.x, env.sun_color.y, env.sun_color.z,
-				    env.sun_dir.x, env.sun_dir.y, env.sun_dir.z,
-				    env.fog_color.x, env.fog_color.y, env.fog_color.z,
-				    mixer->fog_near, mixer->fog_far, env.fog_density, 0.f,
-				    env.hemi_color.x, env.hemi_color.y, env.hemi_color.z);
-			}
-		}
 	}
 
 	RImplementation.o.distortion = FALSE; // disable distorion

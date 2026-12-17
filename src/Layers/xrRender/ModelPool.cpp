@@ -617,18 +617,6 @@ void CModelPool::dump()
 	Log("--- model pool --- end.");
 }
 
-void CModelPool::visual_counts(u32& base, u32& registered, u32& pooled, u32& queued_for_delete)
-{
-	{
-		xrSRWLockGuard g(ModelsLock);
-		base = u32(Models.size());
-	}
-	xrCriticalSectionGuard pool_guard(&PoolLock);
-	registered = u32(Registry.size());
-	pooled = u32(Pool.size());
-	queued_for_delete = u32(ModelsToDelete.size());
-}
-
 void CModelPool::memory_stats(u32& vb_mem_video, u32& vb_mem_system, u32& ib_mem_video, u32& ib_mem_system)
 {
 	vb_mem_video = 0;
