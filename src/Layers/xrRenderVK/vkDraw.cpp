@@ -67,29 +67,28 @@ void VK_SetResourceManager(CResourceManager* rm)
 
 // ---------------------------------------------------------------------------
 // The descriptor set is the one per-draw cost the memo above does not touch:
-// the write list is rebuilt and pushed per draw, which is the structural
-// difference against D3D11 (which binds a constant buffer once and leaves it
-// bound). Within a state-sorted run of static draws that list is identical
-// draw after draw - the run hoists set_Textures/apply_lmaterial, the static arm
-// of r_dsgraph_render_graph deliberately does not call
-// set_xform_world/apply_object per item, and Fvisual::Render only does
-// set_Geometry + Render, so no constant is written between draws, the upload
-// gate below does not fire and the ring offset does not move.
+// the write list is rebuilt and pushed per draw, the structural difference
+// against D3D11 (which binds a constant buffer once and leaves it bound).
+// Within a state-sorted run of static draws that list is identical draw after
+// draw: the run hoists set_Textures/apply_lmaterial, the static arm of
+// r_dsgraph_render_graph does not call set_xform_world/apply_object per item,
+// and Fvisual::Render only does set_Geometry + Render, so no constant is
+// written between draws, the upload gate below does not fire and the ring
+// offset does not move.
 //
-// Two layers, not one. VK_DrawStateCache::DescriptorsMatch below compares
-// the assembled list against what the last push actually recorded into THIS
-// command buffer, by VALUE - pBufferInfo/pImageInfo name storage rebuilt every
-// assembly, so those pointers compare equal while potentially naming different
-// contents - and skips the push when they agree. VK_DescAssemblyCache (below
-// DrawStatsVK's fields, just above PrepareDrawVK) sits in FRONT of that: it
-// skips the ASSEMBLY itself - the two walks that build the list, including
-// their texture-view/sampler resolution and constant-ring upload decisions -
-// when a cheap per-entry fingerprint proves none of the shader's declared
-// inputs (see that struct's own comment for the exhaustive list) changed
-// since the list currently cached there was built. A clean assembly still
-// owes the constant shadows their upload bookkeeping exactly once -
-// it gets that from whichever draw last rebuilt the list, not from every
-// draw that reuses it; see PrepareDrawVK's clean-check for why that is sound.
+// Two layers. VK_DrawStateCache::DescriptorsMatch below compares the assembled
+// list BY VALUE against what the last push recorded into THIS command buffer
+// (pBufferInfo/pImageInfo name storage rebuilt every assembly, so those
+// pointers compare equal while naming different contents) and skips the push
+// when they agree. VK_DescAssemblyCache (below DrawStatsVK's fields, just
+// above PrepareDrawVK) sits in FRONT of that and skips the ASSEMBLY itself
+// (the two walks that build the list, with their texture-view/sampler
+// resolution and constant-ring upload decisions) when a per-entry fingerprint
+// proves none of the shader's declared inputs changed since the cached list
+// was built (see that struct's comment for the exhaustive list). A clean
+// assembly still owes the constant shadows their upload bookkeeping exactly
+// once; it gets that from whichever draw last rebuilt the list. See
+// PrepareDrawVK's clean-check for why that is sound.
 // ---------------------------------------------------------------------------
 
 //	Storage for one draw's writes: R5_MaxDescriptorWrites (vkPipeline.h), 64
@@ -483,234 +482,146 @@ static u32 s_view_cache_audits = 0, s_view_cache_audit_bad = 0;
 
 // ---------------------------------------------------------------------------
 // Descriptor ASSEMBLY cache. VK_DrawStateCache above elides the PUSH when an
-// assembled list matches what is already recorded into this command buffer -
-// but only after rebuilding the list from scratch to know that. The two walks
-// that build it (PrepareDrawVK's constants block, then its
-// textures-and-samplers block) would otherwise run on every prep call,
-// thousands a frame, whether or not the push that follows is elided.
+// assembled list matches what is already recorded into this command buffer,
+// but only after rebuilding the list to know that. This cache sits in FRONT of
+// that: it remembers the list the last walk built (PrepareDrawVK's constants
+// block, then its textures-and-samplers block) and, when every input the walk
+// reads is proven unchanged, hands it back without re-running either walk
+// (skipping the constant-ring upload decision, texture-view/sampler resolution
+// and struct building, not merely the push).
 //
-// This cache sits in FRONT of that: it remembers the list the last walk
-// built and, when every input the walk reads is proven unchanged, hands the
-// same list back without re-running either walk - skipping the constant
-// ring upload decision, the texture-view/sampler resolution and the struct
-// building, not merely the push.
+// Correctness argument: these are every input the two walks (the `assemble`
+// lambda in PrepareDrawVK) read. Nothing may claim "unchanged" without
+// re-checking each of them on every draw:
+//   1. ctable->m_VKBlocks - which cbuffer slots the bound shader declares. A
+//      pure function of the ctable pointer: CBackend::set_Constants
+//      (vkR_Backend_Runtime.h) early-returns when the same ctable rebinds, so
+//      this list and each block's ActiveSize() (dep. 2) cannot change while
+//      `ctable` holds the same pointer.
+//   2. m_aStageConstants[bt][index] .Changed()/.RingFrame()/.RingSize()/
+//      .ActiveSize()/.RingBuffer()/.RingOffset() - CBackend's active pointer
+//      for one declared cbuffer slot, reseated by set_Constants onto the
+//      bound table's OWN vk_block_record::shadow (r_constants.h), never shared
+//      with another table. Dependency 1 proves the pointer cannot move while
+//      `ctable` is unchanged, so the clean-check re-tests the shadow's own
+//      Changed()/RingFrame()/RingSize() triple (a redraw of the same shader
+//      can have re-set a constant, or lost its ring slice to a new frame) and
+//      also compares the live (buffer, offset, size) against the cached
+//      VkDescriptorBufferInfo byte for byte.
+//   3. pso.samplers (*VK_SamplerBind) - which texture/sampler slots the shader
+//      declares and their (stage, slot, type) triples. A pure function of the
+//      ctable, resolved once in VK_PipelineManager and handed back by pointer;
+//      part of the cache key (way.samplers == pso.samplers).
+//   4. textures_ps/vs/gs/hs/ds/cs[slot] - the CTexture* each SAMPLED_IMAGE
+//      binding resolves to. Written by CBackend::set_Texture (real changes
+//      only) and zeroed by CBackend::Invalidate (OnFrameBegin/OnFrameEnd), all
+//      in shared backend code this cache cannot hook, so it RE-READS the live
+//      slot every draw through the walk's own find_texture lookup and compares
+//      it with the value the entry was built from: a fingerprint, not a
+//      notified generation, so there is nothing to miss.
+//   5. CTexture::surface_get_for_bind() - the slot's VkImage, re-read every
+//      draw even when the CTexture* (4) is unchanged, so a texture mutated in
+//      place (stream/resize keeping the same object) still invalidates the
+//      entry. The handle alone is not enough: the allocator may hand a
+//      recreated target its predecessor's VkImage value, so the entry also
+//      keeps the texture's vk_view_token(), which every pSurface write
+//      (surface_set, hence every render-target recreate) moves.
+//   6. state->samplers[stage][slot] - the VkSampler each SAMPLER binding
+//      resolves to (state == CBackend::state cast to vkState*). Not re-read:
+//      `state` is part of the cache key (way.state == draw_state), and a
+//      vkState's sampler array is filled once by InitSamplers and rewritten
+//      only by VK_RefreshStateSamplers (vkState.cpp), which
+//      r5_sync_sampler_generation runs on an r__tf_aniso/r__tf_mipbias change
+//      and which invalidates this whole cache via sampler_generation. An
+//      unchanged pointer plus generation proves an unchanged handle.
+//   7. pso.layout - the descriptor set layout the writes are pushed against;
+//      part of the cache key with ctable and samplers (both imply it, as
+//      GetLayout builds all three from the same ctable). The rule that a
+//      pipeline bind drops the push memo is VK_DrawStateCache::desc_valid
+//      above; this cache only has to agree with it.
+//   8. The two name-driven fallbacks (s_resource_manager->FindTexture and the
+//      s_tonemap hack) - find_texture returning null falls back to
+//      FindTexture(s.name) / "$user$tonemap", which consult the resource
+//      manager's registry. A texture can register under a watched name between
+//      two draws while the CBackend slot stays null, so the registry carries a
+//      generation (CResourceManager::TextureRegistryGen, bumped under
+//      creationGuard on every insert and erase). An entry that took this path
+//      is marked `name_fallback` with the generation read BEFORE its lookup;
+//      the cached result (a texture or null) stays valid only while the slot
+//      is still null, the generation is unchanged and the resolved texture's
+//      surface is unchanged.
 //
-// Correctness argument - every input the two walks (the `assemble` lambda
-// inside PrepareDrawVK) read, so nothing below may claim "unchanged" without
-// re-checking every one of these on every draw:
-//   1. ctable->m_VKBlocks              - which cbuffer slots the bound
-//                                         shader declares. Pure function of
-//                                         the ctable pointer: CBackend::
-//                                         set_Constants (vkR_Backend_Runtime.h)
-//                                         early-returns when the same ctable
-//                                         rebinds, so this list - and each
-//                                         block's ActiveSize() (dependency 2)
-//                                         - cannot change while `ctable`
-//                                         holds the same pointer.
-//   2. m_aStageConstants[bt][index]    - CBackend's ACTIVE POINTER for one
-//      .Changed()/.RingFrame()/          declared cbuffer slot, reseated by
-//      .RingSize()/.ActiveSize()/        set_Constants onto the CURRENTLY
-//      .RingBuffer()/.RingOffset()       bound table's OWN vk_block_record::
-//                                         shadow (r_constants.h) - never
-//                                         shared with any other table.
-//                                         Dependency 1 already proves the
-//                                         pointer cannot move while `ctable`
-//                                         is unchanged, so what this clean-
-//                                         check re-tests is the SHADOW'S OWN
-//                                         Changed()/RingFrame()/RingSize()
-//                                         triple - whether THIS shader's own
-//                                         bytes still sit at the ring offset
-//                                         they were last uploaded to, since
-//                                         a redraw of the same shader can
-//                                         still have re-set a constant
-//                                         (Changed() true again) or lost its
-//                                         ring slice to a new frame
-//                                         (RingFrame() stale) - and separately
-//                                         compares the live (buffer, offset,
-//                                         size) triple against the cached
-//                                         VkDescriptorBufferInfo byte for
-//                                         byte, belt and suspenders against
-//                                         exactly that.
-//   3. pso.samplers (*VK_SamplerBind)  - which texture/sampler slots the
-//                                         shader declares, and their
-//                                         (stage, slot, type) triples. Pure
-//                                         function of the ctable, resolved
-//                                         once in VK_PipelineManager and
-//                                         handed back by pointer - part of
-//                                         the cache key (way.samplers ==
-//                                         pso.samplers), same as ctable.
-//   4. textures_ps/vs/gs/hs/ds/cs[slot]- the CTexture* each SAMPLED_IMAGE
-//                                         binding resolves to off CBackend.
-//                                         Written by CBackend::set_Texture
-//                                         (a real change only) and zeroed by
-//                                         CBackend::Invalidate, called from
-//                                         OnFrameBegin/OnFrameEnd twice a
-//                                         frame - all three in shared backend
-//                                         code this cache cannot hook. It
-//                                         instead RE-READS the live slot
-//                                         every draw via the same
-//                                         find_texture lookup the walk uses,
-//                                         and compares it against the value
-//                                         the cached entry was built from -
-//                                         a fingerprint, not a notified
-//                                         generation, so there is nothing for
-//                                         it to miss: the value it trusts IS
-//                                         the live value.
-//   5. CTexture::surface_get_for_bind() - the resolved slot's VkImage,
-//                                         re-read fresh every draw even when
-//                                         the CTexture* pointer (4) is
-//                                         unchanged, so a texture mutated in
-//                                         place (stream/resize keeping the
-//                                         same CTexture object) still
-//                                         invalidates the entry. The handle
-//                                         alone is not enough: the allocator
-//                                         may hand a recreated target the
-//                                         VkImage value its predecessor had,
-//                                         so the entry also keeps the
-//                                         texture's vk_view_token(), which
-//                                         every pSurface write (surface_set,
-//                                         hence every render-target
-//                                         recreate) moves even when the
-//                                         handle compares equal.
-//   6. state->samplers[stage][slot]    - the VkSampler each SAMPLER binding
-//      (state == CBackend::state, cast   resolves to. Not re-read at all:
-//      to vkState*)                      `state` is already part of the
-//                                         cache key (way.state ==
-//                                         draw_state) and, unlike a texture,
-//                                         a vkState's sampler array is
-//                                         filled once by InitSamplers at
-//                                         Create and rewritten after only by
-//                                         VK_RefreshStateSamplers (vkState.cpp),
-//                                         which r5_sync_sampler_generation
-//                                         runs on an r__tf_aniso/r__tf_mipbias
-//                                         change and which invalidates this
-//                                         whole cache via sampler_generation
-//                                         - so an unchanged pointer plus an
-//                                         unchanged generation proves an
-//                                         unchanged handle, and re-deriving
-//                                         it would only waste the cheap
-//                                         array read it saves.
-//   7. pso.layout                      - which descriptor set layout the
-//                                         writes are pushed against; part of
-//                                         the cache key together with
-//                                         ctable and samplers (both already
-//                                         imply it - GetLayout builds all
-//                                         three from the same ctable - but
-//                                         the actual enforcement of "a
-//                                         pipeline bind drops the push
-//                                         memo" is VK_DrawStateCache::
-//                                         desc_valid above; this cache only
-//                                         has to agree with it, not
-//                                         duplicate it).
-//   8. The two name-driven fallbacks   - find_texture returning null and
-//      (s_resource_manager->FindTexture,     falling back to
-//      the s_tonemap hack)               s_resource_manager->FindTexture(s.name)
-//                                         / "$user$tonemap". Both consult
-//                                         the resource manager's registry.
-//                                         A texture can register under a
-//                                         watched name between two draws
-//                                         with the CBackend slot staying
-//                                         null throughout, so the registry
-//                                         carries a generation
-//                                         (CResourceManager::
-//                                         TextureRegistryGen, bumped under
-//                                         creationGuard on every insert and
-//                                         erase). Any entry that took this
-//                                         path is marked `name_fallback`
-//                                         with the generation read BEFORE
-//                                         its lookup; the cached result
-//                                         (a texture or null) stays valid
-//                                         only while the slot is still
-//                                         null, the generation is
-//                                         unchanged, and the resolved
-//                                         texture's surface is unchanged.
-//
-// Not a dependency, and deliberately absent above: dynamic state (viewport/
-// scissor/cull/depth/stencil - VK_DrawStateCache's own slots), vertex/index
-// buffer bindings, and the pipeline HANDLE itself - none of them feed a
+// Not a dependency: dynamic state (VK_DrawStateCache's own slots), vertex/index
+// buffer bindings and the pipeline HANDLE itself; none feed a
 // VkWriteDescriptorSet.
 //
-// PER-PART VALIDITY: every fingerprint listed above is still re-checked, but a
-// MISS invalidates only its own half of the list. Ring offsets (dependency 2)
-// move on the large majority of draws - the constant ring restarts every
-// frame and most shaders write at least one changed constant a frame - so one
-// flag covering both halves would cap the cache at the draws where NOTHING
-// changed, which is exactly the push-elision rate: a clean assembly is a
-// prerequisite for a matching push and can never be better than it. The two
-// halves validate independently:
-//   - A buffer entry (dependency 2) is refreshed from its live shadow every
-//     draw - never fingerprint-compared against a stale cached value, so it
-//     can never itself force a rebuild. This still produces the exact byte
-//     sequence a full assemble() would: the write struct's pBufferInfo
-//     already points at this entry's slot in the persistent `buffers` array
-//     (set once, when the entry was first appended), so overwriting that
-//     slot's contents - buffer/offset/range read fresh off the shadow,
-//     through the identical upload-or-not branch assemble()'s own buffer
-//     loop uses - is observationally identical to rebuilding the write from
-//     nothing. There is no cached buffer VALUE to go stale, only a cached
-//     BINDING (shadow pointer, dstBinding, descriptorType), and dependency
-//     1 already proves that binding cannot change while `same_shader` holds.
-//   - An image/sampler entry (dependencies 3-8) is validated in full. On a
-//     `same_shader` draw a miss - texture identity, surface, or a stale
-//     name-fallback result - re-resolves ONLY the missed SAMPLED_IMAGE
-//     entries in place (assemble()'s PARTIAL MODE: the same per-entry code a
-//     full walk runs, so the view lookup and its dim check are unchanged,
-//     MarkUsedThisFrame still fires, and dc.writes[i].pImageInfo keeps
-//     pointing at dc.images[i]); the buffer entries are refreshed as always.
+// PER-PART VALIDITY: every fingerprint above is still re-checked, but a MISS
+// invalidates only its own half of the list. Ring offsets (dep. 2) move on
+// most draws (the constant ring restarts every frame), so one flag covering
+// both halves would cap the cache at the push-elision rate. The halves
+// validate independently:
+//   - A buffer entry (dep. 2) is refreshed from its live shadow every draw and
+//     never fingerprint-compared against a cached value, so it cannot itself
+//     force a rebuild. This yields the exact bytes a full assemble() would:
+//     the write's pBufferInfo already points at the entry's slot in the
+//     persistent `buffers` array, so overwriting that slot (buffer/offset/
+//     range read fresh through assemble()'s own upload-or-not branch) equals
+//     rebuilding from nothing. Only a BINDING (shadow pointer, dstBinding,
+//     descriptorType) is cached, and dep. 1 proves it cannot change while
+//     `same_shader` holds.
+//   - An image/sampler entry (deps 3-8) is validated in full. On a
+//     `same_shader` draw a miss (texture identity, surface, stale
+//     name-fallback) re-resolves ONLY the missed SAMPLED_IMAGE entries in
+//     place (assemble()'s PARTIAL MODE: the same per-entry code as a full
+//     walk, so the view lookup and dim check are unchanged, MarkUsedThisFrame
+//     still fires and dc.writes[i].pImageInfo keeps pointing at dc.images[i]).
 //     A shader change, or a partial walk that does not land on the cached
 //     entry count, falls back to a full assemble().
 //
 // dxdebug VERIFICATION MODE, SAMPLED: a draw that avoided a full assemble()
-// may additionally re-run the real walk into scratch storage and memcmp it
-// against the list about to be reused. Doing that on every such draw costs
-// back exactly what the cache saves, and it sits inside `prep`'s own QPC
-// bracket, so it is sampled at 1-in-64 (R5_DescAuditSampleMask): against
-// millions of draws a session, a systematic fingerprint miss still surfaces
-// within seconds at far less distortion. The audit's own cost is timed
-// separately - one CPU::QPC() pair, taken only on an audited draw, accumulated
-// into the file-scope s_desc_audit_ticks - so vk_submit_draw's report can
-// subtract it back out of `prep` and print it as its own field, leaving `prep`
-// readable as real assembly cost even under -dxdebug. Compare-only: it changes
-// no CBackend or GPU state beyond what the fast path's own re-tested
-// Changed()/RingFrame() conditions (dependency 2) and live
-// find_texture()/surface_get_for_bind() reads (dependencies 4/5) already guarantee
-// are a no-op. Zero `stale` across a capture is this cache's own evidence that
-// dependencies 1-8 are the complete list; a nonzero count means they are not,
-// and that draw is wrong for as long as the bad entry survives.
+// may re-run the real walk into scratch storage and memcmp it against the list
+// about to be reused. Doing that on every such draw would cost what the cache
+// saves and sits inside `prep`'s QPC bracket, so it is sampled at 1-in-64
+// (R5_DescAuditSampleMask); a systematic fingerprint miss still surfaces
+// within seconds. The audit's own cost is timed separately (one CPU::QPC()
+// pair on an audited draw, accumulated into s_desc_audit_ticks) so
+// vk_submit_draw's report can subtract it from `prep` and print it as its own
+// field. Compare-only: it changes no CBackend or GPU state. Zero `stale`
+// across a capture is this cache's evidence that deps 1-8 are the complete
+// list; a nonzero count means they are not, and that draw is wrong for as
+// long as the bad entry survives.
 //
-// 4 WAYS (4B-P3). What is cached is the HOST-SIDE write list (the
-// VkWriteDescriptorSet array plus the buffer/image infos it points into), not
-// a VkDescriptorSet: a shader of <= maxPushDescriptors bindings is pushed
-// (vkCmdPushDescriptorSet copies the writes at record time), and a Set-0
-// fallback layout (pso.set0) takes a FRESH set from FrameLoopVK.AllocSet0 on
-// every push-memo miss and rewrites dstSet in the list in place. So no cached
-// object outlives a frame slot's descriptor pool or can be read by the GPU
-// while rewritten - there is no pooled set in the cache to protect.
-// The single slot above thrashed whenever the draw order alternated between a
-// few shaders (A B A B ...): every switch was a full assemble. The cache is
-// now R5_DescWays self-contained ways (s_desc_ways), true-LRU, each one exactly the
-// old single slot (own arrays, own pBufferInfo/pImageInfo targets, so
-// switching ways moves no data). A key hit on the most recently used way
-// behaves exactly as before. A key hit on another way (a "restore") runs
-// the SAME per-entry validation as above on the way's list, so dependencies
-// 2/4/5/8 are re-read live; three more guards cover what a longer-dormant list
-// could additionally miss:
+// 4 WAYS. What is cached is the HOST-SIDE write list (the VkWriteDescriptorSet
+// array plus the buffer/image infos it points into), not a VkDescriptorSet: a
+// shader of <= maxPushDescriptors bindings is pushed (vkCmdPushDescriptorSet
+// copies the writes at record time), and a Set-0 fallback layout (pso.set0)
+// takes a FRESH set from FrameLoopVK.AllocSet0 on every push-memo miss and
+// rewrites dstSet in the list in place. So no cached object outlives a frame
+// slot's descriptor pool or is read by the GPU while rewritten.
+// A single slot thrashes when draw order alternates between a few shaders
+// (A B A B ...), so the cache is R5_DescWays self-contained ways (s_desc_ways),
+// true-LRU, each exactly the single-slot structure (own arrays, own
+// pBufferInfo/pImageInfo targets, so switching ways moves no data). A key hit
+// on the most recently used way behaves as the single slot did. A key hit on
+// another way (a "restore") runs the same per-entry validation on that way's
+// list, so deps 2/4/5/8 are re-read live; three more guards cover what a
+// longer-dormant list could miss:
 //   - Pointer/handle recycling: the key holds raw pointers (ctable, samplers,
-//     state) and a VkPipelineLayout, and the entries hold CBackend shadow
+//     state) and a VkPipelineLayout, and entries hold CBackend shadow
 //     pointers. PipelineManagerVK.PurgeEpoch() moves when a module is retired
 //     or the layout table is cleared (level unload, which destroys the
-//     ctables, pipeline layouts and - next to it - the textures); every way is
-//     dropped when it moves. A way is also dropped once it has gone unused for
-//     more than R5_DescWayMaxAgeFrames frames, which bounds how long any
-//     recycled texture/view handle could be compared against an old list.
-//   - Dependency 6 on a restore: the VkSampler of every SAMPLER entry is
-//     re-read from the live state (cheap: a handful of array reads, restores
-//     only), instead of trusting pointer identity of `state` across draws
-//     that touched other states in between.
-//   - The audit samples restores at 1-in-8 (on top of the ordinary 1-in-64)
-//     and a restore whose audit disagrees is logged as an error and counted
+//     ctables, pipeline layouts and textures); every way is dropped when it
+//     moves. A way unused for more than R5_DescWayMaxAgeFrames frames is also
+//     dropped, bounding how long a recycled texture/view handle could be
+//     compared against an old list.
+//   - Dep. 6 on a restore: the VkSampler of every SAMPLER entry is re-read
+//     from the live state (a handful of array reads, restores only) instead of
+//     trusting pointer identity of `state` across draws that touched other
+//     states in between.
+//   - The audit samples restores at 1-in-8 (on top of the ordinary 1-in-64); a
+//     restore whose audit disagrees is logged as an error and counted
 //     (s_desc_cache_stale, the `stale` field of the `VK desc cache` line).
-// Not cached either way, as before: ring offsets (refreshed every draw).
+// Ring offsets are never cached (refreshed every draw).
 // ---------------------------------------------------------------------------
 //	Way headers, split out of VK_DescAssemblyCache. A lookup probes every way's
 //	key, LRU stamp and age; with those inside the multi-KB payload each probe
@@ -793,7 +704,7 @@ struct VK_DescAssemblyCache
 		//	registry generation still matches this AND the resolved texture's surface
 		//	is unchanged. A null `texture` is a cached "no such registered texture".
 		u64 name_fallback_reg_gen = 0;
-		//	D1 attribution only (see VK_DrawStats::descriptor_full_rebuild_rt_generation) -
+		//	Attribution only (see VK_DrawStats::descriptor_full_rebuild_rt_generation) -
 		//	not read by the clean-check above, so stamping/reading these never
 		//	changes full_rebuild. Sampled once, in assemble(), the same moment
 		//	`surface` is captured: `rt_generation_at_build` is only meaningful
@@ -813,17 +724,17 @@ struct VK_DescAssemblyCache
 	};
 	Entry entries[R5_MaxDescriptorWrites];
 };
-//	Way count. 16 thrashed on a live l05_bar run (every miss evicted a still-usable way:
-//	`VK desc cache: hits 11754 misses 3169 (78.8%) evicted 3169` per second), i.e. the
-//	per-frame set of distinct (ctable, samplers, state, layout) keys exceeded the ways.
-//	Cost of a way: roughly 14 KB of static storage (R5_MaxDescriptorWrites writes + buffer/
-//	image/view infos + entry fingerprints; ~0.9 MB at 64 ways, default-initialised at startup)
-//	and 56 bytes of header.
-//	Lookup cost: the probe loop runs only when the most recently used way did not match, walks
-//	the contiguous 56-byte headers (R5_DescWays * 56 B = 3.5 KB at 64) and stops at the first
-//	key match; a miss walks all of them (~64 compares, well under 1 us) and is followed by a
-//	full assemble that costs far more. Nothing else depends on the count: the key, the
-//	LRU stamps, the age cut-off and the purge-epoch invalidation are per way.
+//	Way count. Fewer ways thrash: when the per-frame set of distinct (ctable,
+//	samplers, state, layout) keys exceeds the ways, every miss evicts a
+//	still-usable way. Cost of a way: ~14 KB of static storage
+//	(R5_MaxDescriptorWrites writes + buffer/image/view infos + entry
+//	fingerprints; ~0.9 MB at 64 ways, default-initialised at startup) and 56
+//	bytes of header. Lookup: the probe loop runs only when the most recently
+//	used way did not match, walks the contiguous 56-byte headers (3.5 KB at 64)
+//	and stops at the first key match; a miss walks all of them (~64 compares,
+//	well under 1 us) and is followed by a full assemble that costs far more.
+//	Nothing else depends on the count: the key, LRU stamps, age cut-off and
+//	purge-epoch invalidation are per way.
 static constexpr u32 R5_DescWays = 64;
 //	A way unused for more than this many frames is dropped at lookup. Texture and
 //	view retirement is frame-delayed, and a dormant list names handles that were
@@ -910,7 +821,7 @@ void vk_sync_sampler_generation()
 	r5_sync_sampler_generation();
 }
 
-//	-dxdebug audit of the canonical samplers (3B-3; smp_nofilter / smp_rtlinear,
+//	-dxdebug audit of the canonical samplers (smp_nofilter / smp_rtlinear,
 //	set 0). A shader's canonical sampler is supplied by the canonical set,
 //	whatever its blender or R5 pass programmed into the state; this prints, once
 //	per (state, sampler), every case where that is not a no-op: a state that
@@ -1190,7 +1101,7 @@ BOOL R5_DrawPrep::ResolveGraphicsPipeline(R5_DrawPrep& p)
 		//	  layout incompatible for that set, never by vkCmdBindPipeline
 		//	  itself, and the set-1 bind and the push below drop the memo
 		//	  themselves when they go through another layout;
-		//	- an allocated set (pso.set0, 3.5C-3) is written once before it is
+		//	- an allocated set (pso.set0) is written once before it is
 		//	  bound and never rewritten (AllocSet0 hands out a fresh set per
 		//	  miss; the pool is reset only after the slot's timeline wait), so
 		//	  what the memo's write list names IS the set's content;
@@ -1620,7 +1531,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	//	The scope object is the authority now, not the frame-loop flag: u_setrt
 	//	can legitimately leave no scope open (all targets unbound), and a draw
 	//	recorded outside one is invalid.
-	//	BeginFrame no longer opens the frame-target scope: a draw that never switched
+	//	BeginFrame does not open the frame-target scope: a draw that never switched
 	//	targets (menu, loading, UI-only frames) opens the deferred one here.
 	if (!RenderScopeVK.IsOpen() && !FrameLoopVK.OpenPendingFrameScope())
 	{
@@ -1648,8 +1559,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	//	else. See the note on VK_DrawStateCache.
 	VK_DrawStateCache& c = s_draw_cache;
 	//	Split rather than one OR'd counter: proves or refutes "the cache
-	//	resets on nearly every draw" (candidate mechanism, DynStateChurn
-	//	assignment) by naming which half of the condition fires. cmd only
+	//	resets on nearly every draw" by naming which half of the condition fires. cmd only
 	//	changes at most once a frame (FrameLoopVK.current() is keyed by
 	//	frame_index, bumped once per frame) - a cmd-reset rate anywhere near
 	//	draws/second would itself be the finding. scope only changes on a
@@ -1669,8 +1579,8 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	//	A scope switch on the same command buffer keeps everything the cache
 	//	holds (Vulkan 1.3 dynamic rendering does not touch pipeline, dynamic
 	//	state, vertex/index or push-descriptor bindings); only the full-record
-	//	bisect path (r__vkdebug_elision 0) keeps the old reset-on-scope
-	//	behaviour. What the new scope can change is recomputed per draw from the
+	//	bisect path (r__vkdebug_elision 0) resets on every scope
+	//	switch. What the new scope can change is recomputed per draw from the
 	//	live scope below (extent, depth format, key attachment formats).
 	if (cmd_changed || (scope_changed && !r__vkdebug_elision))
 		c.Reset(cmd, RenderScopeVK.Generation(), record_serial);
@@ -1927,7 +1837,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 				bool fp_name_fallback = false;
 				u64 fp_reg_gen = 0;
 				u32 fp_view_token = 0;
-				//	D1 attribution only - see VK_DescAssemblyCache::Entry::
+				//	Attribution only - see VK_DescAssemblyCache::Entry::
 				//	surface_is_rt/rt_generation_at_build and
 				//	VK_DrawStats::descriptor_full_rebuild_rt_generation. Left
 				//	at their defaults (unused) for a SAMPLER entry, same as
@@ -1971,7 +1881,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 					if (t)
 						MarkUsedThisFrame(t); // evaluated for this draw's descriptors - see vkSH_Texture.h
 					fp_surface = t ? (VkImage)t->surface_get_for_bind() : VK_NULL_HANDLE;
-					//	D1 attribution only - see VK_DescAssemblyCache::Entry::
+					//	Attribution only - see VK_DescAssemblyCache::Entry::
 					//	surface_is_rt/rt_generation_at_build and
 					//	VK_DrawStats::descriptor_full_rebuild_rt_generation.
 					//	Cost is real and confined to descriptor REBUILDS: for a
@@ -2237,7 +2147,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	//	pushed list byte-identical to a full assemble(). An image/sampler entry
 	//	is validated in full, and only a failed validation or a shader change
 	//	forces the full walks below.
-	//	D1 attribution only - see VK_DrawStats::descriptor_full_rebuild_*
+	//	Attribution only - see VK_DrawStats::descriptor_full_rebuild_*
 	//	for the population/invariant this exists to prove; reading/writing it
 	//	never changes full_rebuild itself. Defaults to Other: the !same_shader
 	//	path below never runs the per-entry loop, so it has no entry-level
@@ -2552,7 +2462,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 				}
 			}
 		}
-		//	Stream-race classification (4B-P3f). Every differing entry must be a SAMPLED_IMAGE
+		//	Stream-race classification. Every differing entry must be a SAMPLED_IMAGE
 		//	whose cached side is the stand-in for a texture that had NO surface when this draw
 		//	resolved it, and whose live side is that same texture's real surface, now loaded:
 		//	the texture finished streaming between this draw's validation (which re-reads
@@ -2764,7 +2674,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	//	buffer already hold this content), which a clean assembly does not
 	//	answer by itself - a cmd/scope reset or an intervening pipeline bind
 	//	can drop that memo while this cache's own list stays perfectly valid.
-	//	pso.set0 (3.5C-3) means set 1 is a normal set layout because the shader
+	//	pso.set0 means set 1 is a normal set layout because the shader
 	//	declares more bindings than maxPushDescriptors: the same write list is
 	//	written into a set allocated from this frame slot's pool and bound,
 	//	instead of pushed. The by-value memo applies unchanged - an identical
@@ -2817,33 +2727,24 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 
 void vk_submit_draw(u32 count, u32 first, u32 baseVertex, BOOL indexed, u32 verts, u32 polys)
 {
-	//	Draw-cost split. The renderer's own 'VK draw split:' report times
-	//	d.v->Render(LOD) as one 'submit' bucket and cannot tell, from that side
-	//	of the call, whether the cost sits inside PrepareDrawVK (pipeline
-	//	lookup/bind, the 14 dynamic states, the constant ring walk, the
-	//	texture/sampler descriptor assembly and push, the vertex/index bind) or
-	//	in the vkCmdDrawIndexed/vkCmdDraw call itself. These two ticks answer
-	//	that.
+	//	Draw-cost split. The renderer's 'VK draw split:' report times
+	//	d.v->Render(LOD) as one 'submit' bucket, which cannot say whether the cost
+	//	sits inside PrepareDrawVK (pipeline lookup/bind, the 14 dynamic states, the
+	//	constant ring walk, descriptor assembly and push, vertex/index bind) or in
+	//	the vkCmdDrawIndexed/vkCmdDraw call itself. Two ticks answer that: `prep`
+	//	times the whole PrepareDrawVK call and `cmd` only the draw command (four
+	//	CPU::QPC() reads total, whether or not the draw is later skipped). More
+	//	buckets would cost enough QPC reads per draw, at thousands of draws a frame,
+	//	to distort what is measured; what dominates `prep` is answered by the POD
+	//	counters printed alongside it, never by a third tick.
 	//
-	//	Two ticks, not five: at thousands of draws a frame, a five-bucket split
-	//	would cost ten CPU::QPC() reads per draw - measurement heavy enough to
-	//	distort the thing measured. `prep` times the whole PrepareDrawVK call and
-	//	`cmd` times only the draw command, four CPU::QPC() reads total, whether or
-	//	not the draw is later skipped. Whether `prep` is dominated by descriptor
-	//	assembly, geometry rebinding or ring upload is answered by the POD
-	//	counters the report below prints alongside it, never by a third tick:
-	//	time the whole path and separate the steps with counters.
-	//
-	//	Phase-gated to PHASE_NORMAL: vk_submit_draw is the ONE submission funnel
-	//	for every VK draw in a frame, not only the sorted flat draw loop the
-	//	'submit' bucket measures - smap generation
-	//	(PHASE_SMAP/PHASE_POINT/PHASE_SPOT) alone walks tens of thousands of
-	//	visuals a frame and would otherwise swamp SUM with draws that bucket
-	//	never counts. PHASE_NORMAL still admits HUD/water/emissive/forward/
-	//	detail/LOD draws alongside the sorted flat loop, so this window is a
-	//	SUPERSET of the 'submit' bucket's population rather than an exact match -
-	//	which is why the report below prints an explicit gap against that figure
-	//	instead of asserting parity.
+	//	Phase-gated to PHASE_NORMAL: vk_submit_draw is the ONE submission funnel for
+	//	every VK draw, and smap generation (PHASE_SMAP/PHASE_POINT/PHASE_SPOT) alone
+	//	walks tens of thousands of visuals a frame that the 'submit' bucket never
+	//	counts. PHASE_NORMAL still admits HUD/water/emissive/forward/detail/LOD
+	//	draws alongside the sorted flat loop, so this window is a SUPERSET of the
+	//	'submit' bucket's population, which is why the report prints an explicit gap
+	//	against that figure instead of asserting parity.
 	static u64 s_split_prep_ticks = 0, s_split_cmd_ticks = 0;
 	static u32 s_split_draws = 0, s_split_frames = 0, s_split_last_frame = 0xFFFFFFFFu;
 	static u64 s_split_ring_bytes = 0;
@@ -2860,7 +2761,7 @@ void vk_submit_draw(u32 count, u32 first, u32 baseVertex, BOOL indexed, u32 vert
 	//	plain -dxdebug run keeps its draw path unperturbed.
 	const bool split_track = RenderDebug::VerboseEnabled() && (RImplementation.phase == CRender::PHASE_NORMAL);
 	const u64 t_prep0 = split_track ? CPU::QPC() : 0;
-	//	5A-0a: a skinned draw (s_skin.active, set by CSkeletonX::_Render under
+	//	A skinned draw (s_skin.active, set by CSkeletonX::_Render under
 	//	-dxdebug) measures its own ring bytes, spill included, in any phase.
 	const bool skin_track = s_skin.active;
 	const VkDeviceSize ring0 = (split_track || skin_track) ? ConstantRingVK.cursor : 0;
@@ -2929,7 +2830,7 @@ void vk_submit_draw(u32 count, u32 first, u32 baseVertex, BOOL indexed, u32 vert
 	//	near 0 says it is per-draw, the cost is irreducible here, and parallel
 	//	command recording is the only remaining lever.
 	static u32 prev_dskip = 0, prev_dpush = 0;
-	//	DynStateChurn instrumentation: cache-reset reasons and the per-state
+	//	Dynamic-state churn instrumentation: cache-reset reasons and the per-state
 	//	issued/elided breakdown the aggregate dynstate figures above cannot
 	//	distinguish. See vkDraw.h's VK_DrawStats fields for what each names.
 	static u32 prev_reset_cmd = 0, prev_reset_scope = 0, prev_reset_bisect = 0;
@@ -3118,7 +3019,7 @@ void vk_submit_draw(u32 count, u32 first, u32 baseVertex, BOOL indexed, u32 vert
 		const u32 buf_rebuilt = DrawStatsVK.descriptor_buffer_entries_rebuilt - prev_buf_rebuilt;
 		const u32 audit_samples = DrawStatsVK.descriptor_audit_samples - prev_audit_samples;
 		const u32 desc_stale = DrawStatsVK.descriptor_stale_mismatches - prev_desc_stale;
-		//	D1 attribution - see VK_DrawStats::descriptor_full_rebuild_* for the
+		//	Attribution - see VK_DrawStats::descriptor_full_rebuild_* for the
 		//	invariant: these five sum to `full_performed` above.
 		const u32 rebuild_name_fallback =
 		    DrawStatsVK.descriptor_full_rebuild_name_fallback - prev_rebuild_name_fallback;
@@ -3239,11 +3140,11 @@ void vk_submit_draw(u32 count, u32 first, u32 baseVertex, BOOL indexed, u32 vert
 		s_split_ring_draws = 0;
 		s_desc_audit_ticks = 0;
 
-		//	4A-0a Step-0 gate lines. New lines only - the `VK submit split` line
+		//	Gate lines. New lines only - the `VK submit split` line
 		//	above keeps its exact format (log parsers read it). Window deltas:
 		//	each counter is drained (zeroed) here.
 		{
-			//	4B-P3: the R5_DescWays-way assembly cache (s_desc_ways). Population: draws whose most
+			//	The R5_DescWays-way assembly cache (s_desc_ways). Population: draws whose most
 			//	recently used way missed on the key.
 			{
 				const u32 ch = s_desc_cache_hits, cm = s_desc_cache_misses;
@@ -3255,7 +3156,7 @@ void vk_submit_draw(u32 count, u32 first, u32 baseVertex, BOOL indexed, u32 vert
 				s_desc_cache_stale = s_desc_cache_hit_audits = s_desc_cache_stream_race = 0;
 			}
 
-			//	4A-2 partial descriptor rebuilds (see VK_DrawStats::descriptor_partial_*).
+			//	Partial descriptor rebuilds (see VK_DrawStats::descriptor_partial_*).
 			RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
 			    "VK desc partial: %u draws re-resolved %u image entries in place (full assemble avoided; "
 			    "last second)",
@@ -3266,7 +3167,7 @@ void vk_submit_draw(u32 count, u32 first, u32 baseVertex, BOOL indexed, u32 vert
 
 			r5_skin_bone_hist_flush();
 
-			//	4A-1: bulk bone-palette write + its 1-in-64-frame verify. `bad` must read 0;
+			//	Bulk bone-palette write + its 1-in-64-frame verify. `bad` must read 0;
 			//	the total is cumulative so a single bad window stays visible.
 			static u64 s_bp_bad_total = 0;
 			const u32 bp_calls = BonePaletteStatsVK.bulk_calls.exchange(0, std::memory_order_relaxed);
@@ -3281,9 +3182,9 @@ void vk_submit_draw(u32 count, u32 first, u32 baseVertex, BOOL indexed, u32 vert
 			    "%u ranges / %llu rows MISMATCHED (total mismatched rows %llu)",
 			    bp_calls, bp_rows, bp_vcalls, bp_vrows, bp_bad_calls, bp_bad_rows, s_bp_bad_total);
 
-			//	5A-0a: skinned-draw bone/ring probe (new line; the lines above keep their format).
+			//	Skinned-draw bone/ring probe (new line; the lines above keep their format).
 			r5_skin_probe_flush();
-			//	5A-0c: first-bind texture creation / UCalc_Mutex wait spikes (new line).
+			//	First-bind texture creation / UCalc_Mutex wait spikes (new line).
 			r5_spike_probe_flush();
 		}
 	}
@@ -3387,7 +3288,7 @@ void vk_mdi_window_take(VkMdiWindow& out)
 // assembling and pushing every time is the right amount of machinery here.
 // ---------------------------------------------------------------------------
 //	Collects the image barriers one dispatch needs into a single
-//	vkCmdPipelineBarrier2 (VK-09/VK-10) instead of one call per image; the final
+//	vkCmdPipelineBarrier2 instead of one call per image; the final
 //	Flush also carries the dispatch's buffer barriers, so a dispatch records one
 //	barrier call before and one after. Each Add
 //	asks both registries for the barrier(s) it would have recorded (neither
@@ -3447,7 +3348,7 @@ struct R5_ComputeBarrierBatch
 //	same storage images every run, so they stay in GENERAL between runs instead of bouncing to
 //	SHADER_READ_ONLY and back. `images` are the ones left in GENERAL (restored at the end);
 //	while any is held, the next dispatch needs an explicit compute-to-compute barrier where
-//	the layout round trip used to order the two.
+//	the layout round trip would otherwise order the two.
 static struct R5_ComputeChain
 {
 	bool active = false;
@@ -3901,7 +3802,7 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 	//	only names them).
 	pre_barriers.Flush(cmd, pre, pre_count, chain_follows ? &chain_barrier : nullptr);
 
-	//	pso.set0 (3.5C-3): a kernel whose Set 0 exceeds maxPushDescriptors takes
+	//	pso.set0: a kernel whose Set 0 exceeds maxPushDescriptors takes
 	//	an allocated set (write it, bind it) instead of the push. The UAV
 	//	restore below still runs if the set cannot be had, so a dropped
 	//	dispatch never leaves a storage image in GENERAL.
