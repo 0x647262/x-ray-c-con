@@ -636,9 +636,9 @@ static LPCSTR g_SceneDebugPS =
 
 static R_constant_table g_comp_table;
 static vkState* g_scene_debug_state = nullptr;
-//	Placement-new and never destroyed: destroying an SVS routes through the
-//	resource manager this renderer does not have, and this object has to
-//	outlive every pass that binds it. One instance for the process.
+//	Placement-new and never destroyed: an SVS is normally destroyed through the
+//	resource manager (~SVS calls DEV->_DeleteVS), and this unregistered object
+//	has to outlive every pass that binds it. One instance for the process.
 alignas(SVS) static char g_comp_vs_storage[sizeof(SVS)];
 static SVS* g_comp_vs = nullptr;
 static VkShaderModule g_scene_debug_ps = VK_NULL_HANDLE;
@@ -3645,10 +3645,10 @@ static BOOL r5_pp_prog_samplers(R_constant_table& table, SimulatorStates& code, 
 static BOOL r5_table_declares_sampler(const R_constant_table& table);
 
 //	SVS storage pool for every MOUNTED vertex module this file compiles.
-//	An SVS is normally owned by CResourceManager and destroying one routes
-//	through DEV into a manager R5 does not have (the finding r5_corpus_shader.h
-//	records), so these are placement-new'd into static storage with
-//	SVS::unmanaged set and retired by an explicit destructor call instead.
+//	An SVS is normally owned by CResourceManager and ~SVS routes through DEV
+//	to _DeleteVS, which has no registry entry for these, so they are
+//	placement-new'd into static storage with SVS::unmanaged set and retired by
+//	an explicit destructor call instead.
 //	One slot per CONSUMER, and every consumer is a PASS
 //	rather than a shader: r5_corpus_shader_load reflects as it compiles and the
 //	vertex reflection has to land in THAT pass's constant table, because

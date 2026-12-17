@@ -1540,8 +1540,7 @@ public:
 	}
 };
 
-//	GATE-07 audit (docs/r5/gate07-inert-controls.md) re-derived: R3's and
-//	R4's own "consumer" of this cvar (r4_rendertarget_accum_direct.cpp:
+//	R3's and R4's own "consumer" of this cvar (r4_rendertarget_accum_direct.cpp:
 //	256-282, r4_rendertarget_draw_rain.cpp:201-216) computes zMin/zMax from
 //	OLES_SUN_LIMIT_27_01_07 and then never uses either value - the one call
 //	that would (`u_DBT_enable`, R2's nv-DBT early-z hint) is commented out
@@ -1568,7 +1567,7 @@ public:
 
 	virtual void Info(TInfo& I)
 	{
-		xr_strcpy(I, "accepted, no effect on any renderer (equally inert - docs/r5/gate07-inert-controls.md)");
+		xr_strcpy(I, "accepted, no effect on any renderer (equally inert)");
 	}
 };
 #endif
@@ -2686,7 +2685,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Float, "r2_sun_near", &ps_r2_sun_near, 1.f, /*50.f*/150.f); //AVO: extended from 50 to 150
 #if RENDER!=R_R1
 #if defined(USE_VK)
-	CMD2(CCC_SunFar_Inert, "r2_sun_far", &OLES_SUN_LIMIT_27_01_07); //GATE-07: equally inert on every renderer generation, log-only hide - see docs/r5/gate07-inert-controls.md
+	CMD2(CCC_SunFar_Inert, "r2_sun_far", &OLES_SUN_LIMIT_27_01_07); // equally inert on every renderer generation, log-only hide
 #else
 	CMD4(CCC_Float, "r2_sun_far", &OLES_SUN_LIMIT_27_01_07, 51.f, 180.f);
 #endif
