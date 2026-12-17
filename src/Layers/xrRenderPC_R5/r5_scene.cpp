@@ -3698,8 +3698,12 @@ void CRender::Render()
 	{
 		IMainMenu* pMainMenu = g_pGamePersistent ? g_pGamePersistent->m_pMainMenu : nullptr;
 		const bool bMenu = pMainMenu ? pMainMenu->CanSkipSceneRendering() : false;
+		//	No scene is drawn, so nothing is remembered: the first frame back must not reproject against a pre-menu capture.
 		if (!(g_pGameLevel && g_hud) || bMenu)
+		{
+			m_history_valid = false;
 			return;
+		}
 
 		//	R4's THIRD early-out, r4_R_render.cpp, reached only once both
 		//	branches above test false - same relative position R4 has it (right
@@ -3712,6 +3716,7 @@ void CRender::Render()
 				for (u8& f : L->m_static_caster_frames)
 					f = 0;
 			m_bFirstFrameAfterReset = false;
+			m_history_valid = false;
 			return;
 		}
 
@@ -4774,14 +4779,19 @@ void CRender::Render()
 	//	rain's forward pass writes velocity/mask to slot 2 separately, dynamic/skinned production remains an open corpus
 	//	prerequisite). What this call does: make m_prev_view/m_prev_project/m_prev_full real, live, per-frame, correctly-gated
 	//	values a screen-space consumer can read.
-	//	The ELSE matters as much as the IF: camera cuts must not retain old history. A menu_only frame, an SVP frame, or a
-	//	not-yet-loaded/invalid Target frame is a gap a consumer must not bridge with a multi-frame-stale reference and reproject as
-	//	if it were one frame old - TAA-style velocity clamping assumes ~one frame of motion, and a reference several seconds old (a
-	//	paused menu) or from the wrong camera (SVP) would either explode the computed "motion" or reproject against the scope
-	//	camera's geometry. Invalidating here forces the first REAL frame after any such gap to see m_history_valid == false and
-	//	treat itself as frame one again, as for the first frame after a reset.
-	if (!menu_only && b_loaded && Target && Target->Valid() && !m_svp_frame)
-		CaptureFrameHistory();
+	//	The ELSE matters as much as the IF: camera cuts must not retain old history. A menu_only frame or a not-yet-loaded/invalid
+	//	Target frame is a gap a consumer must not bridge with a multi-frame-stale reference and reproject as if it were one frame
+	//	old - TAA-style velocity clamping assumes ~one frame of motion, and a reference several seconds old (a paused menu) would
+	//	explode the computed "motion". Invalidating here forces the first REAL frame after any such gap to see m_history_valid ==
+	//	false and treat itself as frame one again, as for the first frame after a reset.
+	//	An SVP frame is not such a gap: it draws the scope camera, captures nothing and touches no history target the main camera
+	//	reads, so the last main-camera capture stays valid across it. Clearing the flag there would drop TAA/mblur on every main
+	//	frame that follows a scope frame.
+	if (!menu_only && b_loaded && Target && Target->Valid())
+	{
+		if (!m_svp_frame)
+			CaptureFrameHistory();
+	}
 	else
 		m_history_valid = false;
 

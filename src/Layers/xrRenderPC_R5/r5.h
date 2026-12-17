@@ -2387,6 +2387,9 @@ public:
 	//	reset_begin() (vid_restart) plus CRender::level_Load and
 	//	CRender::level_Unload. A missed loader reset shows up as a one-frame
 	//	stale cross-level reprojection artifact.
+	//	Also cleared by every Render() that returns before drawing a scene (main menu, no level/HUD, first frame after a reset)
+	//	and by a frame that drew none (pause menu overlay, unloaded Target). An SVP (scope camera) frame leaves it alone: that
+	//	frame captures no history, so the last main-camera capture stays the valid reference for the next main frame.
 	bool m_history_valid = false;
 	//	Set TRUE by CRenderTarget::phase_ssfx_taa when it has already
 	//	refreshed rt_prev_color itself this frame from the PRE-sharpen
