@@ -144,6 +144,9 @@
     <ClInclude Include="r5_rendertarget.h">
       <Filter>R5</Filter>
     </ClInclude>
+    <ClInclude Include="r5_rendertarget_internal.h">
+      <Filter>R5</Filter>
+    </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkVertexDecl.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
@@ -160,6 +163,9 @@
       <Filter>R5</Filter>
     </ClInclude>
     <ClInclude Include="r5_output_grade.h">
+      <Filter>R5</Filter>
+    </ClInclude>
+    <ClInclude Include="r5_pass_util.h">
       <Filter>R5</Filter>
     </ClInclude>
     <ClInclude Include="r5_hdr10.h">
@@ -665,10 +671,22 @@
     <ClCompile Include="r5_rendertarget.cpp">
       <Filter>R5</Filter>
     </ClCompile>
+    <ClCompile Include="r5_rendertarget_accum.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_rendertarget_pp.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_rendertarget_ssfx.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
     <ClCompile Include="r5_debug_render.cpp">
       <Filter>R5</Filter>
     </ClCompile>
     <ClCompile Include="r5_output_grade.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_pass_util.cpp">
       <Filter>R5</Filter>
     </ClCompile>
     <ClCompile Include="r5_hdr10.cpp">

@@ -32,9 +32,8 @@
 //	The scratch target is recreated lazily when the swapchain extent changes.
 //	It exists solely for this pass's sampling workaround.
 //
-// The compile/fullscreen-VS/blit/barrier/fixed-function helpers this pass
-// needs are static to r5_rendertarget.cpp's translation unit, so the
-// idiom is re-derived locally rather than exported across that boundary.
+// The fullscreen-VS source and the barrier wrapper come from r5_pass_util.h;
+// the compile, blit and fixed-function state below stay local to this pass.
 //
 // LIFECYCLE: the scratch target is sized to HWVK.swapchain_extent and
 // destroyed+recreated whenever that extent stops matching, because
@@ -58,6 +57,7 @@
 #include "../xrRenderVK/vkState.h"
 #include "../xrRenderVK/vkLog.h"
 #include "r5_create_shader.h" // r5_release_placed_vs (after vkHW.h: the traits header uses HWVK)
+#include "r5_pass_util.h"
 
 // Window mode (xrEngine xr_ioc_cmd.cpp): 0 windowed, 1 borderless, 2 fullscreen.
 extern u32 g_screenmode;
@@ -85,20 +85,6 @@ Fvector g_r5_display_balance = {1.f, 1.f, 1.f};
 
 namespace
 {
-	// Fullscreen-triangle VS: the SV_VertexID big-triangle trick, no
-	// vertex buffer bound. A separate compile of the same idiom the
-	// composite pass uses, not a shared shader object.
-	LPCSTR g_R5OutputGradeVS =
-		"struct VSOut { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };\n"
-		"VSOut main(uint vid : SV_VertexID)\n"
-		"{\n"
-		"    VSOut o;\n"
-		"    float2 p = float2((vid << 1) & 2, vid & 2);\n"
-		"    o.pos = float4(p * 2.0 - 1.0, 0.0, 1.0);\n"
-		"    o.uv = float2(p.x, 1.0 - p.y);\n"
-		"    return o;\n"
-		"}\n";
-
 	// The grading transfer function and its constant packing (c_gamma:
 	// x = 1/(gamma+EPS), y = brightness/2, z = contrast/2, w =
 	// MinConvertedValue; c_gamma_balance: rgb = per-channel balance, w =
@@ -148,15 +134,6 @@ namespace
 	ref_rt g_rt_scratch;
 	STextureList g_tex_list;
 
-	// synchronization2 image barrier wrapper.
-	void Barrier(VkCommandBuffer cmd, const VkImageMemoryBarrier2* b, u32 count)
-	{
-		VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-		di.imageMemoryBarrierCount = count;
-		di.pImageMemoryBarriers = b;
-		vkCmdPipelineBarrier2(cmd, &di);
-	}
-
 	// One image's role in TransferBlit below.
 	struct BlitSide
 	{
@@ -197,7 +174,7 @@ namespace
 		to_transfer[1].oldLayout = dst.layout_before;
 		to_transfer[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 		to_transfer[1].image = dst.image;
-		Barrier(cmd, to_transfer, 2);
+		r5_pass_barrier(cmd, to_transfer, 2);
 
 		if (use_copy)
 		{
@@ -238,7 +215,7 @@ namespace
 		after[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 		after[1].newLayout = dst.layout_after;
 		after[1].image = dst.image;
-		Barrier(cmd, after, 2);
+		r5_pass_barrier(cmd, after, 2);
 	}
 
 	// One-shot lazy compile: on any failure grading stays dropped for the
@@ -260,8 +237,8 @@ namespace
 		void* vs_spv = nullptr;
 		u32 vs_size = 0;
 		xr_string errors;
-		HRESULT hr = ShaderCompilerVK.Compile("r5_output_grade_vs", g_R5OutputGradeVS,
-		                                      u32(xr_strlen(g_R5OutputGradeVS)), "main", "vs_5_0",
+		HRESULT hr = ShaderCompilerVK.Compile("r5_output_grade_vs", r5_fullscreen_vs_hlsl,
+		                                      u32(xr_strlen(r5_fullscreen_vs_hlsl)), "main", "vs_5_0",
 		                                      defines, &vs_spv, &vs_size, &errors);
 		if (FAILED(hr) || !vs_spv)
 		{
