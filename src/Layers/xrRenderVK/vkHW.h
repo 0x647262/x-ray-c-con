@@ -993,36 +993,6 @@ public:
 	// and the unlocked readers agree across threads.
 	std::atomic<LPCSTR> hard_failure_first{nullptr};
 
-	// TEXTURE ALLOCATOR refusals only; deliberately NOT folded into hard_failures,
-	// the generic "resource does not exist afterwards" aggregate: a texture can be
-	// absent for reasons unrelated to memory (missing file, malformed DDS,
-	// unsupported format) and those must never read as residency evidence. Counts
-	// ONLY the vkTexture.cpp site where BOTH placements were refused (device-local
-	// first, then the host fallback that optimal-tiled images usually cannot
-	// satisfy because they expose no host-visible memory type): exactly the
-	// failure HeapPressureSkip's load-time degradation prevents, so the one a run
-	// with that gate bypassed (r__vk_pressure_skip 0) is judged on. Atomic
-	// (relaxed): texture creation runs on several textures_load_tasks workers;
-	// bump with fetch_add(1, std::memory_order_relaxed).
-	std::atomic<u32> texture_alloc_failures{0};
-
-	// The two VkResults that produced each refusal (device placement and
-	// host placement) live in vkTexture.cpp as file-local statics and are
-	// read through VK_TextureRegistry::AllocFailureStats - that file owns
-	// both call sites, and duplicating the host result here as well only
-	// created two fields that could drift apart.
-
-	// Pipelines that BUILT but whose vertex input is incomplete - either the
-	// declaration feeds only part of the VS signature, or no declaration
-	// reached Build() at all and every attribute reads zero. Deliberately
-	// NOT folded into hard_failures: the resource exists, and these fire
-	// per pipeline build (early and often), so they would win the
-	// hard_failure_first slot and mask a later, rarer creation failure.
-	// Kept because the symptom is invisible otherwise - an unfed input
-	// reads as garbage, which is how displaced geometry and missing flora
-	// present, with nothing in validation to say so.
-	std::atomic<u32> vertex_input_gaps{0}; // pipeline builds run on worker threads
-
 	// ---- Occlusion queries ------------------------------------
 	// THREADING: every method below runs on the render thread only - the
 	// thread that drives VK_FrameLoop::BeginFrame/EndFrame (Begin()/End() in
@@ -1617,8 +1587,7 @@ public:
 	//  - A reader of the frame image (output grade, screenshot mirror) runs
 	//    after the composite pass has drawn into it, which consumed the pending
 	//    clear; if it can ever run with nothing drawn, it must call
-	//    OpenPendingFrameScope() (then RenderScopeVK.End) first. ActiveColorImage()
-	//    counts such reads in m_pending_reads (-dxdebug visible).
+	//    OpenPendingFrameScope() (then RenderScopeVK.End) first.
 	//  - EndFrame opens+clears+closes a still-pending frame target so the image
 	//    is defined before PRESENT_SRC.
 	BOOL FrameOpenPending() const { return m_frame_open_pending; }
@@ -1664,10 +1633,6 @@ public:
 		return d;
 	}
 
-	// Count of ActiveColorImage() calls made while the frame clear was still
-	// pending (the image holds no defined contents yet). Non-zero means some
-	// reader ran before anything drew; see the contract above. Never reset.
-	u32 m_pending_reads = 0;
 	// The view THIS frame's (lazily opened) frame scope targets: the acquired
 	// swapchain view in presentation mode, or the offscreen_target argument in
 	// suppressed mode. Consumers (set_RT_present, RenderToTarget, the screenshot
@@ -1749,8 +1714,8 @@ public:
 	// and when they are out of sets creates one more (twice the previous size,
 	// capped) and keeps it in the slot's list - the draw is never dropped for
 	// exhaustion. VK_NULL_HANDLE only when the driver fails (pool creation or
-	// allocation error other than pool exhaustion): logged once, counted in
-	// set0_alloc_failures and noted as a hard failure; the caller drops that
+	// allocation error other than pool exhaustion): logged once and noted as
+	// a hard failure; the caller drops that
 	// draw/dispatch. The set is valid until the slot's next BeginFrame - it
 	// must be fully written before it is bound and never updated afterwards.
 	// Render thread only.
@@ -1763,9 +1728,7 @@ public:
 	void DestroySet0Pools();
 
 	// Monotonic since process start.
-	u32 set0_allocs = 0;         // sets allocated by the fallback
-	u32 set0_pool_creates = 0;   // pools created (first per layout and slot, and every grow)
-	u32 set0_alloc_failures = 0; // allocations that failed past pool growth - draw dropped
+	u32 set0_pool_creates = 0; // pools created (first per layout and slot, and every grow)
 
 private:
 	void DestroyResources();

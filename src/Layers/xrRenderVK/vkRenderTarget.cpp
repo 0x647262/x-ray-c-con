@@ -80,15 +80,14 @@ static VkImageAspectFlags r5_aspect_of(VkFormat f)
 //	it reports, so a draw-time complaint names the pass and the target instead
 //	of a bare handle.
 //
-//	Names one object with the target name its creator already carries - the
-//	same string DumpTargets and the create lines below print, so a layer
-//	message joins to them by name with no translation.
+//	Names one object with the target name its creator already carries, so a
+//	layer message joins to the create lines below by name with no translation.
 static void r5_debug_object_name(VkObjectType type, u64 handle, LPCSTR name)
 {
 	HWVK.SetObjectName(type, handle, name);
 }
 // ---------------------------------------------------------------------------
-// DumpTargets() support: bytes/texel for the small, FIXED set of formats a
+// Bytes/texel for the small, FIXED set of formats a
 // render target can carry - see r5_d3dfmt_to_vk (vkSH_RT.cpp) for the full
 // D3DFORMAT->VkFormat table this mirrors. Deliberately separate from
 // vkTexture.cpp's own r5_texel_size/r5_block_size: those cover loaded-asset
@@ -97,8 +96,7 @@ static void r5_debug_object_name(VkObjectType type, u64 handle, LPCSTR name)
 // file-local static hoping every future target format lands in both
 // switches identically is worse than the handful of duplicated colour cases
 // below. No symbolic VkFormat name table exists anywhere in this file or
-// vkSH_RT.cpp - DumpTargets() below reports the numeric VkFormat alone
-// rather than inventing one.
+// vkSH_RT.cpp.
 //
 // DEPTH/STENCIL SIZE IS A STATED ASSUMPTION, NOT A MEASUREMENT. The Vulkan
 // spec does not require a combined depth/stencil format's D and S
@@ -111,11 +109,9 @@ static void r5_debug_object_name(VkObjectType type, u64 handle, LPCSTR name)
 // implementation to an 8-byte-aligned texel (the layout every desktop
 // driver observed for this port uses), NOT the naive 5 B the two
 // components sum to unpadded. Neither assumption is provable from the
-// Vulkan API alone. DumpTargets() below reports this dimension-derived
-// figure ALONGSIDE Record::alloc_bytes - VMA's own vmaGetAllocationInfo
-// size, captured at Create()/Create3D() time, which reflects whatever the
-// driver actually did - labelled, rather than trusting the assumption
-// silently.
+// Vulkan API alone; Record::alloc_bytes (VMA's own vmaGetAllocationInfo
+// size, captured at Create()/Create3D() time) is what the driver actually
+// did.
 static u32 r5_rt_texel_size(VkFormat f)
 {
 	switch (f)
@@ -150,13 +146,12 @@ static u32 r5_rt_texel_size(VkFormat f)
 	}
 }
 
-// Family classification for DumpTargets() - derived from the target's own
+// Family classification for allocation policy - derived from the target's own
 // registry NAME (an r2_RT_* constant or a "$user$..." literal - see
 // r5_rendertarget.cpp and xrRenderPC_R4/r2_types.h), NEVER a hardcoded size
-// or dimension table: a shadow bucket's SIZE is exactly the thing under
-// investigation (spot/point buckets run 768/1024/1280/1536, sun cascades
-// track o.smapsize), so classifying by size would beg the question this
-// dump exists to answer.
+// or dimension table: a shadow bucket's SIZE varies (spot/point buckets run
+// 768/1024/1280/1536, sun cascades track o.smapsize), so classifying by size
+// would misfile them.
 //
 // Substring match, checked in this order (spot/point/rain before the more
 // generic "smap_" substring, which all three would otherwise also match),
@@ -258,20 +253,6 @@ static bool r5_rt_wants_dedicated(u64 texels, VkFormat format, u32 samples)
 	if (0 == texel_size)
 		return true;
 	return texels * texel_size * (samples ? samples : 1) >= k_dedicated_min_bytes;
-}
-
-static LPCSTR r5_rt_family_name(ER5RTFamily fam)
-{
-	switch (fam)
-	{
-	case ER5RTFamily::SunCascade: return "sun cascade";
-	case ER5RTFamily::Rain: return "rain";
-	case ER5RTFamily::SpotBucket: return "spot bucket";
-	case ER5RTFamily::PointBucket: return "point bucket";
-	case ER5RTFamily::GBuffer: return "G-buffer";
-	case ER5RTFamily::HdrBloom: return "HDR/bloom chain";
-	default: return "other";
-	}
 }
 
 //	Vulkan 1.2 core (this backend targets 1.3; see vkHW.cpp's device create),
@@ -425,7 +406,6 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 	}
 
 	Record rec;
-	rec.name = debug_name;
 	rec.format = format;
 	rec.width = width;
 	rec.height = height;
@@ -628,7 +608,6 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 	xrCriticalSectionGuard guard(m_guard);
 	m_records[rec.view] = rec;
 	m_by_image[rec.image] = rec.view;
-	++m_creation_generation;
 	//	A freshly created target is about to be bound and drawn into by
 	//	future frames, so any later Destroy()/DestroyAll() must re-earn its
 	//	idle wait rather than trust one already spent before this image
@@ -710,7 +689,6 @@ VkImageView VK_RenderTargets::Create3D(LPCSTR debug_name, u32 width, u32 height,
 	}
 
 	Record rec;
-	rec.name = debug_name;
 	rec.format = format;
 	rec.width = width;
 	rec.height = height;
@@ -806,7 +784,6 @@ VkImageView VK_RenderTargets::Create3D(LPCSTR debug_name, u32 width, u32 height,
 	xrCriticalSectionGuard guard(m_guard);
 	m_records[rec.view] = rec;
 	m_by_image[rec.image] = rec.view;
-	++m_creation_generation;
 	m_idle_pending = true;
 	if (RenderDebug::Enabled())
 		VkLog(ELogCategory::Resource, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
@@ -1047,179 +1024,6 @@ VK_RenderTargets::MemorySnapshot VK_RenderTargets::SnapshotMemory() const
 		any_retired = true;
 	}
 	return snap;
-}
-
-u32 VK_RenderTargets::CreationGeneration() const
-{
-	xrCriticalSectionGuard guard(m_guard);
-	return m_creation_generation;
-}
-
-// One-shot per-target dump - see the declaration (vkRenderTarget.h) for the
-// full contract and re-arm mechanism. Walks the SAME m_records Stats()
-// above sums.
-void VK_RenderTargets::DumpTargets()
-{
-	struct DumpRow
-	{
-		shared_str name;
-		ER5RTFamily family = ER5RTFamily::Other;
-		u32 width = 0, height = 0, layers = 1, mips = 1;
-		VkFormat format = VK_FORMAT_UNDEFINED;
-		VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
-		VkImageAspectFlags aspect = 0;
-		bool has_stencil = false;
-		u64 dim_bytes = 0;   // dimension-derived, this file's own formula
-		u64 alloc_bytes = 0; // VMA-actual, vmaGetAllocationInfo at creation
-	};
-
-	xr_vector<DumpRow> rows;
-	u64 family_dim_bytes[size_t(ER5RTFamily::Count)] = {};
-	u64 family_alloc_bytes[size_t(ER5RTFamily::Count)] = {};
-	u32 family_images[size_t(ER5RTFamily::Count)] = {};
-	u64 total_dim_bytes = 0, total_alloc_bytes = 0;
-	// Cross-family: how much memory targets carrying a stencil aspect hold
-	// cuts ACROSS families (the scene depth target always does; shadow maps
-	// only when the device refused the depth-only D32_SFLOAT they ask for),
-	// so no single family subtotal above can answer it - see the
-	// stencil-aggregate VkLog below for the full reasoning and its caveat.
-	u64 stencil_dim_bytes = 0, stencil_alloc_bytes = 0;
-	u32 stencil_images = 0;
-
-	{
-		xrCriticalSectionGuard guard(m_guard);
-		// ONE-SHOT: reserve() to the live record count, same acceptable-
-		// allocation reasoning as vkTexture.cpp's DumpByFormat - this walk
-		// runs at most once per settled RT population, never per frame.
-		rows.reserve(m_records.size());
-		for (const auto& kv : m_records)
-		{
-			const Record& r = kv.second;
-			DumpRow row;
-			row.name = r.name;
-			row.family = r5_rt_family_of(r.name.c_str());
-			row.width = r.width;
-			row.height = r.height;
-			row.layers = r.layers;
-			row.mips = r.mips;
-			row.format = r.format;
-			row.samples = r.samples;
-			row.aspect = r5_aspect_of(r.format);
-			row.has_stencil = 0 != (row.aspect & VK_IMAGE_ASPECT_STENCIL_BIT);
-
-			// Dimension-derived: texel size * samples * layers * the summed
-			// extent of every level (one term for a single-mip target, the
-			// only kind apart from a Create() mip chain). PLUS the resolve
-			// companion's own single-sample WxH image when one exists
-			// (r.resolve_image != VK_NULL_HANDLE) - the multisample
-			// attachment and its resolve target are two distinct GPU
-			// allocations behind one logical CRT, and counting only one of
-			// them would silently undercount the exact MSAA case Create()
-			// already supports even though nothing requests it yet.
-			const u64 texel = u64(r5_rt_texel_size(r.format));
-			u64 level_texels = 0;
-			for (u32 level = 0; level < r.mips; ++level)
-				level_texels += u64(r5_mip_extent(r.width, level)) * r5_mip_extent(r.height, level);
-			u64 dim = texel * level_texels * u64(r.samples) * u64(r.layers);
-			if (VK_NULL_HANDLE != r.resolve_image)
-				dim += texel * u64(r.width) * u64(r.height); // resolve: always 1x, 1 layer
-			row.dim_bytes = dim;
-			row.alloc_bytes = r.alloc_bytes + r.resolve_alloc_bytes;
-
-			total_dim_bytes += row.dim_bytes;
-			total_alloc_bytes += row.alloc_bytes;
-			family_dim_bytes[size_t(row.family)] += row.dim_bytes;
-			family_alloc_bytes[size_t(row.family)] += row.alloc_bytes;
-			++family_images[size_t(row.family)];
-			if (row.has_stencil)
-			{
-				stencil_dim_bytes += row.dim_bytes;
-				stencil_alloc_bytes += row.alloc_bytes;
-				++stencil_images;
-			}
-
-			rows.push_back(row);
-		}
-	}
-
-	// Sorted DESCENDING by dimension-derived bytes - same reasoning
-	// vkTexture.cpp's DumpByFormat gives for its own descending sort. The RT
-	// population is dozens, not thousands, so no line cap is imposed here.
-	// Ties (equal dim_bytes - every same-size same-format bucket, e.g. two
-	// 1024 spot buckets) fall back to name, so this dump's row order is
-	// deterministic across runs rather than inheriting m_records' unordered
-	// hash-map iteration order.
-	std::sort(rows.begin(), rows.end(),
-	    [](const DumpRow& a, const DumpRow& b)
-	    {
-		    if (a.dim_bytes != b.dim_bytes)
-			    return a.dim_bytes > b.dim_bytes;
-		    return xr_strcmp(a.name.c_str(), b.name.c_str()) < 0;
-	    });
-
-	const u32 n = u32(rows.size());
-	for (u32 i = 0; i < n; ++i)
-	{
-		const DumpRow& row = rows[i];
-		const bool has_depth = 0 != (row.aspect & VK_IMAGE_ASPECT_DEPTH_BIT);
-		const bool has_stencil = 0 != (row.aspect & VK_IMAGE_ASPECT_STENCIL_BIT);
-		const char* aspect_str = (has_depth && has_stencil) ? "depth+stencil"
-			: has_depth ? "depth" : has_stencil ? "stencil" : "colour";
-		VkLog(ELogCategory::Memory, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-		    "VK RT census #%u/%u: %s | '%s' | %ux%u | fmt %u | mips %u | layers %u | %ux MSAA | %s "
-		    "| dim %llu B | VMA-actual %llu B",
-		    i + 1, n, r5_rt_family_name(row.family), row.name.c_str(), row.width, row.height,
-		    u32(row.format), row.mips, row.layers, u32(row.samples), aspect_str,
-		    (unsigned long long)row.dim_bytes, (unsigned long long)row.alloc_bytes);
-	}
-
-	// Per-family subtotals: an operator answers "are the lazily-created
-	// spot/point buckets a large share of RT memory" at a glance, with no
-	// arithmetic, by comparing these MB figures directly.
-	for (u32 b = 0; b < u32(ER5RTFamily::Count); ++b)
-		VkLog(ELogCategory::Memory, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-		    "VK RT census subtotal: %s %u images | dim %llu MB | VMA-actual %llu MB",
-		    r5_rt_family_name(ER5RTFamily(b)), family_images[b],
-		    (unsigned long long)(family_dim_bytes[b] / (1024 * 1024)),
-		    (unsigned long long)(family_alloc_bytes[b] / (1024 * 1024)));
-
-	// Cross-family stencil-aspect aggregate - the whole allocation cost of
-	// every target whose format carries VK_IMAGE_ASPECT_STENCIL_BIT, sized
-	// BOTH ways. This is NOT evidence the stencil aspect goes unused - the
-	// render scope DOES bind it (VK_RenderScope::Set sets
-	// ri.pStencilAttachment whenever r5_format_has_stencil_rt(m_depth_format)
-	// is true, sharing pDepthAttachment's load/store ops except on a shadow
-	// map, whose never-read stencil opens DONT_CARE - see that function,
-	// this file). What this census cannot do is isolate
-	// the S8 plane's OWN cost from the D24/D32 plane it shares a texel with -
-	// that is exactly why the dimension-derived figure below is this file's
-	// STATED byte-per-texel ASSUMPTION for the combined format (see
-	// r5_rt_texel_size), not a separately-measured stencil-plane cost.
-	// Compare it against VMA-actual to see whether the assumption over- or
-	// under-states what the driver actually allocated.
-	VkLog(ELogCategory::Memory, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-	    "VK RT census stencil aspect: %u images carry a stencil aspect | dim %llu MB | VMA-actual %llu MB",
-	    stencil_images, (unsigned long long)(stencil_dim_bytes / (1024 * 1024)),
-	    (unsigned long long)(stencil_alloc_bytes / (1024 * 1024)));
-
-	// Grand total, BOTH populations, labelled - never one silently standing
-	// in for the other (see r5_rt_texel_size's own comment for why they can
-	// legitimately differ on any depth/stencil target). VMA-actual is the
-	// SAME formula (alloc_bytes + resolve_alloc_bytes) over the SAME
-	// m_records walk Stats() sums for "VK memory attribution"'s own
-	// "RT %u live %llu MB" line (vkDraw.cpp) - it reconciles with that
-	// figure exactly, not approximately, because both read the one
-	// Record::alloc_bytes field captured by vmaGetAllocationInfo at
-	// creation. The dimension-derived total does NOT reconcile with it in
-	// general - only when every live target's driver-actual allocation
-	// happens to match this file's stated depth/stencil-size assumption.
-	VkLog(ELogCategory::Memory, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly,
-	    "VK RT census total: %u images | dimension-derived %llu MB (WxH*texel*samples*layers, "
-	    "depth/stencil size ASSUMED - see r5_rt_texel_size) | VMA-actual %llu MB "
-	    "(vmaGetAllocationInfo at creation - reconciles exactly with 'VK memory attribution's "
-	    "RT live MB, same m_records walk and the same alloc_bytes+resolve_alloc_bytes formula)",
-	    n, (unsigned long long)(total_dim_bytes / (1024 * 1024)),
-	    (unsigned long long)(total_alloc_bytes / (1024 * 1024)));
 }
 
 //	Not a registry view: the only other views bound as attachments are the

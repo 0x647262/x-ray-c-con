@@ -485,11 +485,6 @@ public:
 	// binding signature, see GetSigLayout.
 	VkPipelineLayout GetLayout(const R_constant_table* ctable, VkShaderStageFlags stages);
 
-	// Lock-protected snapshot of builds/hits/failures for vk_stats: the public
-	// counters below are written by whichever thread takes a miss, so a reader
-	// must not sample them bare.
-	void GetStats(u32& out_builds, u32& out_hits, u32& out_failures);
-
 	void Destroy();
 
 	// Drop every pipeline but keep the VkPipelineCache. For device reset, where
@@ -528,20 +523,18 @@ public:
 	//	(true for PrewarmPipelines: its sole call site precedes frame
 	//	rendering, GetCompute's only caller, vkDraw.cpp); equality there is
 	//	not proof the race never happens, only that this window observed no
-	//	duplicate. Not exposed through GetStats - read directly, same
-	//	convention as builds/hits/failures already are (r5_loader.cpp,
-	//	r5.cpp, r5_stubs.cpp).
+	//	duplicate. Read directly, same convention as builds/hits/failures
+	//	(r5_loader.cpp, r5.cpp, r5_stubs.cpp).
 	std::atomic<u32> misses{0};
 
 	//	VkPipelineCreationFeedback telemetry (core 1.3; counted only on a 1.3+
 	//	device, graphics and compute creates alike): creates for which the
 	//	driver returned a valid feedback, how many of those the VkPipelineCache
-	//	served (APPLICATION_PIPELINE_CACHE_HIT), and their summed driver-reported
-	//	duration. Cache reuse is feedback_cache_hits / feedback_valid; a zero
-	//	feedback_valid means "no signal", not "no hits".
+	//	served (APPLICATION_PIPELINE_CACHE_HIT). Cache reuse is
+	//	feedback_cache_hits / feedback_valid; a zero feedback_valid means
+	//	"no signal", not "no hits".
 	std::atomic<u32> feedback_valid{0};
 	std::atomic<u32> feedback_cache_hits{0};
-	std::atomic<u64> feedback_duration_ns{0};
 	//	Layout dedupe telemetry: constant-table layout entries built vs distinct
 	//	descriptor signatures (VkDescriptorSetLayout + VkPipelineLayout pairs)
 	//	they collapsed to. tables >> sigs is the dedupe working: every table

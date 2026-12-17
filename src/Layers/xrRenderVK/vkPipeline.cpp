@@ -735,7 +735,6 @@ VkPipeline VK_PipelineManager::Build(const VK_PipelineKey& key, const VK_Pipelin
 			//	garbage (or be invalid Vulkan, VUID-08733 family), so refuse it
 			//	here. The caller memoises the null pipeline and skips the draw.
 			r5_note_hard_failure("VK pipeline: vertex layout hard-incompatible");
-			++HWVK.vertex_input_gaps;
 			return VK_NULL_HANDLE;
 		}
 		if (VK_VertexLayout::Result::Ok != layout_result)
@@ -749,7 +748,6 @@ VkPipeline VK_PipelineManager::Build(const VK_PipelineKey& key, const VK_Pipelin
 				VkLog(ELogCategory::Pipeline, ELogSeverity::Warning, EVkLogVisibility::MainAndDedicated,
 				    "VK pipeline: '%s' vertex declaration does not feed every VS input",
 				    info.debug_name ? info.debug_name : "?");
-			++HWVK.vertex_input_gaps;
 		}
 	}
 	else if (info.vs_inputs && !info.d3d_elements)
@@ -758,7 +756,6 @@ VkPipeline VK_PipelineManager::Build(const VK_PipelineKey& key, const VK_Pipelin
 		//	them: every Location needs an attribute (VUID-07904) and there is none
 		//	to describe them with. Refuse, as for an unbuildable layout above.
 		r5_note_hard_failure("VK pipeline: vertex inputs without a vertex declaration");
-		++HWVK.vertex_input_gaps;
 		return VK_NULL_HANDLE;
 	}
 	else
@@ -771,7 +768,6 @@ VkPipeline VK_PipelineManager::Build(const VK_PipelineKey& key, const VK_Pipelin
 			VkLog(ELogCategory::Pipeline, ELogSeverity::Error, EVkLogVisibility::MainAndDedicated,
 			    "VK pipeline: '%s' missing VS input signature - no vertex input bound",
 			    info.debug_name ? info.debug_name : "?");
-		++HWVK.vertex_input_gaps;
 	}
 
 	VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
@@ -1153,7 +1149,6 @@ bool VK_PipelineManager::NoteCreationFeedback(const VkPipelineCreationFeedback& 
 	if (0 == (fb.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT))
 		return false;
 	feedback_valid.fetch_add(1, std::memory_order_relaxed);
-	feedback_duration_ns.fetch_add(fb.duration, std::memory_order_relaxed);
 	const bool hit = 0 != (fb.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT);
 	if (hit)
 		feedback_cache_hits.fetch_add(1, std::memory_order_relaxed);
@@ -1575,14 +1570,6 @@ void VK_PipelineManager::Invalidate()
 		m_recent_purges[epoch % k_recent_purges] = 0;
 		m_purge_epoch.store(epoch + 1, std::memory_order_release);
 	}
-}
-
-void VK_PipelineManager::GetStats(u32& out_builds, u32& out_hits, u32& out_failures)
-{
-	xrCriticalSectionGuard guard(m_guard);
-	out_builds = builds;
-	out_hits = hits;
-	out_failures = failures;
 }
 
 // ---------------------------------------------------------------------------

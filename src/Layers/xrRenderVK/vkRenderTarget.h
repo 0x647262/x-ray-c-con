@@ -315,61 +315,10 @@ public:
 	};
 	MemorySnapshot SnapshotMemory() const;
 
-	// Bumped once per successful Create()/Create3D() insertion (never on
-	// Destroy() - retirement does not shrink the population that mattered to
-	// a census). A shadow-map bucket (ensure_spot_smap_size/
-	// ensure_point_smap_size, r5_rendertarget.cpp) is created lazily the
-	// FIRST time a light asks for a size this run has not seen yet, which can
-	// happen minutes into a session - long after any load-time settle window
-	// has already closed and a one-shot dump has already fired. Comparing
-	// this value across two points in time is how a caller (vkDraw.cpp's RT
-	// census trigger) detects "a new target appeared, the last dump is stale"
-	// without walking m_records itself.
-	u32 CreationGeneration() const;
-
-	// One-shot per-target dump - see the definition (vkRenderTarget.cpp) for
-	// the full contract. Walks the SAME m_records Stats() above sums, and
-	// prices every image by BOTH its dimension-derived byte count (the exact
-	// per-texel formula RecordBytes-style helpers elsewhere in this codebase
-	// use) and its VMA-actual allocation size (Record::alloc_bytes,
-	// vmaGetAllocationInfo at creation) - the two are different populations
-	// for any depth/stencil target (see the definition's own comment on
-	// VK_FORMAT_D32_SFLOAT_S8_UINT) and both are reported, labelled, rather
-	// than one silently standing in for the other.
-	//
-	// One "VK RT census #i/n: ..." VkLog/DedicatedOnly line per LIVE target,
-	// fixed order: name, WxH, VkFormat (numeric only - no symbolic VkFormat
-	// table exists anywhere in this file, and none is invented here), mips
-	// (always 1), layers, sample count, depth/stencil aspect flags,
-	// dimension-derived bytes, VMA-actual bytes. Grouped into family
-	// subtotals (sun cascade / rain / spot bucket / point bucket / G-buffer /
-	// HDR-bloom / other - derived from the target's own registry NAME, never
-	// a hardcoded size table), a cross-family stencil-aspect aggregate, and a
-	// grand total of each population, so an operator diffs this dump's
-	// totals directly against "VK memory attribution"'s own "RT %u live
-	// %llu MB" figure with no arithmetic required.
-	//
-	// ONE-SHOT DIAGNOSTIC: builds a temporary xr_vector sized to the live
-	// record count in order to sort and group it. Acceptable ONLY because the
-	// call site (vkDraw.cpp) fires this at most once per settled population -
-	// see that call site's own comment for the re-arm mechanism
-	// CreationGeneration() above feeds. NEVER call this from a per-frame or
-	// per-draw path.
-	void DumpTargets();
-
 private:
 	struct Record
 	{
 		VkImage image = VK_NULL_HANDLE;
-		//	The debug_name the creation call was made with - the registry
-		//	NAME shared code knows the target by (an r2_RT_* constant or a
-		//	"$user$..." literal, always what CRT::create's Name parameter
-		//	forwards straight through, vkSH_RT.cpp). Docked once at creation
-		//	so DumpTargets() can name and family-classify a target from its
-		//	own record with no second lookup - a VkImageView handle alone
-		//	cannot be traced back to which shadow bucket/G-buffer slot/chain
-		//	stage it is.
-		shared_str name;
 		//	Equals view for a 2D colour target; a Create3D volume gets a 3D
 		//	view of the same image, because its attachment view is 2D_ARRAY.
 		//	A depth target gets a second,
@@ -496,13 +445,6 @@ private:
 	xr_unordered_map<VkImage, VkImageView> m_by_image;
 	xr_vector<Retired> m_retired;
 	mutable xrCriticalSection m_guard;
-
-	// Backs CreationGeneration() above. Touched only under m_guard, at the
-	// exact two insertion points (Create()/Create3D()) that add a Record to
-	// m_records - Destroy() deliberately does not touch it, since a census
-	// re-arm only cares about NEW population an old dump could not have
-	// seen, never about population that shrank.
-	u32 m_creation_generation = 0;
 
 	//	Teardown-ordering wait latch. R4's CRender::destroy() (r4.cpp)
 	//	unconditionally xr_delete()s Target with no explicit wait, and R5's
