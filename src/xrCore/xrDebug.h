@@ -17,6 +17,11 @@ public:
 private:
 	crashhandler* handlers[kMaxCrashHandlers];
 	volatile long handler_busy[kMaxCrashHandlers];
+	// Per-chain one-shot latch: set when a slot starts, cleared when the
+	// outermost invoke_crashhandlers() call returns. Keeps a slot from running
+	// twice if a nested (re-entered) chain returns into the outer loop.
+	volatile long handler_ran[kMaxCrashHandlers];
+	volatile long handler_depth;
 	on_dialog* m_on_dialog;
 
 public:

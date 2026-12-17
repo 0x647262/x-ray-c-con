@@ -7,6 +7,8 @@
 #include "profiler.h"
 #include "string_concatenations.h"
 
+#include <algorithm>
+#include <mutex>
 #include <bcrypt.h>
 #pragma comment(lib, "bcrypt.lib")
 
@@ -272,7 +274,7 @@ void xrLogger::InitLog()
 	{
 		theLogger = new xrLogger;
 		xrLogger::logData = new xr_queue <xrLogger::LogRecord>;
-		theLogger->InternalCaptureLaunchIdentity();
+		theLogger->InternalCaptureLaunchTime();
 		thread_spawn(LogThreadEntryStartup, "X-Ray Log Thread", 0, nullptr);
 	}	
 }
@@ -460,21 +462,22 @@ xrLogger::~xrLogger()
 
 void xrLogger::InternalOpenLogFile()
 {
-    InternalCaptureLaunchIdentity();
+	// Vanilla: xray_<user>.log, previous log kept as .bkp. The main engine log
+	// carries no identity header; that lives in the dedicated renderer log.
+	xr_strconcat(logFileName, Core.ApplicationName, "_", Core.UserName, ".log");
 
-    CHECK_OR_EXIT(FS.path_exist("$logs$"), "Logger: '$logs$' path is not registered");
-    CHECK_OR_EXIT(InternalResolveUniqueLogPath("xray", logFileName),
-        "Logger: failed to resolve a unique engine log path");
+	//Alun: Backup existing log
+	xr_string backup_logFName = EFS.ChangeFileExt(logFileName, ".bkp");
+	FS.file_rename(logFileName, backup_logFName.c_str(), true);
+	//-Alun
 
-    logFile = FS.w_open(logFileName);
-    CHECK_OR_EXIT(logFile, make_string("Cannot create log file %s.", logFileName));
-
-    string256 header;
-    xr_sprintf(header, "# executable_sha256=%s", executableHash);
-    ((IWriter*)logFile)->w_string(header);
-    ((IWriter*)logFile)->w_string("# producer=xray");
-    xr_sprintf(header, "# launch_utc=%s", launchTimestampCompact);
-    ((IWriter*)logFile)->w_string(header);
+	// Falls back to the current directory when '$logs$' is not registered.
+	if (FS.path_exist("$logs$"))
+	{
+		FS.update_path(logFileName, "$logs$", logFileName);
+	}
+	logFile = FS.w_open(logFileName);
+	CHECK_OR_EXIT(logFile, "Can't create log file");
 }
 
 void xrLogger::InternalPrintRecord()
@@ -487,7 +490,7 @@ void xrLogger::InternalPrintRecord()
 		// thread while the logger thread pops the same queue.
 		if (logData->empty())
 			return;
-		theRecord = logData->front();
+		theRecord = std::move(logData->front());
 		logData->pop();
 	}
 
@@ -499,52 +502,62 @@ void xrLogger::InternalPrintRecord()
 		xr_vector<xr_string> LogLines = theRecord.Message.Split('\n');
 
 		PROF_EVENT("Log: Apply Messages", PROF_CAT(IO))
-		for (const xr_string& line : LogLines)
-		{
-			// Lines are used as-is: a fixed-size staging buffer made any
-			// line >= 4096 bytes a Debug.fatal on this thread.
-			const char* finalLine = line.c_str();
+		// Lines are used as-is: a fixed-size staging buffer made any
+		// line >= 4096 bytes a Debug.fatal on this thread.
 
-			// Output to MSVC debug output
-			if (IsDebuggerPresent() && !bFastDebugLog)
+		// Output to MSVC debug output
+		if (IsDebuggerPresent() && !bFastDebugLog)
+		{
+			for (const xr_string& line : LogLines)
 			{
-				OutputDebugStringA(finalLine);
+				OutputDebugStringA(line.c_str());
 				OutputDebugStringA("\n");
 			}
+		}
 
-			// demonized: add tempLogData in case the logFile initialization takes time.
-			// logFlushGuard (recursive) serializes the writer and tempLogData between
-			// the logger thread and a FlushLogSync drain on a crashing thread.
+		// demonized: add tempLogData in case the logFile initialization takes time.
+		// logFlushGuard (recursive) serializes the writer and tempLogData between
+		// the logger thread and a FlushLogSync drain on a crashing thread. It is
+		// taken once per record so a multi-line record is written contiguously.
+		{
+			xrCriticalSectionGuard fileGuard(&logFlushGuard);
+			if (logFile != nullptr)
 			{
-				xrCriticalSectionGuard fileGuard(&logFlushGuard);
-				if (logFile != nullptr)
+				IWriter* mutableWritter = (IWriter*)logFile;
+
+				while (!tempLogData.empty())
 				{
-					IWriter* mutableWritter = (IWriter*)logFile;
-
-					while (!tempLogData.empty())
-					{
-						auto pending = tempLogData.front();
-						tempLogData.pop();
-						mutableWritter->w(pending.c_str(), pending.size());
-						mutableWritter->w("\r\n", 2);
-					}
-
-					// write to file
-					mutableWritter->w(finalLine, (u32)line.size());
+					auto pending = tempLogData.front();
+					tempLogData.pop();
+					mutableWritter->w(pending.c_str(), pending.size());
 					mutableWritter->w("\r\n", 2);
-					if (bImmediateMode)
-						InternalFlushLog();
 				}
-				else
-				{
-					tempLogData.push(line);
-				}
-			}
 
-			xrCriticalSectionGuard guard(&logCallbackGuard);
-			for (const LogCallback& FnCallback : logCallbackList)
+				// write to file
+				for (const xr_string& line : LogLines)
+				{
+					mutableWritter->w(line.c_str(), (u32)line.size());
+					mutableWritter->w("\r\n", 2);
+				}
+				if (bImmediateMode)
+					InternalFlushLog();
+			}
+			else
 			{
-				FnCallback(finalLine);
+				for (const xr_string& line : LogLines)
+					tempLogData.push(line);
+			}
+		}
+
+		{
+			xrCriticalSectionGuard guard(&logCallbackGuard);
+			for (const xr_string& line : LogLines)
+			{
+				const char* finalLine = line.c_str();
+				for (const LogCallback& FnCallback : logCallbackList)
+				{
+					FnCallback(finalLine);
+				}
 			}
 		}
 	}
@@ -726,6 +739,136 @@ namespace
 		return GetFileAttributesA(fullPath) != INVALID_FILE_ATTRIBUTES;
 	}
 
+	// Renderer logs kept per producer, current one included.
+	constexpr size_t kRendererLogRetention = 16;
+
+	bool IsAsciiDigit(char c) { return c >= '0' && c <= '9'; }
+
+	// True when `name` is exactly a dedicated renderer log of `producer`:
+	//   <sha16|build<N>>-<producer>-<YYYYMMDDTHHMMSS.mmmZ>[-pid<N>[-<N>]].log
+	// Anything else (xray_*.log, *.bkp, other producers) never matches.
+	bool IsRendererLogNameOfProducer(const char* name, const char* producer)
+	{
+		const size_t len = strlen(name);
+		if (len < 5 || _stricmp(name + len - 4, ".log") != 0)
+			return false;
+		const char* end = name + len - 4;
+
+		// identity token: 16 hex digits, or "build" + digits (hash fallback)
+		const char* p = name;
+		const char* idEnd = strchr(p, '-');
+		if (idEnd == nullptr || idEnd >= end || idEnd == p)
+			return false;
+		const size_t idLen = (size_t)(idEnd - p);
+		if (idLen == 16)
+		{
+			for (const char* c = p; c < idEnd; ++c)
+				if (!isxdigit((unsigned char)*c))
+					return false;
+		}
+		else if (idLen > 5 && strncmp(p, "build", 5) == 0)
+		{
+			for (const char* c = p + 5; c < idEnd; ++c)
+				if (!IsAsciiDigit(*c))
+					return false;
+		}
+		else
+			return false;
+
+		p = idEnd + 1;
+		const size_t producerLen = strlen(producer);
+		if ((size_t)(end - p) < producerLen + 1 ||
+			strncmp(p, producer, producerLen) != 0 || p[producerLen] != '-')
+			return false;
+		p += producerLen + 1;
+
+		// "20260818T184203.417Z"
+		static const char kStamp[] = "dddddddd" "T" "dddddd" "." "ddd" "Z";
+		const size_t stampLen = sizeof(kStamp) - 1;
+		if ((size_t)(end - p) < stampLen)
+			return false;
+		for (size_t i = 0; i < stampLen; ++i)
+		{
+			if (kStamp[i] == 'd' ? !IsAsciiDigit(p[i]) : p[i] != kStamp[i])
+				return false;
+		}
+		p += stampLen;
+
+		if (p == end)
+			return true;
+
+		// optional "-pid<N>" or "-pid<N>-<N>"
+		if (end - p < 5 || strncmp(p, "-pid", 4) != 0 || !IsAsciiDigit(p[4]))
+			return false;
+		p += 4;
+		while (p < end && IsAsciiDigit(*p))
+			++p;
+		if (p == end)
+			return true;
+		if (*p != '-' || p + 1 >= end)
+			return false;
+		for (++p; p < end; ++p)
+			if (!IsAsciiDigit(*p))
+				return false;
+		return true;
+	}
+
+	// Deletes renderer logs of `producer` in the logs directory beyond the
+	// newest kRendererLogRetention (by last-write time). The log just opened
+	// is never deleted. Best effort: every failure is ignored.
+	void PruneRendererLogs(LPCSTR producer, LPCSTR currentLogPath)
+	{
+		string_path logsDir = {};
+		FS.update_path(logsDir, "$logs$", "");
+
+		string_path pattern;
+		xr_sprintf(pattern, "%s*.log", logsDir);
+
+		struct Entry
+		{
+			xr_string name;
+			u64 writeTime;
+		};
+		xr_vector<Entry> entries;
+
+		WIN32_FIND_DATAA fd;
+		HANDLE find = FindFirstFileA(pattern, &fd);
+		if (find == INVALID_HANDLE_VALUE)
+			return;
+		do
+		{
+			if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+				continue;
+			if (!IsRendererLogNameOfProducer(fd.cFileName, producer))
+				continue;
+			Entry e;
+			e.name = fd.cFileName;
+			e.writeTime = (u64(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
+			entries.push_back(std::move(e));
+		} while (FindNextFileA(find, &fd));
+		FindClose(find);
+
+		if (entries.size() <= kRendererLogRetention)
+			return;
+
+		// Newest first; name (which embeds the launch UTC) breaks ties.
+		std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b)
+		{
+			if (a.writeTime != b.writeTime)
+				return a.writeTime > b.writeTime;
+			return a.name > b.name;
+		});
+
+		for (size_t i = kRendererLogRetention; i < entries.size(); ++i)
+		{
+			string_path full;
+			xr_sprintf(full, "%s%s", logsDir, entries[i].name.c_str());
+			if (currentLogPath != nullptr && _stricmp(full, currentLogPath) == 0)
+				continue;
+			DeleteFileA(full);
+		}
+	}
+
 	LPCSTR LogCategoryToken(ELogCategory category)
 	{
 		switch (category)
@@ -800,7 +943,7 @@ namespace
 	}
 }
 
-void xrLogger::InternalCaptureLaunchIdentity()
+void xrLogger::InternalCaptureLaunchTime()
 {
     if (launchUtcFileTime != 0)
         return;
@@ -817,13 +960,22 @@ void xrLogger::InternalCaptureLaunchIdentity()
 
     const SYSTEMTIME launchTime = FileTimeU64ToSystemTimeUtc(launchUtcFileTime);
     FormatCompactUtc(launchTime, launchTimestampCompact, sizeof(launchTimestampCompact));
+}
 
-    if (!HashExecutable(executableHash, sizeof(executableHash),
-            executableHashShort, sizeof(executableHashShort)))
+void xrLogger::InternalCaptureExecutableIdentity()
+{
+    // Hashing reads the whole executable, so only the renderer log (file name
+    // and header) pays for it, once; normal launches never reach this.
+    static std::once_flag hashOnce;
+    std::call_once(hashOnce, [this]()
     {
-        xr_strcpy(executableHash, "unavailable");
-        xr_sprintf(executableHashShort, "build%u", build_id);
-    }
+        if (!HashExecutable(executableHash, sizeof(executableHash),
+                executableHashShort, sizeof(executableHashShort)))
+        {
+            xr_strcpy(executableHash, "unavailable");
+            xr_sprintf(executableHashShort, "build%u", build_id);
+        }
+    });
 }
 
 bool xrLogger::InternalResolveUniqueLogPath(LPCSTR producer, string_path& outResolved)
@@ -907,6 +1059,9 @@ bool xrLogger::InternalOpenRendererLogFile()
         return false;
     }
 
+    // First (and only) consumer of the executable hash: file name + header.
+    InternalCaptureExecutableIdentity();
+
     string_path resolvedPath = {};
     if (!InternalResolveUniqueLogPath(rendererProducer, resolvedPath))
     {
@@ -936,6 +1091,9 @@ bool xrLogger::InternalOpenRendererLogFile()
     }
     if (newWriter != nullptr)
         FS.w_close(newWriter);
+
+    if (opened)
+        PruneRendererLogs(rendererProducer, resolvedPath);
 
     if (!opened)
     {
@@ -1057,7 +1215,6 @@ bool xrLogger::RendererSinkEnable(LPCSTR producer, LPCSTR rendererDisplayName)
 	if (theLogger->rendererLogFile != nullptr)
 		return false;
 
-	theLogger->InternalCaptureLaunchIdentity();
 	xr_strcpy(theLogger->rendererProducer, producer);
 	xr_strcpy(theLogger->rendererName, rendererDisplayName);
 	if (!theLogger->InternalOpenRendererLogFile())
