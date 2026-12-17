@@ -7,6 +7,7 @@
 #include "profiler.h"
 #include "string_concatenations.h"
 
+#include <algorithm>
 #include <mutex>
 #include <bcrypt.h>
 #pragma comment(lib, "bcrypt.lib")
@@ -728,6 +729,136 @@ namespace
 		return GetFileAttributesA(fullPath) != INVALID_FILE_ATTRIBUTES;
 	}
 
+	// Renderer logs kept per producer, current one included.
+	constexpr size_t kRendererLogRetention = 16;
+
+	bool IsAsciiDigit(char c) { return c >= '0' && c <= '9'; }
+
+	// True when `name` is exactly a dedicated renderer log of `producer`:
+	//   <sha16|build<N>>-<producer>-<YYYYMMDDTHHMMSS.mmmZ>[-pid<N>[-<N>]].log
+	// Anything else (xray_*.log, *.bkp, other producers) never matches.
+	bool IsRendererLogNameOfProducer(const char* name, const char* producer)
+	{
+		const size_t len = strlen(name);
+		if (len < 5 || _stricmp(name + len - 4, ".log") != 0)
+			return false;
+		const char* end = name + len - 4;
+
+		// identity token: 16 hex digits, or "build" + digits (hash fallback)
+		const char* p = name;
+		const char* idEnd = strchr(p, '-');
+		if (idEnd == nullptr || idEnd >= end || idEnd == p)
+			return false;
+		const size_t idLen = (size_t)(idEnd - p);
+		if (idLen == 16)
+		{
+			for (const char* c = p; c < idEnd; ++c)
+				if (!isxdigit((unsigned char)*c))
+					return false;
+		}
+		else if (idLen > 5 && strncmp(p, "build", 5) == 0)
+		{
+			for (const char* c = p + 5; c < idEnd; ++c)
+				if (!IsAsciiDigit(*c))
+					return false;
+		}
+		else
+			return false;
+
+		p = idEnd + 1;
+		const size_t producerLen = strlen(producer);
+		if ((size_t)(end - p) < producerLen + 1 ||
+			strncmp(p, producer, producerLen) != 0 || p[producerLen] != '-')
+			return false;
+		p += producerLen + 1;
+
+		// "20260818T184203.417Z"
+		static const char kStamp[] = "dddddddd" "T" "dddddd" "." "ddd" "Z";
+		const size_t stampLen = sizeof(kStamp) - 1;
+		if ((size_t)(end - p) < stampLen)
+			return false;
+		for (size_t i = 0; i < stampLen; ++i)
+		{
+			if (kStamp[i] == 'd' ? !IsAsciiDigit(p[i]) : p[i] != kStamp[i])
+				return false;
+		}
+		p += stampLen;
+
+		if (p == end)
+			return true;
+
+		// optional "-pid<N>" or "-pid<N>-<N>"
+		if (end - p < 5 || strncmp(p, "-pid", 4) != 0 || !IsAsciiDigit(p[4]))
+			return false;
+		p += 4;
+		while (p < end && IsAsciiDigit(*p))
+			++p;
+		if (p == end)
+			return true;
+		if (*p != '-' || p + 1 >= end)
+			return false;
+		for (++p; p < end; ++p)
+			if (!IsAsciiDigit(*p))
+				return false;
+		return true;
+	}
+
+	// Deletes renderer logs of `producer` in the logs directory beyond the
+	// newest kRendererLogRetention (by last-write time). The log just opened
+	// is never deleted. Best effort: every failure is ignored.
+	void PruneRendererLogs(LPCSTR producer, LPCSTR currentLogPath)
+	{
+		string_path logsDir = {};
+		FS.update_path(logsDir, "$logs$", "");
+
+		string_path pattern;
+		xr_sprintf(pattern, "%s*.log", logsDir);
+
+		struct Entry
+		{
+			xr_string name;
+			u64 writeTime;
+		};
+		xr_vector<Entry> entries;
+
+		WIN32_FIND_DATAA fd;
+		HANDLE find = FindFirstFileA(pattern, &fd);
+		if (find == INVALID_HANDLE_VALUE)
+			return;
+		do
+		{
+			if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+				continue;
+			if (!IsRendererLogNameOfProducer(fd.cFileName, producer))
+				continue;
+			Entry e;
+			e.name = fd.cFileName;
+			e.writeTime = (u64(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
+			entries.push_back(std::move(e));
+		} while (FindNextFileA(find, &fd));
+		FindClose(find);
+
+		if (entries.size() <= kRendererLogRetention)
+			return;
+
+		// Newest first; name (which embeds the launch UTC) breaks ties.
+		std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b)
+		{
+			if (a.writeTime != b.writeTime)
+				return a.writeTime > b.writeTime;
+			return a.name > b.name;
+		});
+
+		for (size_t i = kRendererLogRetention; i < entries.size(); ++i)
+		{
+			string_path full;
+			xr_sprintf(full, "%s%s", logsDir, entries[i].name.c_str());
+			if (currentLogPath != nullptr && _stricmp(full, currentLogPath) == 0)
+				continue;
+			DeleteFileA(full);
+		}
+	}
+
 	LPCSTR LogCategoryToken(ELogCategory category)
 	{
 		switch (category)
@@ -819,6 +950,7 @@ void xrLogger::InternalCaptureLaunchTime()
 
     const SYSTEMTIME launchTime = FileTimeU64ToSystemTimeUtc(launchUtcFileTime);
     FormatCompactUtc(launchTime, launchTimestampCompact, sizeof(launchTimestampCompact));
+}
 
 void xrLogger::InternalCaptureExecutableIdentity()
 {
@@ -917,6 +1049,9 @@ bool xrLogger::InternalOpenRendererLogFile()
         return false;
     }
 
+    // First (and only) consumer of the executable hash: file name + header.
+    InternalCaptureExecutableIdentity();
+
     string_path resolvedPath = {};
     if (!InternalResolveUniqueLogPath(rendererProducer, resolvedPath))
     {
@@ -947,6 +1082,9 @@ bool xrLogger::InternalOpenRendererLogFile()
     if (newWriter != nullptr)
         FS.w_close(newWriter);
 
+    if (opened)
+        PruneRendererLogs(rendererProducer, resolvedPath);
+
     if (!opened)
     {
         string1024 error;
@@ -958,7 +1096,6 @@ bool xrLogger::InternalOpenRendererLogFile()
 
 void xrLogger::InternalAssignRendererMetadata_NoLock(LogRecord& record)
 {
-}
 	// Called with logDataGuard held, so sequence and monotonic timestamps
 	// preserve queue/file order.
 	record.Sequence = ++rendererSequenceCounter;
@@ -1049,9 +1186,6 @@ void xrLogger::InternalCloseRendererSink()
 bool xrLogger::RendererSinkEnable(LPCSTR producer, LPCSTR rendererDisplayName)
 {
 	if (theLogger == nullptr || producer == nullptr || producer[0] == 0 ||
-    // First (and only) consumer of the executable hash: file name + header.
-    InternalCaptureExecutableIdentity();
-
 		rendererDisplayName == nullptr || rendererDisplayName[0] == 0)
 		return false;
 
