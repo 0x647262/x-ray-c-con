@@ -40,7 +40,7 @@
   <ItemDefinitionGroup>
     <ClCompile>
       <AdditionalIncludeDirectories>.;$(SolutionDir)3rd party\CxImage;$(SolutionDir)3rd party\vulkan-headers\include;$(VULKAN_SDK)\Include;$(VULKAN_SDK)\Include\dxc;$(SolutionDir)3rdParty\SPIRV-Reflect;$(SolutionDir)3rdParty\SPIRV-Reflect\include;$(SolutionDir)3rdParty\VulkanMemoryAllocator\include;$(SolutionDir)3rd party\imgui\;$(SolutionDir)3rd party\luajit-2\src\;$(SolutionDir)3rd party\luabind\;$(SolutionDir)xrCore;$(xrSdkDir)include;$(XRAY_16X_LIBS)OpenAutomate\inc;$(XRAY_16X_LIBS)nvapi;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>USE_VK;WIN32;NDEBUG;_WINDOWS;_USRDLL;XRRENDER_R5_EXPORTS;_SECURE_SCL=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>USE_VK;R5_DEV_TOOLS;WIN32;NDEBUG;_WINDOWS;_SECURE_SCL=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <EnableEnhancedInstructionSet Condition="'$(Configuration)|$(Platform)'=='ReleaseR5-AVX2|x64'">AdvancedVectorExtensions2</EnableEnhancedInstructionSet>
       <EnableEnhancedInstructionSet Condition="'$(Configuration)|$(Platform)'!='ReleaseR5-AVX2|x64'">NotSet</EnableEnhancedInstructionSet>
       <PrecompiledHeader>Use</PrecompiledHeader>
@@ -60,19 +60,6 @@
       <InlineFunctionExpansion>Default</InlineFunctionExpansion>
       <LanguageStandard>stdcpp17</LanguageStandard>
     </ClCompile>
-    <Link>
-      <AdditionalDependencies>vulkan-1.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <AdditionalLibraryDirectories>$(VULKAN_SDK)\Lib;$(SolutionDir)3rd party\luajit-2\src\;$(xrSdkDir)libraries\x64;$(xrLibDir);$(XRAY_16X_LIBS)OpenAutomate\libraries;$(SolutionDir)x64\Release;$(xrGameDir)bin_dbg;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <SubSystem>NotSet</SubSystem>
-      <LargeAddressAware>true</LargeAddressAware>
-      <OptimizeReferences>true</OptimizeReferences>
-      <EnableCOMDATFolding>true</EnableCOMDATFolding>
-      <LinkTimeCodeGeneration>Default</LinkTimeCodeGeneration>
-      <RandomizedBaseAddress>false</RandomizedBaseAddress>
-      <ImportLibrary>$(xrLibDir)$(TargetName).lib</ImportLibrary>
-      <IgnoreSpecificDefaultLibraries>LIBCMT</IgnoreSpecificDefaultLibraries>
-      <GenerateDebugInformation>true</GenerateDebugInformation>
-    </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="stdafx.h" />
@@ -99,6 +86,9 @@
     <ClInclude Include="r5_ssfx_terrain.h" />
     <ClInclude Include="r5_ssfx_water_data.h" />
     <ClInclude Include="r5_vk_demand.h" />
+    <ClInclude Include="r5_clamp.h" />
+    <ClInclude Include="r5_corpus_shader.h" />
+    <ClInclude Include="r5_create_shader.h" />
     <ClInclude Include="..\xrRender\LightTrack.h" />
     <ClInclude Include="..\xrRender\du_box.h" />
     <ClInclude Include="..\xrRender\du_cone.h" />
@@ -127,6 +117,10 @@
     <ClInclude Include="..\xrRenderVK\vkSH_Texture.h" />
     <ClInclude Include="..\xrRenderVK\vkResidency.h" />
     <ClInclude Include="..\xrRenderVK\vkRenderTarget.h" />
+    <ClInclude Include="..\xrRenderVK\vkDraw.h" />
+    <ClInclude Include="..\xrRenderVK\vkDStreams.h" />
+    <ClInclude Include="..\xrRenderVK\vkLog2Hist.h" />
+    <ClInclude Include="..\xrRenderVK\vkSkinBones.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="stdafx.cpp">
