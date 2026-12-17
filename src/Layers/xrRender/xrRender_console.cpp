@@ -1058,7 +1058,9 @@ public:
 };
 
 #if !defined(USE_VK)
-//	Stands in for a VK-only command on other renderers: does nothing and is never saved.
+//	Stands in for a VK-only command or cvar on other renderers: does nothing and is
+//	never saved, so a user.ltx written by R5 loads silently without the DX build
+//	writing the R5 values back.
 //	A command R5 never saves (vk_residency, a one-shot action; r5_fsr_native_aa, a
 //	non-persistent dev switch) must not appear in the file either; registering it
 //	here also lets a line left behind by an older R5 session load without an
@@ -2122,8 +2124,8 @@ void xrRender_initconsole()
 	CMD3(CCC_Mask, "r__hom_dynamic", &ps_r__common_flags, RFLAG_HOM_DYNAMIC);
 	CMD2(CCC_tf_Aniso, "r__tf_aniso", &ps_r__tf_Anisotropic); //	{1..16}
 	CMD2(CCC_tf_MipBias, "r__tf_mipbias", &ps_r__tf_Mipbias); // {-3 +3}
-	CMD4(CCC_Float, "r__ssao_strength", &ps_r__ssao_strength, 0.f, 2.f); // r5-only AO strength
 #if defined(USE_VK)
+	CMD4(CCC_Float, "r__ssao_strength", &ps_r__ssao_strength, 0.f, 2.f); // r5-only AO strength
 	//	R5 debug switch. CCC_IntegerNoSave: a diagnostic must not survive a restart.
 	//	USE_VK-only: R1-R4 have no consumer for it.
 	//	Buffer visualiser: see the mode table at r__vkdebug_gbuffer's definition.
@@ -2135,18 +2137,7 @@ void xrRender_initconsole()
 	//	FSR provider index for A/B (0 = newest, see the provider list logged when the context is created);
 	//	-1 = automatic (FSR 4.x when listed). Not saved; a change recreates the context.
 	CMD4(CCC_IntegerNoSave, "r5_fsr_version", &r5_fsr_version, -1, 15);
-#else
-	//	Inert here: an R4 session sharing user.ltx would otherwise print "Unknown
-	//	command" for the VK-only monitor and the VK-only FSR switch.
-	CMD1(CCC_VkOnlyInert, "vk_residency");
-	CMD1(CCC_VkOnlyInert, "r5_fsr_native_aa");
-	CMD1(CCC_VkOnlyInert, "r5_fsr_version");
-#endif
-	//	Persistent R5 tuning, registered in EVERY renderer EXE: R4 and R5 share
-	//	appdata/user.ltx, and an EXE that does not know a command prints
-	//	"! Unknown command" on load and drops the line when it saves, silently
-	//	wiping the other renderer's setting. The variables are plain ints/floats
-	//	defined above, so R1-R4 carry them inertly.
+	//	Persistent R5 tuning. Saved only by R5; R1-R4 register inert stubs below.
 	CMD4(CCC_Integer, "r__vk_residency_auto", &r__vk_residency_auto, 0, 1); // r5-only: demand-aware residency controller, default ON (0 = A/B diagnostic)
 	CMD4(CCC_Integer, "r__vk_skin_bone_ubo", &r__vk_skin_bone_ubo, 0, 1);
 	CMD4(CCC_Integer, "r__vk_skin_bone_cache", &r__vk_skin_bone_cache, 0, 1);
@@ -2154,6 +2145,21 @@ void xrRender_initconsole()
 	CMD4(CCC_Float, "r__vk_streaming_budget", &r__vk_streaming_budget, 0.10f, 1.00f); // r5-only: ceiling as a fraction of PHYSICAL device-local heap - see r__vk_streaming_budget's own definition comment
 	CMD4(CCC_Integer, "r__vk_prewarm_ms", &r__vk_prewarm_ms, 0, 10000); // r5-only: level-load pipeline pre-warm budget in ms, 0 = off
 	CMD4(CCC_Integer, "r__vk_ram_payload_mb", &r__vk_ram_payload_mb, 0, 65536); // r5-only: cap on parked decoded-DDS payloads in MB (default 1536), 0 = no byte cap
+#else
+	//	Inert here: an R4 session sharing user.ltx would otherwise print "Unknown
+	//	command" for the VK-only monitor and the VK-only FSR switch.
+	CMD1(CCC_VkOnlyInert, "vk_residency");
+	CMD1(CCC_VkOnlyInert, "r5_fsr_native_aa");
+	CMD1(CCC_VkOnlyInert, "r5_fsr_version");
+	CMD1(CCC_VkOnlyInert, "r__ssao_strength");
+	CMD1(CCC_VkOnlyInert, "r__vk_residency_auto");
+	CMD1(CCC_VkOnlyInert, "r__vk_skin_bone_ubo");
+	CMD1(CCC_VkOnlyInert, "r__vk_skin_bone_cache");
+	CMD1(CCC_VkOnlyInert, "r__vk_grade_windowed");
+	CMD1(CCC_VkOnlyInert, "r__vk_streaming_budget");
+	CMD1(CCC_VkOnlyInert, "r__vk_prewarm_ms");
+	CMD1(CCC_VkOnlyInert, "r__vk_ram_payload_mb");
+#endif
 	CMD4(CCC_Integer, "r__blood_decals_on_objects", &r_blood_decals_on_objects, 0, 1);
 
 	// R1
