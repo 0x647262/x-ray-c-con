@@ -1057,8 +1057,10 @@ public:
 	}
 };
 
-#if !defined(USE_VK)
-//	Stands in for a VK-only command on other renderers: does nothing and is never saved.
+//	Stands in for a command or cvar another renderer owns: does nothing and is
+//	never saved, so a user.ltx written by that renderer loads silently without
+//	this build writing the values back. R1-R4 use it for R5-only entries; R5
+//	uses it for the R4-only ssfx_reflex.
 //	A command R5 never saves (vk_residency, a one-shot action; r5_fsr_native_aa, a
 //	non-persistent dev switch) must not appear in the file either; registering it
 //	here also lets a line left behind by an older R5 session load without an
@@ -1071,7 +1073,6 @@ public:
 	virtual void Status(TStatus& S) { xr_strcpy(S, "off"); }
 	virtual void Save(IWriter*) {}
 };
-#endif
 
 #if defined(USE_VK)
 //	Manual residency demotion/promotion, plus the automatic controller's status
@@ -1142,22 +1143,12 @@ public:
 //	itself is dead here, so an R5 consumer would add behavior neither
 //	generation has - the opposite of parity. This control has
 //	nothing to reject: R4 keeps accepting the write silently, so R5 does
-//	too, byte-identical - only a one-time log is added, so a user who types
-//	r2_sun_far learns it is a no-op on every renderer generation instead of
-//	assuming it is an R5-only gap.
+//	too, byte-identical and silent (it runs on every user.ltx load, so it
+//	must not log). Info() states that it is a no-op on every renderer.
 class CCC_SunFar_Inert : public CCC_Float
 {
 public:
 	CCC_SunFar_Inert(LPCSTR N, float* V) : CCC_Float(N, V, 51.f, 180.f) {};
-
-	virtual void Execute(LPCSTR args)
-	{
-		CCC_Float::Execute(args);
-		Msg("! r2_sun_far has no live consumer on any renderer generation "
-		    "(R4's nv-DBT early-z hint that reads it is dead/commented code, "
-		    "R2/R3/R4 all compute and discard the value) - accepted for "
-		    "save/replay parity, no visual effect on R5 either");
-	}
 
 	virtual void Info(TInfo& I)
 	{
@@ -2116,14 +2107,14 @@ void xrRender_initconsole()
 		ps_r__common_flags.set(RFLAG_NO_RAM_TEXTURES, TRUE);
 #endif
 
-	CMD4(CCC_IntegerNoSave, "r__occq_debug", &occq_debug, 0, 1);
+	CMD4(CCC_Integer, "r__occq_debug", &occq_debug, 0, 1);
 
 	CMD3(CCC_Mask, "r__no_ram_textures", &ps_r__common_flags, RFLAG_NO_RAM_TEXTURES);
 	CMD3(CCC_Mask, "r__hom_dynamic", &ps_r__common_flags, RFLAG_HOM_DYNAMIC);
 	CMD2(CCC_tf_Aniso, "r__tf_aniso", &ps_r__tf_Anisotropic); //	{1..16}
 	CMD2(CCC_tf_MipBias, "r__tf_mipbias", &ps_r__tf_Mipbias); // {-3 +3}
-	CMD4(CCC_Float, "r__ssao_strength", &ps_r__ssao_strength, 0.f, 2.f); // r5-only AO strength
 #if defined(USE_VK)
+	CMD4(CCC_Float, "r__ssao_strength", &ps_r__ssao_strength, 0.f, 2.f); // r5-only AO strength
 	//	R5 debug switch. CCC_IntegerNoSave: a diagnostic must not survive a restart.
 	//	USE_VK-only: R1-R4 have no consumer for it.
 	//	Buffer visualiser: see the mode table at r__vkdebug_gbuffer's definition.
@@ -2135,18 +2126,7 @@ void xrRender_initconsole()
 	//	FSR provider index for A/B (0 = newest, see the provider list logged when the context is created);
 	//	-1 = automatic (FSR 4.x when listed). Not saved; a change recreates the context.
 	CMD4(CCC_IntegerNoSave, "r5_fsr_version", &r5_fsr_version, -1, 15);
-#else
-	//	Inert here: an R4 session sharing user.ltx would otherwise print "Unknown
-	//	command" for the VK-only monitor and the VK-only FSR switch.
-	CMD1(CCC_VkOnlyInert, "vk_residency");
-	CMD1(CCC_VkOnlyInert, "r5_fsr_native_aa");
-	CMD1(CCC_VkOnlyInert, "r5_fsr_version");
-#endif
-	//	Persistent R5 tuning, registered in EVERY renderer EXE: R4 and R5 share
-	//	appdata/user.ltx, and an EXE that does not know a command prints
-	//	"! Unknown command" on load and drops the line when it saves, silently
-	//	wiping the other renderer's setting. The variables are plain ints/floats
-	//	defined above, so R1-R4 carry them inertly.
+	//	Persistent R5 tuning. Saved only by R5; R1-R4 register inert stubs below.
 	CMD4(CCC_Integer, "r__vk_residency_auto", &r__vk_residency_auto, 0, 1); // r5-only: demand-aware residency controller, default ON (0 = A/B diagnostic)
 	CMD4(CCC_Integer, "r__vk_skin_bone_ubo", &r__vk_skin_bone_ubo, 0, 1);
 	CMD4(CCC_Integer, "r__vk_skin_bone_cache", &r__vk_skin_bone_cache, 0, 1);
@@ -2154,6 +2134,21 @@ void xrRender_initconsole()
 	CMD4(CCC_Float, "r__vk_streaming_budget", &r__vk_streaming_budget, 0.10f, 1.00f); // r5-only: ceiling as a fraction of PHYSICAL device-local heap - see r__vk_streaming_budget's own definition comment
 	CMD4(CCC_Integer, "r__vk_prewarm_ms", &r__vk_prewarm_ms, 0, 10000); // r5-only: level-load pipeline pre-warm budget in ms, 0 = off
 	CMD4(CCC_Integer, "r__vk_ram_payload_mb", &r__vk_ram_payload_mb, 0, 65536); // r5-only: cap on parked decoded-DDS payloads in MB (default 1536), 0 = no byte cap
+#else
+	//	Inert here: an R4 session sharing user.ltx would otherwise print "Unknown
+	//	command" for the VK-only monitor and the VK-only FSR switch.
+	CMD1(CCC_VkOnlyInert, "vk_residency");
+	CMD1(CCC_VkOnlyInert, "r5_fsr_native_aa");
+	CMD1(CCC_VkOnlyInert, "r5_fsr_version");
+	CMD1(CCC_VkOnlyInert, "r__ssao_strength");
+	CMD1(CCC_VkOnlyInert, "r__vk_residency_auto");
+	CMD1(CCC_VkOnlyInert, "r__vk_skin_bone_ubo");
+	CMD1(CCC_VkOnlyInert, "r__vk_skin_bone_cache");
+	CMD1(CCC_VkOnlyInert, "r__vk_grade_windowed");
+	CMD1(CCC_VkOnlyInert, "r__vk_streaming_budget");
+	CMD1(CCC_VkOnlyInert, "r__vk_prewarm_ms");
+	CMD1(CCC_VkOnlyInert, "r__vk_ram_payload_mb");
+#endif
 	CMD4(CCC_Integer, "r__blood_decals_on_objects", &r_blood_decals_on_objects, 0, 1);
 
 	// R1
@@ -2420,7 +2415,7 @@ void xrRender_initconsole()
     CMD3(CCC_Upscaling_Mode, "ssfx_upscaler", &ps_r_upscaler_token, upscaler_token);
     CMD4(CCC_Float, "ssfx_upscaler_sharp", &ps_ssfx_upscaler_sharp, 0.0f, 2.0f);
     CMD4(CCC_Integer, "ssfx_upscaler_automipmap", &ps_ssfx_upscaler_automipmap, 0, 1);
-#else
+#elif defined(USE_VK)
     //	Registered so a user.ltx shared with R4 keeps these lines instead of dropping
     //	them on save and printing "Unknown command" on load. ssfx_dlss_preset,
     //	ssfx_upscaler_resolution, ssfx_upscaler and ssfx_upscaler_automipmap are inert
@@ -2432,6 +2427,12 @@ void xrRender_initconsole()
     CMD3(CCC_Token, "ssfx_upscaler", &ps_r_upscaler_token, upscaler_token);
     CMD4(CCC_Float, "ssfx_upscaler_sharp", &ps_ssfx_upscaler_sharp, 0.0f, 2.0f);
     CMD4(CCC_Integer, "ssfx_upscaler_automipmap", &ps_ssfx_upscaler_automipmap, 0, 1);
+#endif
+
+#if defined(USE_VK)
+    //	NVIDIA Reflex is an R4 (Streamline) feature; R5 has no consumer. Inert so a
+    //	user.ltx shared with R4 loads without "Unknown command".
+    CMD1(CCC_VkOnlyInert, "ssfx_reflex");
 #endif
 
     CMD4(CCC_Vector4, "ssfx_floravariation", &ps_ssfx_floravariation, Fvector4().set(0, 0, 0, 0), Fvector4().set(10, 1, 10, 1));
