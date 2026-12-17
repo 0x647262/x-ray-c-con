@@ -283,7 +283,10 @@ static bool r5_warm_run(const xr_vector<R5WarmItem>& items, const CTimer& t, u32
 	//	One cache line each: every worker bumps its own counters per item, and neighbours sharing
 	//	a line would bounce it between cores. std::vector, not xr_vector: xalloc cannot honour an
 	//	over-aligned element type, std::allocator allocates it with aligned new.
+#pragma warning(push)
+#pragma warning(disable : 4324) // padding is the point: one counter block per cache line
 	struct alignas(64) Partial { u32 n[R5W_COUNT] = {}; };
+#pragma warning(pop)
 	static_assert(sizeof(Partial) % 64 == 0, "Partial must fill whole cache lines");
 	const u32 thread_count = u32(std::max<size_t>(1, std::min<size_t>(workers, items.size())));
 	std::vector<Partial> partial(thread_count);

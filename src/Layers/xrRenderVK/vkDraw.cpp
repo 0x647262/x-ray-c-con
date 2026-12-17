@@ -5789,6 +5789,7 @@ static struct R5_ComputeChain
 
 void vk_compute_chain_begin()
 {
+	VERIFY(!s_compute_chain.active && 0 == s_compute_chain.count);
 	s_compute_chain.active = true;
 	s_compute_chain.count = 0;
 }
@@ -5799,9 +5800,21 @@ void vk_compute_chain_end()
 	c.active = false;
 	if (!c.count)
 		return;
+	//	No recording frame (device lost / reset between begin and end): the images are being
+	//	torn down with it, so there is nothing to restore into; drop the list.
+	if (!FrameLoopVK.m_frame_valid)
+	{
+		c.count = 0;
+		return;
+	}
 	//	Same restore the per-dispatch path records, now once after the last run: the source
 	//	scope is the GENERAL one (compute storage write|read), which covers every run.
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
+	if (VK_NULL_HANDLE == cmd)
+	{
+		c.count = 0;
+		return;
+	}
 	R5_ComputeBarrierBatch restore;
 	for (u32 i = 0; i < c.count; ++i)
 		restore.Add(cmd, c.images[i], FALSE);
