@@ -7,8 +7,6 @@
 #include "../../Layers/xrRender/ResourceManager.h"
 #if defined(USE_VK)
 #include "../xrRenderVK/vkTexture.h"
-#include "../xrRenderVK/vkDraw.h"
-#include "../xrRenderVK/vkLog.h"
 #endif
 
 #include "../../xrEngine/xr_efflensflare.h"
@@ -262,17 +260,6 @@ void dxEnvironmentRender::OnFrame(CEnvironment& env)
 	ID3DBaseTexture* e0 = mixRen.sky_r_textures[0].second->surface_get();
 	ID3DBaseTexture* e1 = mixRen.sky_r_textures[1].second->surface_get();
 
-#if defined(USE_VK)
-	//	Confirms OnFrame fires and the weather cubes exist. Water samples
-	//	these through $user$sky0/1, so a NULL here is the whole reflection
-	//	going to the transparent-black fallback. Re-armed per level rather
-	//	than once per process: a process-lifetime gate fires during the main
-	//	menu, where the weather set differs from the level's, and then never
-	//	reports the state anyone is asking about.
-	if (r5_report_once("env OnFrame"))
-		VkLog(ELogCategory::Debug, ELogSeverity::Info, EVkLogVisibility::DedicatedOnly, "VK OnFrame: tsky0 surface %s, tsky1 surface %s, textures in list %u",
-		    e0 ? "set" : "NULL", e1 ? "set" : "NULL", u32(mixRen.sky_r_textures.size()));
-#endif
 	tsky0->surface_set(e0);
 	tsky1->surface_set(e1);
 #if defined(USE_VK)
