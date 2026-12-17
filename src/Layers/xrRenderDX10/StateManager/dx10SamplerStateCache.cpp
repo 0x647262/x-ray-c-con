@@ -314,6 +314,19 @@ void dx10SamplerStateCache::SetMipLODBias(float uiMipLODBias)
 }
 
 
+void dx10SamplerStateCache::InvalidatePSSlot(u32 uiSlot)
+{
+	VERIFY(uiSlot < D3D_COMMONSHADER_SAMPLER_SLOT_COUNT);
+	if (uiSlot >= D3D_COMMONSHADER_SAMPLER_SLOT_COUNT)
+		return;
+
+	m_PSStage.m_pBound[uiSlot] = UnknownSampler();
+	//	Prepare only diffs slots below max(wanted, m_uiCount); make sure this
+	//	one is inside the range even when the cache thought it empty.
+	if (m_PSStage.m_uiCount <= uiSlot)
+		m_PSStage.m_uiCount = uiSlot + 1;
+}
+
 void dx10SamplerStateCache::ResetDeviceState()
 {
 	StageCache* const stages[] =
